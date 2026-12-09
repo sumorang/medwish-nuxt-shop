@@ -1,0 +1,113 @@
+/* 全局基础样式 */
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  color: #1f2937;
+  background: #f9fafb;
+}
+
+#__nuxt {
+  min-height: 100vh;
+}
+
+a {
+  color: #165dff;
+  text-decoration: none;
+}
+
+.test-page {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 40px 20px;
+}
+
+.test-card {
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 24px;
+  margin-bottom: 20px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+.test-card h1 {
+  font-size: 24px;
+  margin-bottom: 16px;
+  color: #111827;
+}
+
+.test-card h2 {
+  font-size: 18px;
+  margin-bottom: 12px;
+  color: #374151;
+}
+
+.info-row {
+  display: flex;
+  padding: 8px 0;
+  border-bottom: 1px solid #f3f4f6;
+  font-size: 14px;
+}
+
+.info-row .label {
+  width: 220px;
+  color: #6b7280;
+  font-weight: 500;
+}
+
+.info-row .value {
+  color: #111827;
+  font-weight: 600;
+}
+
+.badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.badge-pc {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.badge-mobile {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.badge-main {
+  background: #e0e7ff;
+  color: #4338ca;
+}
+
+.badge-mx {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.nav-links {
+  margin-top: 24px;
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ssr-flag {
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #047857;
+  padding: 12px 16px;
+  border-radius: 6px;
+  font-size: 14px;
+  margin-bottom: 20px;
+}
