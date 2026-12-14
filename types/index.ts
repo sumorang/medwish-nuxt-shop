@@ -1,16 +1,83 @@
-// 站点配置类型
+export type SiteCode = 'main' | 'mx'
+export type SiteId = 0 | 1
+export type CurrencyCode = 'USD' | 'MXN'
+export type SiteMatchSource = 'mx-host' | 'mx-path' | 'main-host' | 'fallback'
+export type SiteEnvironment = 'prod' | 'staging' | 'dev'
+
+/** Google Translate 语言配置（SSR 始终输出 originalLanguage 原文，水合后按目标语言翻译） */
+export interface SiteTranslateConfig {
+  /** 原始内容语言：主站与 MX 均为 en */
+  readonly originalLanguage: 'en'
+  /** Google Translate 默认目标语言：主站 en，MX es */
+  readonly defaultTargetLanguage: 'en' | 'es'
+  /** 与原 shop/index.html 一致的 includedLanguages */
+  readonly includedLanguages: string
+}
+
+/** Host 白名单（小写、不含端口） */
+export interface SiteAllowedHosts {
+  readonly prod: readonly string[]
+  readonly staging: readonly string[]
+  readonly dev: readonly string[]
+}
+
+/** 静态站点定义（唯一数据源，不含任何请求级数据） */
+export interface SiteDefinition {
+  readonly siteCode: SiteCode
+  readonly siteId: SiteId
+  readonly siteName: string
+  readonly language: string
+  readonly currency: CurrencyCode
+  /** 物理路由前缀：main='', mx='/mx' */
+  readonly routePrefix: '' | '/mx'
+  /** 主站域名下的子路径前缀：main='', mx='/mx' */
+  readonly subPathPrefix: '' | '/mx'
+  /** SEO 唯一规范 Origin（不随请求 Host 变化） */
+  readonly canonicalOrigin: string
+  /** SEO 唯一规范路径前缀：main='', mx='/mx' */
+  readonly canonicalBasePath: '' | '/mx'
+  readonly translate: SiteTranslateConfig
+  readonly allowedHosts: SiteAllowedHosts
+}
+
+/** 每次请求独立计算的站点上下文（挂载到 event.context.site 并序列化到客户端） */
+export interface RequestSiteContext {
+  readonly siteCode: SiteCode
+  readonly siteId: SiteId
+  readonly siteName: string
+  readonly language: string
+  readonly currency: CurrencyCode
+  readonly translate: SiteTranslateConfig
+
+  /** 本次请求实际生效的路径前缀：主站/独立域名为 ''，/mx 子路径入口为 '/mx' */
+  readonly requestBasePath: '' | '/mx'
+  /** 当前请求纯路径（以 / 开头，不含 query） */
+  readonly requestPath: string
+  /** 剥离 requestBasePath 后的逻辑路径（如 /、/cart、/product/abc） */
+  readonly logicalPath: string
+
+  readonly matchedBy: SiteMatchSource
+  /** 规范化后的请求 Host（小写、去端口；仅用于审计，禁止用于生成 Canonical） */
+  readonly requestHost: string
+  readonly isTrustedHost: boolean
+  readonly isStagingHost: boolean
+  readonly isPageRequest: boolean
+
+  /** 由静态配置 + logicalPath + 路由级 query 白名单计算出的唯一规范地址 */
+  readonly canonicalUrl: string
+  /** staging 或未信任 Host 时输出 noindex, nofollow */
+  readonly robotsDirective?: 'noindex, nofollow'
+}
+
+/**
+ * 兼容旧页面/组件的站点视图类型（M2/M3 切换完成后可收敛为 RequestSiteContext）
+ */
 export interface SiteConfig {
-  /** 站点 ID：0 主站 / 1 墨西哥站 */
   siteId: number
-  /** 站点代码 */
   siteCode: string
-  /** 站点名称 */
   siteName: string
-  /** 基础路径：/ 或 /mx */
   basePath: string
-  /** 语言 */
   language: string
-  /** 币种 */
   currency: string
 }
 

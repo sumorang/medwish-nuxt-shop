@@ -1,0 +1,249 @@
+import type {
+  RequestSiteContext,
+  SiteCode,
+  SiteDefinition,
+  SiteEnvironment,
+  SiteMatchSource
+} from '../types'
+
+export interface ResolveSiteInput {
+  /** 请求 Host 头（可含端口或大写，内部统一规范化） */
+  host: string | undefined | null
+  /** 请求路径（可带 query，内部只取 pathname） */
+  url: string | undefined | null
+  environment?: SiteEnvironment
+  /** 默认取 SITE_DEFINITIONS，测试或覆盖配置时可显式传入 */
+  definitions: Record<SiteCode, SiteDefinition>
+}
+
+export interface BuildCanonicalInput {
+  canonicalOrigin: string
+  canonicalBasePath: '' | '/mx'
+  logicalPath: string
+  search?: string | URLSearchParams | null
+}
+
+/** 匹配前缀但排除以该前缀开头的相似路径（如 /mxshop 不属于 /mx） */
+const matchesSegmentPrefix = (pathname: string, prefix: string): boolean => {
+  if (!prefix) return false
+  return pathname === prefix || pathname.startsWith(`${prefix}/`)
+}
+
+/** 仅提取 pathname（忽略 ?query 与 #hash） */
+export const extractPathname = (url: string | undefined | null): string => {
+  const raw = (url || '/').trim()
+  const withoutHash = raw.split('#')[0] || '/'
+  const withoutQuery = withoutHash.split('?')[0] || '/'
+  return withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`
+}
+
+/**
+ * 规范化 Host：
+ * - 转小写、去首尾空格与尾部点
+ * - IPv6 保留方括号（如 [::1]）
+ * - 剥离端口（www.medwish.com:443 -> www.medwish.com）
+ */
+export const normalizeHost = (host: string | undefined | null): string => {
+  if (!host) return ''
+  const value = host.trim().toLowerCase()
+  if (!value) return ''
+  if (value.startsWith('[')) {
+    const end = value.indexOf(']')
+    return end >= 0 ? value.slice(0, end + 1) : value
+  }
+  const withoutPort = value.split(':')[0] || ''
+  return withoutPort.replace(/\.$/, '')
+}
+
+const getAllowedHosts = (site: SiteDefinition, environment: SiteEnvironment): readonly string[] => {
+  if (environment === 'prod') return site.allowedHosts.prod
+  if (environment === 'staging') return site.allowedHosts.staging
+  return [...site.allowedHosts.dev, ...site.allowedHosts.prod, ...site.allowedHosts.staging]
+}
+
+const isHostAllowed = (host: string, site: SiteDefinition, environment: SiteEnvironment): boolean => {
+  if (!host) return false
+  return getAllowedHosts(site, environment).some((item) => normalizeHost(item) === host)
+}
+
+/**
+ * 剥离站点前缀，得到逻辑路径（始终以 / 开头）
+ * - /mx 或 /mx/ -> /
+ * - /mx/product/1 -> /product/1
+ */
+export const stripBasePath = (pathname: string, basePath: string): string => {
+  const path = extractPathname(pathname)
+  if (basePath && matchesSegmentPrefix(path, basePath)) {
+    const rest = path.slice(basePath.length)
+    return rest.startsWith('/') ? rest : `/${rest}`
+  }
+  return path
+}
+
+/** 拼接站点前缀与逻辑路径 */
+export const joinBasePath = (basePath: string, logicalPath: string): string => {
+  const normalizedLogical = extractPathname(logicalPath)
+  if (!basePath) return normalizedLogical
+  if (normalizedLogical === '/') return `${basePath}/`
+  return `${basePath}${normalizedLogical}`
+}
+
+/** 路径规范化：合并重复斜杠、剥离 /index 与 /mx/index 尾页、内页去尾斜杠 */
+export const normalizeLogicalPath = (logicalPath: string): string => {
+  const collapsed = extractPathname(logicalPath).replace(/\/{2,}/g, '/')
+  const withoutIndex = collapsed.replace(/\/index$/i, '') || '/'
+  if (withoutIndex === '/') return '/'
+  return withoutIndex.replace(/\/+$/, '') || '/'
+}
+
+/** 判断是否为页面请求（排除 /_nuxt、/api、/dev-api 与带扩展名的静态资源） */
+export const isPageRequestPath = (pathname: string): boolean => {
+  const path = extractPathname(pathname)
+  if (path.startsWith('/_nuxt/') || path.startsWith('/api/') || path.startsWith('/dev-api/')) {
+    return false
+  }
+  if (path.startsWith('/__nuxt') || path === '/favicon.ico' || path === '/robots.txt' || path === '/sitemap.xml') {
+    return false
+  }
+  return !/\.[a-zA-Z0-9]{1,10}$/.test(path)
+}
+
+/**
+ * 按路由类型决定 Canonical 保留的 Query 参数（基于原 shop 项目实际读取的 query 参数）
+ * - 商品列表 /product：pageFlag（brand/search）、brandId、searchVal、flag、id（分类 id）、pageNum、pageSize
+ * - 文章/新闻/博客详情：id
+ * - 带分页的公开列表页：pageNum、pageSize
+ * - 购物车、订单、结算、登录、个人中心、售后等非公开或私人页面：不保留任何 Query
+ * - UTM / gclid / fbclid 等追踪参数：一律不进入 Canonical
+ */
+const PUBLIC_CONTENT_QUERY_KEYS: Readonly<Record<string, readonly string[]>> = {
+  '/product': ['pageFlag', 'brandId', 'searchVal', 'flag', 'id', 'pageNum', 'pageSize'],
+  '/product-detail': ['id'],
+  '/news': ['id', 'pageNum', 'pageSize'],
+  '/news-detail': ['id'],
+  '/blog': ['id', 'pageNum', 'pageSize'],
+  '/blog-detail': ['id']
+}
+
+const PAGINATED_LIST_PATHS: ReadonlySet<string> = new Set([
+  '/product-solution',
+  '/fda-product',
+  '/ce-product'
+])
+
+const isPrivatePath = (logicalPath: string): boolean => {
+  return /^\/(cart|cartshare|login|register|order|confirm|pay|payRes|settlement|after-sale|my|user|profile|withdraw|invite)/i.test(logicalPath)
+}
+
+export const pickCanonicalSearch = (logicalPath: string, search?: string | URLSearchParams | null): string => {
+  if (isPrivatePath(logicalPath)) return ''
+
+  const allowedKeys = PUBLIC_CONTENT_QUERY_KEYS[logicalPath]
+    ?? (PAGINATED_LIST_PATHS.has(logicalPath) ? ['pageNum', 'pageSize'] : undefined)
+
+  // 动态 slug 路由（如 /product/<slug>、/news/<slug>）：路径本身已唯一标识内容，
+  // 不保留 id 等冗余参数，仅保留分页参数，避免同一内容出现多个 Canonical
+  const isDynamicContentRoute = logicalPath.startsWith('/product/') || logicalPath.startsWith('/news/')
+  const effectiveKeys = allowedKeys ?? (isDynamicContentRoute ? ['pageNum', 'pageSize'] : [])
+  if (effectiveKeys.length === 0 || !search) return ''
+
+  const params = typeof search === 'string'
+    ? new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
+    : search
+
+  const picked = new URLSearchParams()
+  // 按白名单声明顺序输出，保证同一内容生成稳定的 Canonical URL
+  for (const key of effectiveKeys) {
+    const value = params.get(key)
+    if (value !== null && value !== '') {
+      picked.set(key, value)
+    }
+  }
+  const queryString = picked.toString()
+  return queryString ? `?${queryString}` : ''
+}
+
+/** 生成唯一规范 Canonical URL（绝不使用请求 Host；站点根保留尾斜杠，如 /mx/） */
+export const buildCanonicalUrl = (input: BuildCanonicalInput): string => {
+  const origin = input.canonicalOrigin.replace(/\/+$/, '')
+  const logical = normalizeLogicalPath(input.logicalPath)
+  const path = joinBasePath(input.canonicalBasePath, logical)
+  const search = pickCanonicalSearch(logical, input.search)
+  return `${origin}${path}${search}`
+}
+
+/**
+ * 站点识别（每次请求独立计算，无模块级可变状态）
+ * 优先级：1. MX Host 白名单 -> 2. /mx 路径段 -> 3. 主站 Host 白名单 -> 4. 兜底主站（未信任）
+ */
+export const resolveSiteContext = (input: ResolveSiteInput): RequestSiteContext => {
+  const { definitions, environment = 'dev' } = input
+  const host = normalizeHost(input.host)
+  const rawPath = extractPathname(input.url)
+  const pageRequest = isPageRequestPath(rawPath)
+
+  let site: SiteDefinition
+  let matchedBy: SiteMatchSource
+  let isTrustedHost: boolean
+
+  if (isHostAllowed(host, definitions.mx, environment)) {
+    site = definitions.mx
+    matchedBy = 'mx-host'
+    isTrustedHost = true
+  } else if (matchesSegmentPrefix(rawPath, definitions.mx.routePrefix)) {
+    site = definitions.mx
+    matchedBy = 'mx-path'
+    // Host 可能未配置（如本地 127.0.0.1），只信任白名单或开发环境回环地址
+    isTrustedHost = isHostAllowed(host, definitions.main, environment) || isHostAllowed(host, definitions.mx, environment)
+  } else if (isHostAllowed(host, definitions.main, environment)) {
+    site = definitions.main
+    matchedBy = 'main-host'
+    isTrustedHost = true
+  } else {
+    site = definitions.main
+    matchedBy = 'fallback'
+    isTrustedHost = false
+  }
+
+  const requestBasePath = matchedBy === 'mx-host'
+    ? ''
+    : (site.siteCode === 'mx' ? site.routePrefix : '')
+  const logicalPath = normalizeLogicalPath(stripBasePath(rawPath, requestBasePath))
+
+  // 从原始 URL 提取 search（仅用于白名单筛选）
+  const rawUrl = (input.url || '/').split('#')[0] || '/'
+  const qIndex = rawUrl.indexOf('?')
+  const search = qIndex >= 0 ? rawUrl.slice(qIndex + 1) : ''
+
+  const canonicalUrl = buildCanonicalUrl({
+    canonicalOrigin: site.canonicalOrigin,
+    canonicalBasePath: site.canonicalBasePath,
+    logicalPath,
+    search
+  })
+
+  const isStagingHost = environment === 'staging'
+    || isHostAllowed(host, definitions.main, 'staging')
+    || isHostAllowed(host, definitions.mx, 'staging')
+
+  const shouldNoindex = pageRequest && (isStagingHost || !isTrustedHost)
+
+  return {
+    siteCode: site.siteCode,
+    siteId: site.siteId,
+    siteName: site.siteName,
+    language: site.language,
+    currency: site.currency,
+    translate: site.translate,
+    requestBasePath,
+    requestPath: rawPath,
+    logicalPath,
+    matchedBy,
+    requestHost: host,
+    isTrustedHost,
+    isStagingHost,
+    isPageRequest: pageRequest,
+    canonicalUrl,
+    ...(shouldNoindex ? { robotsDirective: 'noindex, nofollow' as const } : {})
+  }
+}
