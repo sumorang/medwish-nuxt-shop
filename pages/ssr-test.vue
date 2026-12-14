@@ -64,6 +64,27 @@
       </div>
     </div>
 
+    <div class="test-card">
+      <h2>Java 后端联调（/shop/pm/productType/44）</h2>
+      <div class="info-row">
+        <span class="label">SSR 直连后端</span>
+        <span class="value" data-testid="ssr-api-result">{{ ssrApiText }}</span>
+      </div>
+      <div class="info-row">
+        <span class="label">CSR /dev-api 代理</span>
+        <span class="value" data-testid="csr-api-result">{{ csrApiText }}</span>
+      </div>
+      <button
+        type="button"
+        data-testid="csr-fetch-btn"
+        :disabled="csrLoading"
+        style="margin-top:12px;padding:6px 14px;border:1px solid #d1d5db;border-radius:6px;background:#fff;cursor:pointer;"
+        @click="fetchByCsr"
+      >
+        {{ csrLoading ? '请求中...' : 'CSR 请求 /dev-api' }}
+      </button>
+    </div>
+
     <div class="nav-links">
       <NuxtLink to="/">主站 /</NuxtLink>
       <NuxtLink to="/mx/">墨西哥站 /mx/</NuxtLink>
@@ -73,6 +94,14 @@
 </template>
 
 <script setup lang="ts">
+import type { ApiResponse } from '~/types/api'
+
+interface CategoryInfo {
+  typeId: number
+  typeName: string
+  langCode: string
+}
+
 useHead({ title: 'SSR 测试页' })
 
 const route = useRoute()
@@ -93,4 +122,46 @@ if (import.meta.server) {
 onMounted(() => {
   ssrDone.value = '已完成水合（客户端）'
 })
+
+const { $api } = useNuxtApp()
+
+const { data: ssrCategory } = await useAsyncData<ApiResponse<CategoryInfo>>(
+  'ssr-test-category-44',
+  () => $api.get<ApiResponse<CategoryInfo>>('/shop/pm/productType/44', { withToken: false }),
+  { server: true }
+)
+
+const ssrApiText = computed(() =>
+  ssrCategory.value?.data
+    ? `成功：code=${ssrCategory.value.code} ${ssrCategory.value.data.typeName} (#${ssrCategory.value.data.typeId})`
+    : '未获取到数据'
+)
+
+const csrCategory = ref<ApiResponse<CategoryInfo> | null>(null)
+const csrError = ref('')
+const csrLoading = ref(false)
+const csrRequested = ref(false)
+
+const csrApiText = computed(() => {
+  if (csrError.value) return `失败：${csrError.value}`
+  if (csrCategory.value?.data) {
+    return `成功：code=${csrCategory.value.code} ${csrCategory.value.data.typeName} (#${csrCategory.value.data.typeId})`
+  }
+  return csrRequested.value ? '请求中...' : '点击按钮发起 CSR 请求'
+})
+
+const fetchByCsr = async () => {
+  csrRequested.value = true
+  csrLoading.value = true
+  csrError.value = ''
+  try {
+    csrCategory.value = await $api.get<ApiResponse<CategoryInfo>>('/shop/pm/productType/44', {
+      withToken: false
+    })
+  } catch (err) {
+    csrError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    csrLoading.value = false
+  }
+}
 </script>

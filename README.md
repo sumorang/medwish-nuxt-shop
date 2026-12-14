@@ -54,7 +54,7 @@ medwish-nuxt-shop/
 │   └── default.vue
 ├── middleware/              # （预留）路由中间件
 ├── plugins/
-│   └── api.ts               # API 请求层（SSR 内网 / CSR 代理）
+│   └── api.ts               # API 请求层（SSR 直连 / CSR 代理，请求级隔离）
 ├── stores/
 │   └── app.ts               # 最小化 app Store（测试用）
 ├── server/
@@ -68,9 +68,10 @@ medwish-nuxt-shop/
 │       └── main.css         # 全局基础样式
 ├── public/                  # 静态资源
 ├── types/
-│   └── index.ts             # SiteConfig / DeviceInfo 类型
+│   ├── index.ts             # SiteConfig / DeviceInfo 类型
+│   └── api.ts               # API 请求 / 响应 / ApiError 类型（无 any）
 ├── nginx/
-│   └── staging.conf         # Staging Nginx 配置
+│   └── staging.conf         # Staging Nginx 配置（/dev-api/ 代理）
 └── scripts/
     └── postbuild.mjs        # 构建后验证脚本
 ```
@@ -113,10 +114,11 @@ git clone <repo> medwish-nuxt-shop && cd medwish-nuxt-shop
 pnpm install
 pnpm build
 
-# 4. 配置环境变量
-export NUXT_API_INTERNAL_BASE=http://127.0.0.1:8080   # Java 后端内网地址
-export NUXT_PUBLIC_API_BASE=/prod-api
-export NUXT_PUBLIC_SITE_ORIGIN=https://www.medwish.com
+# 4. 配置环境变量（默认值已统一，不配置亦可运行）
+export NUXT_API_INTERNAL_BASE=http://43.130.53.83:8080   # 服务端私有：Java 后端地址
+export NUXT_PUBLIC_API_BASE=/dev-api                     # 客户端公开：固定 /dev-api
+export NUXT_PUBLIC_API_TIMEOUT=30000                     # 客户端公开：请求超时（毫秒）
+export NUXT_PUBLIC_SITE_ORIGIN=https://www.medwish.com   # 客户端公开：站点正式域名
 
 # 5. 启动 SSR 服务（建议用 pm2 / systemd 守护）
 PORT=3000 node .output/server/index.mjs
@@ -145,10 +147,33 @@ pm2 start .output/server/index.mjs --name medwish-nuxt-shop
 - 组件切换遵循旧项目 `winW > 750 → PC` 规则；SSR 用预估宽度保证与水合一致。
 - `mounted` 后读取真实 `window.innerWidth` 更新，跨越阈值时切换。
 
-### API 请求层
-- SSR：`runtimeConfig.apiInternalBase`（内网地址，私有，不暴露）。
-- CSR：`runtimeConfig.public.apiBase`（`/prod-api` 代理）。
-- 请求头按请求隔离（cookie/authorization 仅透传，不存全局状态）。
+### 环境变量设计
+| 环境变量 | 默认值 | 可见性 | 说明 |
+|---|---|---|---|
+| `NUXT_API_INTERNAL_BASE` | `http://43.130.53.83:8080` | **仅服务端私有** | Java 后端源地址，映射到 `runtimeConfig.apiInternalBase`，供 SSR 直连与 dev 代理使用，绝不暴露到浏览器 |
+| `NUXT_PUBLIC_API_BASE` | `/dev-api` | 客户端公开 | 浏览器请求前缀，固定为 `/dev-api`（配置校验强制约束），映射到 `runtimeConfig.public.apiBase` |
+| `NUXT_PUBLIC_API_TIMEOUT` | `30000` | 客户端公开 | 默认请求超时时间（毫秒），可在单次请求 `options.timeout` 覆盖 |
+| `NUXT_PUBLIC_SITE_ORIGIN` | `https://www.medwish.com` | 客户端公开 | 站点正式域名（Canonical 等用途） |
+
+### API 请求流程（SSR / CSR 一致）
+- **SSR（Nuxt Node 服务端）**：
+  1. `plugins/api.ts` 读取私有 `runtimeConfig.apiInternalBase` 作为 `baseURL`。
+  2. 业务代码传入相对路径（如 `/shop/pm/productType/44`），直接拼接为 `http://43.130.53.83:8080/shop/pm/productType/44`（不经过 `/dev-api`）。
+  3. 每次请求通过 `useRequestEvent()` 读取当前入站请求的 `Cookie` 与 `Authorization`，仅写入本次新建的 `Headers` 实例（`withToken: false` 时不透传 `Authorization`），严禁存入模块级或插件闭包变量，保证并发隔离。
+- **CSR（浏览器端）**：
+  1. `plugins/api.ts` 读取公开 `runtimeConfig.public.apiBase`（`/dev-api`）作为 `baseURL`。
+  2. 请求发送至同源相对路径 `/dev-api/shop/pm/productType/44`。
+  3. 开发环境由 `nuxt.config.ts` 中 `vite:extendConfig` 注册的 Vite 代理转发至 `NUXT_API_INTERNAL_BASE` 并剥离 `/dev-api` 前缀；测试/生产环境由 Nginx `location /dev-api/` 剥离前缀后转发至 Java 后端。
+  4. Token 优先读取 `sessionStorage['shop_Admin-Token']`（兼容旧站），为空时回退读取同名 Cookie；Cookie 由浏览器同源自动携带。
+- **统一规则**：
+  - 代理层统一将 `/dev-api/xxx` 重写为 `/xxx`，Nuxt 与代理层均不会重复添加或遗漏前缀。
+  - JSON 请求自动设置 `Content-Type: application/json;charset=utf-8`；`FormData` 上传不手动设置 `Content-Type`，由运行时自动生成带 boundary 的头。
+  - 统一携带 `Content-Language: en_US`、`Db-Language: en`；HTTP 非 2xx、超时/网络异常、业务 `code !== 200` 分别抛出分类为 `http` / `timeout` / `network` / `business` 的 `ApiError`。
+
+### Nginx 代理规范（`nginx/staging.conf`）
+- `location /dev-api/`：`proxy_pass http://java_api_staging/;`（末尾 `/` 剥离 `/dev-api` 前缀），与本地开发代理行为完全一致。
+- `location ^~ /system/`：独立保护 RuoYi 后台系统，不被 Nuxt 或 `/dev-api/` 接管。
+- 仅修改 staging 配置，不改动现有生产网站 Nginx 配置。
 
 ---
 
@@ -157,7 +182,7 @@ pm2 start .output/server/index.mjs --name medwish-nuxt-shop
 |---|---|
 | `/` `/index` | 主站首页 |
 | `/mx` `/mx/` `/mx/index` | 墨西哥站首页 |
-| `/ssr-test` | SSR/设备/Pinia 测试页 |
+| `/ssr-test` | SSR/设备/Pinia 测试页（含 Java 后端 SSR 直连与 CSR `/dev-api` 联调验证） |
 | `/api/health` | 健康检查 JSON |
 
 ---

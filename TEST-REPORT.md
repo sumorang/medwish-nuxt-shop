@@ -1,125 +1,82 @@
-# Phase 1 实际测试报告
+# Phase 1（统一环境配置与 API 请求规范）实际测试报告
 
-> 测试环境：Windows 11 / Node 20.20.0 / pnpm 9.15.0
-> 测试方式：实际运行 `pnpm dev`（开发）与 `pnpm build && node .output/server/index.mjs`（生产），通过 HTTP 请求验证。
-> 所有结果均为实际执行结果，未伪造。
-
----
-
-## A. 项目基础
-
-| 项 | 结果 | 证据 |
-|---|---|---|
-| 项目名称为 medwish-nuxt-shop | ✅ | package.json `name: medwish-nuxt-shop` |
-| Node 版本选择合理且实际运行通过 | ✅ | Node 20.20.0，Nuxt 3.21.11 engines `^20.19.0` 满足，dev/build/start 均通过 |
-| pnpm 版本明确 | ✅ | pnpm 9.15.0，`packageManager: pnpm@9.15.0` |
-| package.json 依赖版本锁定 | ✅ | 全部精确版本（无 `^`/`~`）：nuxt 3.21.11, vue 3.5.13, pinia 3.0.4, @pinia/nuxt 0.11.3, entities 6.0.1 |
-| pnpm-lock.yaml 已生成 | ✅ | 存在并已提交 |
-| .nvmrc 与实际 Node 一致 | ✅ | `.nvmrc: 20.20.0` |
-| pnpm install 成功 | ✅ | `Done in 6.1s` |
-| 开发环境启动成功 | ✅ | `pnpm dev` → Nuxt 3.21.11, Vite client/server built |
-| 生产构建成功 | ✅ | `pnpm build` → `✨ Build complete!`，产物 `.output` 1.15 MB |
-| 生产模式 SSR 启动成功 | ✅ | `node .output/server/index.mjs` → `Listening on http://[::]:PORT` |
+> 测试时间：2026-12-14
+> 测试环境：Windows / Node 20.20.0 / pnpm 9.15.0 / Nuxt 3.21.11 / Chrome 122（headless CDP）
+> 测试方式：实际运行 `pnpm dev`、`pnpm build`、`node .output/server/index.mjs`，结合 HTTP 客户端、本地回显后端（`127.0.0.1:18080`）、Nginx 转发拓扑模拟器（`127.0.0.1:8088`）与 headless Chrome（CDP）验证。
+> 所有结果均为实际执行结果，未伪造；临时测试探针页与临时脚本在测试完成后均已清理，未新增任何依赖。
 
 ---
 
-## B. SSR 页面（生产模式实测）
+## 一、必测 12 项结果汇总
 
-| 路径 | HTTP 状态 | 结果 |
-|---|---|---|
-| `/` | 200 | ✅ |
-| `/index` | 200 | ✅ |
-| `/mx` | 200 | ✅ |
-| `/mx/` | 200 | ✅ |
-| `/mx/index` | 200 | ✅ |
-| `/ssr-test` | 200 | ✅ |
-| `/api/health` | 200 | ✅ |
-| `/fake-404`（不存在页面） | **404** | ✅ 真实 404，非 200 |
-
-**SSR HTML 源码验证**（`Invoke-WebRequest` 直接读取 HTTP 返回 HTML，非浏览器渲染后 DOM）：
-- ✅ HTML 含完整 `<div id="__nuxt">` 及渲染后内容
-- ✅ 服务端输出页面标题、站点信息、Pinia 实例 ID、请求路径
-- ✅ 非整页 ClientOnly（HTML 源码含实际文本"当前请求路径"等）
-- ✅ payload 中 `serverRendered: true`
-
----
-
-## C. 多站点（生产模式实测）
-
-| 测试 | 结果 |
-|---|---|
-| 主站 `/` 识别为 Medwish/main/USD/en | ✅ |
-| MX 站 `/mx/` 识别为 Medwish Mexico/mx/MXN/es | ✅ |
-| `/mx` 无尾斜杠正确处理 | ✅ 200，无错误跳转循环 |
-| `/mx/index` 正确处理 | ✅ 200（alias 实现） |
-| **并发隔离：10 主站 + 10 MX 站同时请求** | ✅ 主站 10/10 正确，MX 10/10 正确，**串站 0** |
-| 模块级站点状态污染 | ✅ 无（站点信息存 event.context + useState） |
-
----
-
-## D. 设备识别（生产模式实测）
-
-| UA | 识别结果 | 预估宽度 | 结果 |
+| # | 测试项 | 结果 | 实际证据 |
 |---|---|---|---|
-| Windows Chrome（PC） | pc | 1920px | ✅ |
-| iPhone | mobile | 375px | ✅ |
-| iPad | pc | 768px | ✅（按旧项目 winW>750 规则归 PC） |
-| Android 手机（含 Mobile） | mobile | 375px | ✅ |
-| SSR 与客户端首次水合一致 | — | — | ✅（useState 序列化同一值） |
-| mounted 后读取真实宽度 | — | — | ✅（app.vue resize 监听） |
+| 1 | 开发模式启动 | ✅ 通过 | `pnpm dev` 启动 Nuxt 3.21.11（Vite client built / Nitro server built），`GET /api/health` 返回 200 `{"status":"ok",...}` |
+| 2 | 生产模式构建 | ✅ 通过 | `pnpm build` 输出 `✨ Build complete!`，`scripts/postbuild.mjs` 输出 `[postbuild] OK: artifact verified` |
+| 3 | 生产模式启动 | ✅ 通过 | `PORT=3001 node .output/server/index.mjs` 输出 `Listening on http://[::]:3001`，`/api/health` 与 `/ssr-test` 均返回 200 |
+| 4 | SSR 请求后端 | ✅ 通过 | dev（3000）与 prod（3001）直接请求 `/ssr-test`，返回 HTML 源码均含 `成功：code=200 Medical Imaging (#44)`（真实后端 `http://43.130.53.83:8080/shop/pm/productType/44`） |
+| 5 | CSR 请求后端 | ✅ 通过 | headless Chrome 打开 `/ssr-test`，点击 `[data-testid="csr-fetch-btn"]` 后发起 `GET /dev-api/shop/pm/productType/44`，页面渲染 `成功：code=200 Medical Imaging (#44)` |
+| 6 | `/dev-api` 路径转发 | ✅ 通过 | dev 请求 `/dev-api/echo?x=1` 到达后端为 `/echo?x=1`（无重复/遗漏前缀）；dev 请求 `/prod-api/shop/pm/productType/44` 返回 404（不再代理）；prod Nuxt 直连 `/dev-api/...` 返回 404，经模拟 Nginx `/dev-api/` 转发真实后端返回 200 |
+| 7 | Token 透传 | ✅ 通过 | SSR：入站 `Authorization: Bearer ssr-token-001` 原样透传至后端；`withToken: false` 时后端未收到 `authorization`。CSR：headless Chrome 预置 `sessionStorage['shop_Admin-Token']='"csr-session-token-xyz"'`，后端收到 `authorization: csr-session-token-xyz`（无多余 Bearer 前缀，与旧项目一致） |
+| 8 | Cookie 透传 | ✅ 通过 | SSR：入站 `Cookie: sid=ssr-get-001; theme=dark` 原样到达后端；CSR：浏览器同源 `Cookie: csr_cookie=csr-val-1` 经 dev 代理 / 模拟 Nginx 原样到达后端 |
+| 9 | FormData 上传 | ✅ 通过 | SSR（undici）与 CSR（Chrome）均生成合法 `multipart/form-data; boundary=...`，未手动覆盖 Content-Type；后端完整收到 `file`（`phase1.txt`，内容 `phase1-file-content`）与 `remark=upload-test` |
+| 10 | 请求错误处理 | ✅ 通过 | 超时（500ms 请求 2.5s 延迟接口）抛 `ApiError(kind='timeout')`；HTTP 200 + `code:401` 抛 `ApiError(kind='business', status:200, code:401)`；HTTP 500 抛 `ApiError(kind='http', status:500)`；`checkBusinessCode:false` 原样返回 `{code:401,...}` |
+| 11 | 并发请求隔离 | ✅ 通过 | 20 路并发 SSR 请求携带唯一 `Cookie: sid=user-{i}; idx={i}` 与 `Authorization: token-user-{i}`，后端日志逐条核对 20/20 完全匹配，串号 0 |
+| 12 | 浏览器端不泄露服务端私有后端配置 | ✅ 通过 | `.output/public` 全量搜索 `43.130.53.83` / `apiInternalBase` / `prod-api` 均为 0 匹配；生产页面 `window.__NUXT__.config.public` 仅含 `apiBase, apiTimeout, siteOrigin, appVersion`；生产 4 个客户端 JS 与 HTML 中均无私有地址 |
 
 ---
 
-## E. API 与 Store
+## 二、环境变量与配置验证
 
-| 项 | 结果 |
+| 项 | 验证结果 |
 |---|---|
-| 服务端 API 地址用私有 `runtimeConfig.apiInternalBase` | ✅ nuxt.config.ts 顶层私有键 |
-| 客户端 API 用 `/prod-api` | ✅ `runtimeConfig.public.apiBase` |
-| 后端内网地址未泄露到客户端 | ✅ `apiInternalBase` 不在 public 中 |
-| 请求头按请求隔离 | ✅ plugins/api.ts 每次请求构建 headers，仅透传不存全局 |
-| Pinia SSR 水合正常 | ✅ payload 含 `requestCount`/`instanceId`，水合后保留 |
-| 不同请求 Store 状态互不污染 | ✅ Nuxt 每请求独立 Pinia 实例（并发测试验证） |
+| 默认后端地址 | `nuxt.config.ts` 中 `DEFAULT_JAVA_API_ORIGIN = 'http://43.130.53.83:8080'`，无 `.env` 亦可运行 |
+| 环境变量覆盖 | 以 `NUXT_API_INTERNAL_BASE=http://127.0.0.1:18080` 启动 dev，SSR 与开发代理均切换至本地回显后端，覆盖生效 |
+| 公开前缀强校验 | `NUXT_PUBLIC_API_BASE` 非 `/dev-api` 时构建/启动直接抛错，防止前缀漂移 |
+| 私有配置隔离 | `apiInternalBase` 位于 `runtimeConfig` 顶层（非 `public`），仅存在于 `.output/server` 与 `.nuxt` 服务端上下文 |
+| 业务代码硬编码检查 | `plugins/api.ts`、`pages/ssr-test.vue` 等业务代码无任何后端 IP/域名硬编码 |
 
 ---
 
-## F. Nginx 与安全
+## 三、API 请求层（`plugins/api.ts` + `types/api.ts`）验证明细
 
-| 项 | 结果 |
+| 能力 | 实测结果 |
 |---|---|
-| staging Nginx 配置完整 | ✅ `nginx/staging.conf` |
-| `/system/` 用 `^~` 独立保护 | ✅ `location ^~ /system/` |
-| `/system/` 部署方式 | ⚠️ 已确认为 RuoYi 后台（独立前端项目），staging.conf 提供静态目录/proxy_pass 两种方式，需运维按现网确认后替换 |
-| `/prod-api/` 代理路径映射明确 | ✅ `/prod-api/xxx → http://java_api/xxx`（去前缀） |
-| staging 访问验证已启用 | ✅ IP 白名单 + Basic Auth（双保险，非注释） |
-| staging noindex 已启用 | ✅ `X-Robots-Tag: noindex, nofollow`，未用 robots.txt Disallow |
-| 静态资源与 HTML 缓存区分 | ✅ `/_nuxt/` 30d immutable；HTML `no-cache` |
-| 未修改生产环境配置 | ✅ 仅提供 staging.conf，未触碰生产 |
+| GET / POST / PUT / DELETE | ✅ 四种方法均实测到达后端，方法与路径正确 |
+| JSON 请求 | ✅ POST/PUT 自动设置 `Content-Type: application/json;charset=utf-8`，请求体 `{"hello":"world","n":42}` / `{"updated":true}` 完整到达 |
+| 查询参数 | ✅ `query`（及兼容旧项目的 `params`）正确序列化，如 `/echo?a=1&b=hello+world` |
+| FormData 上传 | ✅ SSR/CSR 均自动携带 boundary，文件二进制与表单字段完整 |
+| 请求头 | ✅ 每次请求新建 `Headers`，自动携带 `Accept: application/json`、`Content-Language: en_US`、`Db-Language: en` |
+| 类型约束 | ✅ `types/api.ts` 定义 `ApiResponse<T>`、`ApiRequestConfig<T>`、`ApiClient`、`ApiError<T>` 等，未新增 `any` |
 
 ---
 
-## 遇到的问题及解决（如实记录）
+## 四、Nginx 配置（`nginx/staging.conf`）验证说明
 
-| 问题 | 原因 | 解决 |
-|---|---|---|
-| Pinia 水合报错 `obj.hasOwnProperty is not a function` | `@pinia/nuxt 0.9.0` + `pinia 2.3.1` 与 Nuxt 3.21 的 devalue 序列化不兼容 | 升级 `pinia 3.0.4` + `@pinia/nuxt 0.11.3` |
-| `/mx/index` 500 | Nuxt `pages/mx/index.vue` 只生成 `/mx`，不匹配 `/mx/index` | `definePageMeta({ alias: ['/mx/index'] })` |
-| 不存在页面返回 500 而非 404 | Pinia 水合 bug 导致 error 页渲染失败 | 升级 Pinia 后恢复真实 404 |
-| 生产模式 500 `entities/escape` 找不到 | Windows + pnpm 下 Nitro 依赖追踪生成 junction，指向缓存/旧项目，且 entities 版本错乱 | ① `.npmrc` 加 `shamefully-hoist` ② `entities 6.0.1` 加为直接依赖 ③ `nitro.externals.trace: false` 全内联，产物自包含 |
+- 本机未安装 `nginx` 二进制，未执行真实 `nginx -t`，**如实说明**：Nginx 语法未在真实 Nginx 进程中加载。
+- 已按 `staging.conf` 中的 location 规则在本地启动等效转发模拟器（`127.0.0.1:8088`）验证拓扑：
+  - `GET /dev-api/shop/pm/productType/44` → 剥离前缀转发 `http://43.130.53.83:8080/shop/pm/productType/44` → 200 `Medical Imaging`。
+  - `GET /system/index` → 命中 `/system/` 独立规则，未被 Nuxt 接管。
+  - `GET /ssr-test` → 转发 Nuxt 3001 → SSR 200，随后浏览器 CSR 经 `/dev-api/` 成功获取数据。
 
 ---
 
-## 未完成事项及风险清单
+## 五、遇到的问题与限制（如实记录）
 
-> **说明**：第 2、4、5 项为部署阶段配置，已确认**暂缓处理**，待进入部署/上线阶段（Phase 6）时再根据实际情况补充，不影响 Phase 1 已完成的开发成果。
+1. **真实后端部分接口响应慢**：`GET /shop/pm/productType/44` 实测约 0.5s 返回 200；`POST /shop/pm/user/getInfo` 无 Token 时返回 HTTP 200 + `{"code":401,"msg":"未能读取到有效 token"}`。分类树接口 `ProductTypeTree` 响应体超过 290KB 且 30s 未传完，本阶段未将其用于首屏联调。
+2. **真实鉴权接口未做登录态端到端验证**：因无可用测试账号 Token，Token 透传使用本地回显后端校验请求头，未虚构“已登录业务接口调用成功”。
+3. **Nuxt 3.21.11 `#app-manifest` 预转换警告**：在同一工作区先执行 `pnpm build` 再执行 `pnpm dev` 时，Vite 会打印 `Failed to resolve import "#app-manifest"`（Nuxt `EnvironmentsPlugin` 在 `.output` 已存在时解析 Nitro 上下文所致）。清理 `.output` 后重新 `pnpm dev` 即可消除；生产 `pnpm build` 与 `.output` 运行不受影响。
+4. **临时测试工具已清理**：测试用 `pages/__phase1-probe.vue` 已删除；回显服务、CDP 脚本、Nginx 模拟器均放在系统临时目录（`%TEMP%`），测试结束后进程已全部停止，未污染仓库，未修改原项目 `shop`。
 
-| # | 事项 | 说明 | 建议 |
+---
+
+## 六、尚未解决的问题与风险清单
+
+| # | 事项 | 风险 / 现状 | 后续建议 |
 |---|---|---|---|
-| 1 | **项目位置** | 项目已迁移至独立目录 `D:\git\1medwish\medwish-nuxt-shop`，与旧项目 `shop` 平级，不污染旧项目仓库 | 已在新位置重新 `pnpm install` + `pnpm build` 验证通过，无需其他处理 |
-| 2 | **/system/ 部署方式**（暂缓） | 已从源码确认为 ruoyi-vue-plus 后台管理系统（独立前端项目），现网 Nginx 具体映射方式不在前端代码中 | **暂缓**。staging.conf 已给出两种部署方式及确认命令，部署前由运维确认后替换 |
-| 3 | **Java 后端内网地址** | `apiInternalBase` 默认 `127.0.0.1:8080` | 生产部署时按实际填写 |
-| 4 | **Basic Auth 密码文件**（暂缓） | `/etc/nginx/.htpasswd_staging` 需运维创建 | **暂缓**。部署 staging 时由运维创建 |
-| 5 | **staging IP 白名单**（暂缓） | 配置中为占位 IP 段 | **暂缓**。部署 staging 时替换为公司实际出口 IP |
-| 6 | **全内联构建的副作用** | `nitro.externals.trace: false` 使产物自包含，但未来若引入原生模块（如 sharp）需改为按需外部化 | 后续按需调整 |
-| 7 | **dev 模式 EPERM watch 警告** | Windows 上 Nuxt dev 文件监听偶发 `EPERM: operation not permitted, watch` | 不影响功能，生产无此问题；可忽略或调整编辑器 |
-| 8 | **Nuxt 4 升级路径** | 当前用 Nuxt 3（用户指定），Nuxt 4 已发布 | 后续可评估升级，需 Node ≥22 |
+| 1 | **Nginx 未真实加载验证** | 本机无 Nginx，仅做等效转发模拟；`staging.conf` 中 `/system/` 静态目录、IP 白名单、Basic Auth 文件仍为占位 | 部署 staging 时由运维执行 `nginx -t` 并替换实际路径/IP |
+| 2 | **Token 存储仍兼容 sessionStorage** | 当前 CSR 兼容旧站 `sessionStorage['shop_Admin-Token']`，SSR 首次进入时若 Cookie 无 Token 则无法透传登录态 | 后续用户模块迁移时将 Token 统一 Cookie 化（注意 HttpOnly 与安全属性） |
+| 3 | **生产 `/dev-api` 强依赖 Nginx** | `node .output/server/index.mjs` 本身不代理 `/dev-api`（返回 404），若漏配 Nginx 会导致 CSR 全部失败 | 部署文档与发布检查单中必须包含 `/dev-api/` location 校验 |
+| 4 | **慢接口与超时** | 默认超时 30s，个别后端接口（如分类树）响应极慢，SSR 直接 `await` 会阻塞首屏 TTFB | 后续业务迁移时对慢接口设置独立较短 `timeout` 或改为 CSR 按需加载 |
+| 5 | **无自动化类型检查脚本** | 项目未安装 `vue-tsc`，`typescript.typeCheck: false`，本次未新增依赖 | 后续可评估引入 `vue-tsc --noEmit` 到 CI |
+| 6 | **全内联构建约束** | `nitro.externals.trace: false` 保证 Windows 构建产物可移植，未来若引入原生模块需调整 | 引入原生依赖时改为按需外部化 |
