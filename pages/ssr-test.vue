@@ -20,6 +20,10 @@
         <span class="label">语言 / 币种</span>
         <span class="value">{{ site.language }} / {{ site.currency }}</span>
       </div>
+      <div class="info-row">
+        <span class="label">请求级站点上下文（M2）</span>
+        <span class="value" data-testid="site-context">{{ siteContextText }}</span>
+      </div>
 
       <h2 style="margin-top:20px;">设备识别</h2>
       <div class="info-row">
@@ -106,6 +110,19 @@ useHead({ title: 'SSR 测试页' })
 
 const route = useRoute()
 const { site } = useSite()
+const requestSiteContext = import.meta.server ? useRequestEvent()?.context?.site : undefined
+const siteContextText = requestSiteContext
+  ? JSON.stringify({
+      siteId: requestSiteContext.siteId,
+      siteCode: requestSiteContext.siteCode,
+      matchedBy: requestSiteContext.matchedBy,
+      requestBasePath: requestSiteContext.requestBasePath,
+      logicalPath: requestSiteContext.logicalPath,
+      isTrustedHost: requestSiteContext.isTrustedHost,
+      canonicalUrl: requestSiteContext.canonicalUrl,
+      robotsDirective: requestSiteContext.robotsDirective ?? null
+    })
+  : '（SSR 阶段输出）'
 const { device, realWidth, isPc, initialType, changedAfterMount } = useDevice()
 const appStore = useAppStore()
 

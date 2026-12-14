@@ -1,3 +1,4 @@
+import { SITE_DEFINITIONS } from '../config/sites'
 import type {
   RequestSiteContext,
   SiteCode,
@@ -6,6 +7,9 @@ import type {
   SiteMatchSource
 } from '../types'
 
+/** 为 ResolveSiteInput.definitions 提供默认值，调用方可省略 */
+export const DEFAULT_SITE_DEFINITIONS: Record<SiteCode, SiteDefinition> = SITE_DEFINITIONS
+
 export interface ResolveSiteInput {
   /** 请求 Host 头（可含端口或大写，内部统一规范化） */
   host: string | undefined | null
@@ -13,7 +17,11 @@ export interface ResolveSiteInput {
   url: string | undefined | null
   environment?: SiteEnvironment
   /** 默认取 SITE_DEFINITIONS，测试或覆盖配置时可显式传入 */
-  definitions: Record<SiteCode, SiteDefinition>
+  definitions?: Record<SiteCode, SiteDefinition>
+  /** 唯一 Canonical Origin 覆盖（来自 runtimeConfig.public.siteOrigin），不读取请求 Host */
+  canonicalOrigin?: string
+  /** 运行时追加的 MX 可信 Host（来自服务端 runtimeConfig.mxAllowedHosts） */
+  extraMxHosts?: readonly string[]
 }
 
 export interface BuildCanonicalInput {
@@ -55,15 +63,27 @@ export const normalizeHost = (host: string | undefined | null): string => {
   return withoutPort.replace(/\.$/, '')
 }
 
-const getAllowedHosts = (site: SiteDefinition, environment: SiteEnvironment): readonly string[] => {
-  if (environment === 'prod') return site.allowedHosts.prod
-  if (environment === 'staging') return site.allowedHosts.staging
-  return [...site.allowedHosts.dev, ...site.allowedHosts.prod, ...site.allowedHosts.staging]
+const getAllowedHosts = (
+  site: SiteDefinition,
+  environment: SiteEnvironment,
+  extraMxHosts: readonly string[] = []
+): readonly string[] => {
+  const staticHosts = environment === 'prod'
+    ? site.allowedHosts.prod
+    : environment === 'staging'
+      ? site.allowedHosts.staging
+      : site.allowedHosts.dev
+  return site.siteCode === 'mx' ? [...staticHosts, ...extraMxHosts] : staticHosts
 }
 
-const isHostAllowed = (host: string, site: SiteDefinition, environment: SiteEnvironment): boolean => {
+const isHostAllowed = (
+  host: string,
+  site: SiteDefinition,
+  environment: SiteEnvironment,
+  extraMxHosts: readonly string[] = []
+): boolean => {
   if (!host) return false
-  return getAllowedHosts(site, environment).some((item) => normalizeHost(item) === host)
+  return getAllowedHosts(site, environment, extraMxHosts).some((item) => normalizeHost(item) === host)
 }
 
 /**
@@ -96,13 +116,17 @@ export const normalizeLogicalPath = (logicalPath: string): string => {
   return withoutIndex.replace(/\/+$/, '') || '/'
 }
 
-/** 判断是否为页面请求（排除 /_nuxt、/api、/dev-api 与带扩展名的静态资源） */
+/** 判断是否为 Nuxt 内部子请求路径（如 404/错误页内部重渲染 /__nuxt_error、组件岛 /__nuxt_island） */
+export const isNuxtInternalPath = (pathname: string): boolean => {
+  const path = extractPathname(pathname)
+  return path === '/__nuxt_error' || path.startsWith('/__nuxt_island')
+}
+
+/** 判断是否为页面请求（排除 Nuxt 内部路径、/_nuxt、/api、/dev-api 与带扩展名的静态资源） */
 export const isPageRequestPath = (pathname: string): boolean => {
   const path = extractPathname(pathname)
+  if (isNuxtInternalPath(path)) return false
   if (path.startsWith('/_nuxt/') || path.startsWith('/api/') || path.startsWith('/dev-api/')) {
-    return false
-  }
-  if (path.startsWith('/__nuxt') || path === '/favicon.ico' || path === '/robots.txt' || path === '/sitemap.xml') {
     return false
   }
   return !/\.[a-zA-Z0-9]{1,10}$/.test(path)
@@ -132,8 +156,30 @@ const PAGINATED_LIST_PATHS: ReadonlySet<string> = new Set([
 ])
 
 const isPrivatePath = (logicalPath: string): boolean => {
-  return /^\/(cart|cartshare|login|register|order|confirm|pay|payRes|settlement|after-sale|my|user|profile|withdraw|invite)/i.test(logicalPath)
+  const firstSegment = `/${logicalPath.split('/').filter(Boolean)[0] || ''}`.toLowerCase()
+  return PRIVATE_FIRST_SEGMENTS.has(firstSegment)
 }
+
+/** 私人/交易类一级路径段（精确匹配段边界，/cartoon、/order-history 不会误判） */
+const PRIVATE_FIRST_SEGMENTS: ReadonlySet<string> = new Set([
+  '/cart',
+  '/cartshare',
+  '/login',
+  '/register',
+  '/order',
+  '/orderconfirm',
+  '/confirm',
+  '/pay',
+  '/payres',
+  '/settlement',
+  '/after-sale',
+  '/my',
+  '/user',
+  '/user-center',
+  '/profile',
+  '/withdraw',
+  '/invite'
+])
 
 export const pickCanonicalSearch = (logicalPath: string, search?: string | URLSearchParams | null): string => {
   if (isPrivatePath(logicalPath)) return ''
@@ -177,7 +223,7 @@ export const buildCanonicalUrl = (input: BuildCanonicalInput): string => {
  * 优先级：1. MX Host 白名单 -> 2. /mx 路径段 -> 3. 主站 Host 白名单 -> 4. 兜底主站（未信任）
  */
 export const resolveSiteContext = (input: ResolveSiteInput): RequestSiteContext => {
-  const { definitions, environment = 'dev' } = input
+  const { definitions = DEFAULT_SITE_DEFINITIONS, environment = 'dev', extraMxHosts = [] } = input
   const host = normalizeHost(input.host)
   const rawPath = extractPathname(input.url)
   const pageRequest = isPageRequestPath(rawPath)
@@ -186,15 +232,15 @@ export const resolveSiteContext = (input: ResolveSiteInput): RequestSiteContext 
   let matchedBy: SiteMatchSource
   let isTrustedHost: boolean
 
-  if (isHostAllowed(host, definitions.mx, environment)) {
+  if (isHostAllowed(host, definitions.mx, environment, extraMxHosts)) {
     site = definitions.mx
     matchedBy = 'mx-host'
     isTrustedHost = true
   } else if (matchesSegmentPrefix(rawPath, definitions.mx.routePrefix)) {
     site = definitions.mx
     matchedBy = 'mx-path'
-    // Host 可能未配置（如本地 127.0.0.1），只信任白名单或开发环境回环地址
-    isTrustedHost = isHostAllowed(host, definitions.main, environment) || isHostAllowed(host, definitions.mx, environment)
+    isTrustedHost = isHostAllowed(host, definitions.main, environment)
+      || isHostAllowed(host, definitions.mx, environment, extraMxHosts)
   } else if (isHostAllowed(host, definitions.main, environment)) {
     site = definitions.main
     matchedBy = 'main-host'
@@ -216,12 +262,13 @@ export const resolveSiteContext = (input: ResolveSiteInput): RequestSiteContext 
   const search = qIndex >= 0 ? rawUrl.slice(qIndex + 1) : ''
 
   const canonicalUrl = buildCanonicalUrl({
-    canonicalOrigin: site.canonicalOrigin,
+    canonicalOrigin: input.canonicalOrigin || site.canonicalOrigin,
     canonicalBasePath: site.canonicalBasePath,
     logicalPath,
     search
   })
 
+  // 注意：staging 判定只检查静态 staging 白名单，不能把当前环境的 extraMxHosts 误判为 staging
   const isStagingHost = environment === 'staging'
     || isHostAllowed(host, definitions.main, 'staging')
     || isHostAllowed(host, definitions.mx, 'staging')
@@ -236,6 +283,7 @@ export const resolveSiteContext = (input: ResolveSiteInput): RequestSiteContext 
     currency: site.currency,
     translate: site.translate,
     requestBasePath,
+    basePath: requestBasePath,
     requestPath: rawPath,
     logicalPath,
     matchedBy,

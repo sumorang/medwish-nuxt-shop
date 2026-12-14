@@ -1,8 +1,9 @@
 import type { SiteDefinition } from '../types'
 
 /**
- * 全局默认规范 Origin（仅用于 SEO Canonical，不读取请求 Host）
- * 可通过 NUXT_PUBLIC_SITE_ORIGIN 覆盖，与 nuxt.config.ts 中 runtimeConfig.public.siteOrigin 对齐
+ * 全局默认规范 Origin（唯一默认常量来源）
+ * 运行时唯一有效值由 nuxt.config.ts 的 runtimeConfig.public.siteOrigin（NUXT_PUBLIC_SITE_ORIGIN）提供，
+ * server/middleware/site.ts 将其传入 resolveSiteContext；此处常量仅作为构建默认值与兜底。
  */
 export const DEFAULT_CANONICAL_ORIGIN = 'https://www.medwish.com'
 

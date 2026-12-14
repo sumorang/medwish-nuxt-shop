@@ -51,6 +51,8 @@ export interface RequestSiteContext {
 
   /** 本次请求实际生效的路径前缀：主站/独立域名为 ''，/mx 子路径入口为 '/mx' */
   readonly requestBasePath: '' | '/mx'
+  /** 兼容旧 SiteConfig.basePath 的只读别名（与 requestBasePath 同值） */
+  readonly basePath: '' | '/mx'
   /** 当前请求纯路径（以 / 开头，不含 query） */
   readonly requestPath: string
   /** 剥离 requestBasePath 后的逻辑路径（如 /、/cart、/product/abc） */
@@ -65,12 +67,13 @@ export interface RequestSiteContext {
 
   /** 由静态配置 + logicalPath + 路由级 query 白名单计算出的唯一规范地址 */
   readonly canonicalUrl: string
-  /** staging 或未信任 Host 时输出 noindex, nofollow */
+  /** staging 或未信任 Host 时输出 noindex, nofollow（仅页面请求可能设置） */
   readonly robotsDirective?: 'noindex, nofollow'
 }
 
 /**
  * 兼容旧页面/组件的站点视图类型（M2/M3 切换完成后可收敛为 RequestSiteContext）
+ * 注意：siteCode/siteId/currency/language/basePath 与 RequestSiteContext 完全一致，由唯一上下文派生
  */
 export interface SiteConfig {
   siteId: number
@@ -94,7 +97,7 @@ export interface DeviceInfo {
 // 扩展 H3 event context
 declare module 'h3' {
   interface H3EventContext {
-    site?: SiteConfig
+    site?: RequestSiteContext
     device?: DeviceInfo
   }
 }

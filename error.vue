@@ -13,6 +13,10 @@
         <span class="label">请求路径</span>
         <span class="value">{{ error?.url || route.path }}</span>
       </div>
+      <div class="info-row">
+        <span class="label">当前站点上下文</span>
+        <span class="value" data-testid="error-site-context">{{ siteContextText }}</span>
+      </div>
       <div class="nav-links">
         <NuxtLink to="/">返回主站首页</NuxtLink>
         <NuxtLink to="/mx/">墨西哥站</NuxtLink>
@@ -24,6 +28,21 @@
 <script setup lang="ts">
 const props = defineProps<{ error: any }>()
 const route = useRoute()
+const { site } = useSite()
+const requestSiteContext = import.meta.server ? useRequestEvent()?.context?.site : undefined
+const siteContextText = requestSiteContext
+  ? JSON.stringify({
+      siteId: requestSiteContext.siteId,
+      siteCode: requestSiteContext.siteCode,
+      matchedBy: requestSiteContext.matchedBy,
+      requestBasePath: requestSiteContext.requestBasePath,
+      logicalPath: requestSiteContext.logicalPath,
+      isTrustedHost: requestSiteContext.isTrustedHost,
+      canonicalUrl: requestSiteContext.canonicalUrl,
+      robotsDirective: requestSiteContext.robotsDirective ?? null,
+      legacyBasePath: site.value.basePath
+    })
+  : '（SSR 阶段输出）'
 
 useHead({
   title: `${props.error?.statusCode || 404} - Medwish`

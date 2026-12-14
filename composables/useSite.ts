@@ -1,26 +1,43 @@
-import type { SiteConfig } from '~/types'
+import type { RequestSiteContext, SiteConfig } from '~/types'
+import { SITE_DEFINITIONS } from '~/config/sites'
 
-const DEFAULT_SITE: SiteConfig = {
-  siteId: 0,
-  siteCode: 'main',
-  siteName: 'Medwish',
-  basePath: '/',
-  language: 'en',
-  currency: 'USD'
+/**
+ * 新旧模型兼容边界（唯一转换函数）：
+ * RequestSiteContext 是服务端每请求计算的唯一事实源；
+ * SiteConfig 仅保留旧页面需要的只读子集，所有字段直接来自同一个 RequestSiteContext，不独立维护状态。
+ */
+export const toSiteConfig = (context: RequestSiteContext): SiteConfig => ({
+  siteId: context.siteId,
+  siteCode: context.siteCode,
+  siteName: context.siteName,
+  basePath: context.requestBasePath,
+  language: context.language,
+  currency: context.currency
+})
+
+const createFallbackContext = (): SiteConfig => {
+  const main = SITE_DEFINITIONS.main
+  return {
+    siteId: main.siteId,
+    siteCode: main.siteCode,
+    siteName: main.siteName,
+    basePath: main.routePrefix,
+    language: main.language,
+    currency: main.currency
+  }
 }
 
 /**
  * 站点信息 composable
- * SSR：从请求上下文读取；CSR：从 payload 反序列化的 useState 读取（同一值）。
- * 保证 SSR 与客户端水合站点信息一致。
+ * SSR：从 event.context.site（RequestSiteContext）派生；CSR：从 payload 反序列化的 useState 读取同一值。
  */
 export const useSite = () => {
   const site = useState<SiteConfig>('site', () => {
     if (import.meta.server) {
-      const event = useRequestEvent()
-      return event?.context?.site ?? DEFAULT_SITE
+      const context = useRequestEvent()?.context?.site
+      return context ? toSiteConfig(context) : createFallbackContext()
     }
-    return DEFAULT_SITE
+    return createFallbackContext()
   })
 
   const isMain = computed(() => site.value.siteId === 0)

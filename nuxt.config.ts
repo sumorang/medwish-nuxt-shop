@@ -1,3 +1,6 @@
+import type { SiteEnvironment } from './types'
+import { DEFAULT_CANONICAL_ORIGIN } from './config/sites'
+
 const DEFAULT_JAVA_API_ORIGIN = 'http://43.130.53.83:8080'
 const API_PROXY_PREFIX = '/dev-api'
 
@@ -7,6 +10,20 @@ const javaApiOrigin = stripTrailingSlashes(
   process.env.NUXT_API_INTERNAL_BASE || DEFAULT_JAVA_API_ORIGIN
 )
 const publicApiBase = process.env.NUXT_PUBLIC_API_BASE || API_PROXY_PREFIX
+const siteOrigin = stripTrailingSlashes(
+  process.env.NUXT_PUBLIC_SITE_ORIGIN || DEFAULT_CANONICAL_ORIGIN
+)
+const rawSiteEnv = process.env.NUXT_SITE_ENV
+  || (process.env.NODE_ENV === 'production' ? 'prod' : 'dev')
+if (rawSiteEnv !== 'prod' && rawSiteEnv !== 'staging' && rawSiteEnv !== 'dev') {
+  throw new Error(`[nuxt.config] NUXT_SITE_ENV must be "prod", "staging" or "dev", got "${rawSiteEnv}"`)
+}
+const siteEnv = rawSiteEnv as SiteEnvironment
+const mxAllowedHosts = (process.env.NUXT_MX_HOSTS || process.env.NUXT_MX_ALLOWED_HOSTS || '')
+  .replace(/^\[|\]$/g, '')
+  .split(',')
+  .map((host) => host.trim().replace(/^["']|["']$/g, '').toLowerCase())
+  .filter(Boolean)
 
 if (publicApiBase !== API_PROXY_PREFIX) {
   throw new Error(`[nuxt.config] public.apiBase must be "${API_PROXY_PREFIX}", got "${publicApiBase}"`)
@@ -36,13 +53,17 @@ export default defineNuxtConfig({
   runtimeConfig: {
     // 服务端私有：Java 后端地址（SSR 直连 & 开发代理目标，不暴露到浏览器）
     apiInternalBase: javaApiOrigin,
+    // 服务端私有：Host 白名单环境（prod / staging / dev）
+    siteEnv,
+    // 服务端私有：MX 独立域名 Host 白名单（逗号分隔，未配置时为空数组）
+    mxAllowedHosts,
     public: {
       // 客户端公开：API 代理前缀（固定 /dev-api，开发由 devProxy、测试/生产由 Nginx 转发并剥离前缀）
       apiBase: publicApiBase,
       // 客户端请求默认超时时间（毫秒）
       apiTimeout: 30000,
-      // 站点正式域名（Canonical 用，不信任请求 Host）
-      siteOrigin: process.env.NUXT_PUBLIC_SITE_ORIGIN || 'https://www.medwish.com',
+      // 站点正式域名（Canonical 唯一 Origin 来源，不信任请求 Host）
+      siteOrigin,
       // 版本号（健康检查用）
       appVersion: '1.0.0'
     }
