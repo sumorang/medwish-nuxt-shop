@@ -1,3 +1,54 @@
+# M2.5.3：生产构建产物自包含与 Linux 部署可移植性修复（2026-12-15）
+
+> 基线：`24f4665e000b46e270c210a9df537a22b4cbc39c`（M2.5.2.1）。修复 Kimi 3 验收发现的 Critical 问题 F1：单独复制 `.output` 到无 `node_modules` 环境时 SSR 页面 500。
+
+## 1. 根因分析
+
+1. **`vue-bundle-renderer` 未进入 `.output`**：
+   - Nuxt SSR HTML 渲染器（`server/chunks/routes/renderer.mjs`）由 Nitro Rollup 打包。Nitro 2.14.0 默认把 `nodeModulesDirs`（构建机 `node_modules` 绝对路径）加入 `external` 规则（`score = 1000 + 路径长度`）。
+   - 原配置 `inline: [/./]` 中字符串/正则 matcher 的优先级（`score <= 1000`）**低于** `nodeModulesDirs` 外部规则，因此 `vue-bundle-renderer/runtime`、`unhead/*`、`vue/server-renderer`、`devalue`、`@vue/shared` 被判定为外部依赖。
+   - 同时 `externals.trace: false` 跳过了 `@vercel/nft`（`nodeFileTrace`）依赖追踪与复制，导致这些裸包导入被原样保留在产物中，干净目录下找不到包而 500。
+2. **`perfect-debounce` 出现构建机绝对路径 `file://D:/...`**：
+   - Vite 7.3.8 的 SSR 外部化判断读取 `environments.ssr.resolve.noExternal`（兼容旧版 `ssr.noExternal`），而非顶层 `resolve.noExternal`。异步页面 chunk（如 `ssr-test-*.mjs`）中 Nuxt `asyncData.js` 引入的 `perfect-debounce` 被 Vite SSR 外部化，生成指向构建机 `node_modules/.pnpm/...` 的绝对路径导入。
+   - 进入 Nitro Rollup 后，`file://D:/...` 被 `pathe.normalize` 转为 `file:/D:/...`，同样因 `nodeModulesDirs` 外部规则优先级更高且 `trace: false` 而保留为外部绝对路径。
+3. **Nuxt Vite SSR 与 Nitro 构建边界**：
+   - 第一阶段 `@nuxt/vite-builder`（Vite SSR）产出 `.nuxt/dist/server/**`，需通过 `environments.ssr.resolve.noExternal = true` 禁止 Vite 外部化第三方包。
+   - 第二阶段 Nitro Rollup 将 `.nuxt/dist/server` 与 `server/` 中间件/API 打包为 `.output/server/**`，需使用高优先级函数 matcher（`score = 10000`，高于 `nodeModulesDirs` 的字符串外部规则）配合 `trace: false`，将所有非 `node:*` 模块内联。
+
+## 2. 修复与增强验证
+
+- `nuxt.config.ts`：
+  - `vite:extendConfig` 在 `isServer` 时设置 `environments.ssr.resolve.noExternal = true`（兼容设置 `ssr.noExternal = true`）。
+  - `nitro.externals` 保持 `trace: false`，`inline` 改为 `[(id) => !id.startsWith('node:')]`（函数 matcher 默认 score=10000，覆盖所有 `nodeModulesDirs` 外部规则）。
+- `scripts/postbuild.mjs`：
+  - 静态扫描：去除注释后检查所有 `.mjs/.js/.cjs` 的真实 `import` / `export ... from` / `import()`，禁止残留非 `node:` 裸包导入与 `file://D:/`、`D:/git`、`C:/Users` 等构建机路径。
+  - 隔离运行：将 `.output` 复制到系统临时目录（无 `node_modules`），启动 Nitro 并实测 `/`、`/mx/`、MX 独立域名 `/`、`/ssr-test`、`/non-exist-page-test`（404）、`/api/health`（200 JSON），出现 500 或模块解析错误立即失败。
+- 新增 `tests/output-isolation.test.mjs`（3 项子测试，含扫描器负向样本验证），接入 `pnpm test:site`。
+
+## 3. 构建与运行验证结果
+
+- **Windows 构建**：`pnpm typecheck` 0 错误；`pnpm build` 通过（总产物 3.23 MB / gzip 726 kB），postbuild 静态扫描与隔离目录 6 组 HTTP 请求全部通过。
+- **全量回归**：`pnpm test:site` **49/49 通过，0 失败，0 跳过**（原有 45 项全部通过 + 新增 4 项产物自包含/隔离运行测试）。
+- **Linux 实际验证**：
+  - 环境：WSL2 `Ubuntu 22.04.5 LTS`（Linux kernel `6.18.58.1-microsoft-standard-WSL2` x86_64，systemd），Node `v20.20.0`（另用系统 Node `v18.20.8` 验证同样通过）。
+  - 方式：仅将 Windows 构建的 `.output` 复制到 Linux 原生 `/tmp/medwish-linux-verify/.output`，不挂载项目根目录、无 `node_modules`，执行 `node server/index.mjs`。
+  - 结果：`/`（主站）200、`/mx/`（MX 子路径）200、`/`（MX 独立域名 `mx.medwish.test`）200、`/ssr-test` 200、`/non-exist-page-test` 404、`/api/health` 200 JSON；日志无任何模块解析错误。
+- **产物目录结构**：
+  ```
+  .output/
+  ├── nitro.json
+  ├── public/                  # 客户端静态资源（_nuxt/*.js、builds/meta）
+  └── server/
+      ├── index.mjs            # Nitro Node 入口（唯一启动文件）
+      └── chunks/
+          ├── _/               # nitro.mjs、error-500.mjs、shared.cjs.prod.mjs
+          ├── build/           # server.mjs（Vue/Nuxt SSR bundle）、页面 chunk、client.precomputed.mjs、styles.mjs
+          ├── routes/          # renderer.mjs（含 vue-bundle-renderer/unhead/devalue）、api/health.get.mjs
+          └── virtual/         # _virtual_spa-template.mjs
+  ```
+
+---
+
 # M2.5.2.1：运行时 dev MX Host 白名单校验修复（2026-12-15）
 
 > 基线：`66945c87ed3f3a2ae329340b842d3fb3bc6623a2`（M2.5.2）。修复仅设置 `NUXT_PUBLIC_SITE_ENV=dev` 时 `assertDevMxHosts()` 未在启动阶段执行的问题。

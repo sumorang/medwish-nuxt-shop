@@ -105,8 +105,24 @@ export default defineNuxtConfig({
     },
     // 仅开发环境生效：/dev-api/xxx -> http://<java>/xxx（去掉 /dev-api 前缀，与 Nginx 一致）
     // 生产模式不注册该代理，由部署环境 Nginx 的 location /dev-api/ 承担同样的转发规则
-    'vite:extendConfig': (config) => {
-      // Nuxt 3.21 的 hook 将 ViteConfig 标为 Readonly，但开发服务器启动前需要写入 server.proxy
+    'vite:extendConfig': (config, { isServer }) => {
+      // Vite 7 SSR 读取 environments.ssr.resolve.noExternal 控制外部化（优先于顶层 resolve.noExternal）：
+      // 全部内联第三方依赖（含 pnpm 软链接路径），避免异步页面 chunk 残留 file://D:/... 绝对路径导入
+      if (isServer) {
+        const vite7Config = config as unknown as {
+          ssr?: { noExternal?: boolean | (string | RegExp)[] }
+          environments?: { ssr?: { resolve?: { noExternal?: boolean | (string | RegExp)[] } } }
+        }
+        if (vite7Config.ssr) vite7Config.ssr.noExternal = true
+        if (vite7Config.environments?.ssr) {
+          vite7Config.environments.ssr.resolve = {
+            ...vite7Config.environments.ssr.resolve,
+            noExternal: true
+          }
+        }
+      }
+      // 仅开发环境生效：/dev-api/xxx -> http://<java>/xxx（去掉 /dev-api 前缀，与 Nginx 一致）
+      // 生产模式不注册该代理，由部署环境 Nginx 的 location /dev-api/ 承担同样的转发规则
       const server: { proxy?: Record<string, string | ProxyOptions> } =
         config.server ?? (Object.assign(config, { server: {} }) as { server: Record<string, string | ProxyOptions> }).server
       const proxy = (server.proxy ??= {})
@@ -122,12 +138,12 @@ export default defineNuxtConfig({
   nitro: {
     // 生产 Node 服务
     preset: 'node-server',
-    // Windows + pnpm 环境下，Nitro 追踪依赖会生成指向缓存/旧项目的 junction，
-    // 部署后失效导致 SSR 500。本项目服务端无原生模块（Nuxt/Vue/Pinia 纯 JS），
-    // 关闭依赖外部化追踪，将服务端依赖全部内联打包进 chunks，产物自包含、可移植。
+    // 关闭 @vercel/nft 外部依赖追踪，内联所有 JS 依赖（含 file:// 绝对路径与 # 别名），
+    // 避免 Windows + pnpm 下生成指向缓存/旧项目的 junction / 绝对路径，确保 .output 完全自包含。
     externals: {
       trace: false,
-      inline: [/./]
+      // 函数 matcher 在 Nitro externals 中优先级（score=10000）高于默认 nodeModulesDirs 外部规则（score<=1100）
+      inline: [(id: string) => !id.startsWith('node:')]
     }
   },
 

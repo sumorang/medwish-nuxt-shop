@@ -108,34 +108,46 @@ pnpm start          # 默认端口 3000，可用 PORT=3200 pnpm start 指定
 
 ## Linux 生产部署
 
-```bash
-# 1. 安装 Node 20（与 .nvmrc 一致）和 pnpm 9
-# 2. 拉取代码
-git clone <repo> medwish-nuxt-shop && cd medwish-nuxt-shop
+### 方式一：构建机产出 `.output` 后直接交付（推荐）
 
-# 3. 安装依赖 + 构建
+构建产物 `.output` 已完全自包含（所有服务端 JS 依赖均已内联，**不需要在服务器上安装 `node_modules` 或任何额外 Runtime Dependencies**）：
+
+```bash
+# 1. 在构建机执行生产构建（会自动执行 scripts/postbuild.mjs 静态扫描与隔离目录启动验证）
 pnpm install
 pnpm build
 
-# 4. 配置环境变量（默认值已统一，不配置亦可运行）
+# 2. 只将 .output 目录复制到 Linux 服务器（例如 /opt/medwish-nuxt-shop/.output）
+#    不需要复制源码、package.json、pnpm-lock.yaml 或 node_modules
+rsync -az --delete .output/ user@server:/opt/medwish-nuxt-shop/.output/
+
+# 3. 在 Linux 服务器上配置运行时环境变量（Node >= 20.19.0 < 21）
+cd /opt/medwish-nuxt-shop/.output
 export NUXT_API_INTERNAL_BASE=http://43.130.53.83:8080   # 服务端私有：Java 后端地址
-export NUXT_PUBLIC_API_BASE=/dev-api                     # 客户端公开：固定 /dev-api
-export NUXT_PUBLIC_API_TIMEOUT=30000                     # 客户端公开：请求超时（毫秒）
-export NUXT_PUBLIC_SITE_ORIGIN=https://www.medwish.com   # 客户端公开：站点正式域名
-export NUXT_PUBLIC_SITE_ENV=prod                         # 首选：站点环境 prod / staging / dev（启动时注入即生效，无需重新 build）
+export NUXT_PUBLIC_SITE_ORIGIN=https://www.medwish.com   # 客户端公开：站点正式域名（Canonical Origin）
+export NUXT_PUBLIC_SITE_ENV=prod                         # 站点环境 prod / staging / dev（启动时注入即生效，无需重新 build）
 export NUXT_MX_HOSTS=                                    # 可选：MX 独立域名白名单（逗号分隔或 JSON 数组）
 
-# 5. 启动 SSR 服务（建议用 pm2 / systemd 守护）
-PORT=3000 node .output/server/index.mjs
+# 4. 启动 SSR 服务（工作目录可为 .output 或任意目录）
+PORT=3000 HOST=127.0.0.1 node server/index.mjs
 # 或
-pm2 start .output/server/index.mjs --name medwish-nuxt-shop
+pm2 start /opt/medwish-nuxt-shop/.output/server/index.mjs --name medwish-nuxt-shop
+```
 
-# 6. Nginx 反向代理（参考 nginx/staging.conf）
+### 方式二：在 Linux 服务器上拉取源码构建
+
+```bash
+git clone <repo> medwish-nuxt-shop && cd medwish-nuxt-shop
+pnpm install
+pnpm build
+export NUXT_PUBLIC_SITE_ENV=prod
+PORT=3000 node .output/server/index.mjs
 ```
 
 **部署要点**：
-- `.output` 产物**自包含**（服务端依赖已内联，无外部 node_modules 依赖），可直接复制到 Linux 运行。
-- 服务端依赖在构建时内联（`nitro.externals.trace: false`），这是为了规避 Windows 构建环境 junction 失效问题，同时让产物可移植。
+- **交付范围**：仅需 `.output/`（含 `nitro.json`、`public/`、`server/index.mjs`、`server/chunks/**`）。运行时唯一外部依赖是 **Node.js 20 标准库**（`node:*`）。
+- **完全自包含**：Vite SSR（`environments.ssr.resolve.noExternal = true`）与 Nitro Rollup（`externals.trace: false` + 高优先级函数 matcher `inline`）将所有第三方依赖内联到 `server/chunks/**`，产物中不残留 `file://D:/...` 等构建机绝对路径或外部裸包导入。
+- **Nginx 与 `/dev-api` 约定不变**：生产环境不启用 Vite 开发代理，浏览器请求固定走同源 `/dev-api/*`，由 Nginx `location /dev-api/` 剥离前缀转发至 `NUXT_API_INTERNAL_BASE`（参考 `nginx/staging.conf`）；Nginx 需通过 `proxy_set_header Host $host;` 传递真实 Host 供多站点识别。
 - **多站点运行时环境**：`NUXT_PUBLIC_SITE_ENV`（首选）或兼容别名 `NUXT_SITE_ENV` 在启动 Nitro 进程时读取；服务端启动时即按最终环境对完整 MX Host 白名单执行 `assertDevMxHosts`（dev 环境注入正式 MX Host 会拒绝启动），请求期间保持 `runtimeConfig` 只读，通过 `event.context` → `useState('site-env')` / `useState('mx-allowed-hosts')` 序列化下发客户端，保证服务端响应头（`X-Robots-Tag`）与客户端 SPA 路由切换读取同一环境。构建默认 prod 时，启动 staging 只需在启动命令前设置 `NUXT_PUBLIC_SITE_ENV=staging`，无需重新构建。
 
 ---
