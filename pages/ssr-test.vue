@@ -105,7 +105,11 @@ interface CategoryInfo {
   langCode: string
 }
 
-useHead({ title: 'SSR 测试页' })
+definePageMeta({
+  seo: {
+    title: 'SSR 测试页'
+  }
+})
 
 const route = useRoute()
 const { site } = useSite()

@@ -12,6 +12,7 @@ const {
   assertDevMxHosts,
   normalizeSiteEnvironment,
   pickCanonicalSearch,
+  resolvePageSeoTitle,
   resolveSiteContext,
   resolveClientSiteContext
 } = await import(pathToFileURL(join(cacheDir, 'site.mjs')).href)
@@ -183,4 +184,22 @@ test('resolveClientSiteContext: SPA 主站 / ↔ /mx/ 切换及 MX 独立域名�
   assert.equal(mxHostClientNav.siteCode, 'mx')
   assert.equal(mxHostClientNav.requestBasePath, '')
   assert.equal(mxHostClientNav.matchedBy, 'mx-host')
+})
+
+test('resolvePageSeoTitle: 首页固定完整标题不套模板，内页按站点追加品牌后缀', () => {
+  const mainHome = 'One-Stop Hospital Project Solutions Provider | Buy Medical Equipment List Online & Buy Hospital Furniture Platform'
+  const mxHome = 'Medwish Mexico: One-Stop Hospital Project Solutions Provider | Buy Medical Equipment & Hospital Furniture'
+
+  assert.equal(resolvePageSeoTitle({ siteCode: 'main', logicalPath: '/' }), mainHome)
+  assert.equal(resolvePageSeoTitle({ siteCode: 'main', logicalPath: '/index' }), mainHome)
+  assert.equal(resolvePageSeoTitle({ siteCode: 'mx', logicalPath: '/' }), mxHome)
+  assert.equal(resolvePageSeoTitle({ siteCode: 'mx', logicalPath: '/index' }), mxHome)
+  // 首页即使传入了 rawTitle 也不重复追加品牌后缀
+  assert.equal(resolvePageSeoTitle({ siteCode: 'main', logicalPath: '/', rawTitle: 'Home' }), mainHome)
+
+  assert.equal(resolvePageSeoTitle({ siteCode: 'main', logicalPath: '/ssr-test', rawTitle: 'SSR 测试页' }), 'SSR 测试页 | Medwish')
+  assert.equal(resolvePageSeoTitle({ siteCode: 'mx', logicalPath: '/ssr-test', rawTitle: 'SSR 测试页' }), 'SSR 测试页 | Medwish Mexico')
+  assert.equal(resolvePageSeoTitle({ siteCode: 'mx', logicalPath: '/ssr-test', rawTitle: '  Test Page  ' }), 'Test Page | Medwish Mexico')
+  assert.equal(resolvePageSeoTitle({ siteCode: 'main', logicalPath: '/news' }), 'Medwish')
+  assert.equal(resolvePageSeoTitle({ siteCode: 'mx', logicalPath: '/news', rawTitle: '' }), 'Medwish Mexico')
 })

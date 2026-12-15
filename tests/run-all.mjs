@@ -24,7 +24,8 @@ const result = spawnSync(process.execPath, [
   'tests/mx-routes.test.mjs',
   'tests/output-isolation.test.mjs',
   'tests/nitro-lifecycle.test.mjs',
-  'tests/site-runtime.test.mjs'
+  'tests/site-runtime.test.mjs',
+  'tests/seo-head.test.mjs'
 ], {
   cwd: rootDir,
   stdio: 'inherit',

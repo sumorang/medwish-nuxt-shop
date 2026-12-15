@@ -21,6 +21,30 @@ export interface SiteAllowedHosts {
   readonly dev: readonly string[]
 }
 
+/** 站点静态 SEO 配置（只读，存放于 SITE_DEFINITIONS，不复制进请求级上下文） */
+export interface SiteSeoConfig {
+  /** 首页完整固定 Title（不追加品牌后缀） */
+  readonly homeTitle: string
+  /** 未声明标题时的内页默认标题 */
+  readonly defaultTitle: string
+  /** 默认 Description（原项目真实英文 metaDescription） */
+  readonly defaultDescription: string
+  /** 内页品牌后缀（主站 'Medwish'，MX 'Medwish Mexico'） */
+  readonly titleSuffix: 'Medwish' | 'Medwish Mexico'
+  readonly ogSiteName: string
+  readonly htmlLang: 'en'
+  readonly ogLocale: 'en_US'
+}
+
+/** 页面级 SEO 元信息（通过 definePageMeta({ seo: ... }) 声明，title 不含品牌后缀） */
+export interface PageSeoMeta {
+  title?: string
+  description?: string
+  noindex?: boolean
+  ogType?: 'website' | 'article'
+  ogImage?: string
+}
+
 /** 静态站点定义（唯一数据源，不含任何请求级数据） */
 export interface SiteDefinition {
   readonly siteCode: SiteCode
@@ -37,6 +61,7 @@ export interface SiteDefinition {
   /** SEO 唯一规范路径前缀：main='', mx='/mx' */
   readonly canonicalBasePath: '' | '/mx'
   readonly translate: SiteTranslateConfig
+  readonly seo: SiteSeoConfig
   readonly allowedHosts: SiteAllowedHosts
 }
 
@@ -108,5 +133,6 @@ declare module 'h3' {
 declare module 'vue-router' {
   interface RouteMeta {
     site?: 'mx'
+    seo?: PageSeoMeta
   }
 }

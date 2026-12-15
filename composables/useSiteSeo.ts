@@ -1,0 +1,84 @@
+import { computed } from 'vue'
+import { useHead, useRoute, useRuntimeConfig, useSeoMeta } from '#app'
+import type { RouteMeta } from 'vue-router'
+import { SITE_DEFINITIONS } from '~/config/sites'
+import { resolvePageSeoTitle, stripBasePath } from '~/utils/site'
+import { useSite } from '~/composables/useSite'
+
+/**
+ * 普通页面全局唯一 SEO 派生入口（仅在 app.vue 调用一次）
+ *
+ * 注意：
+ * 1. Nuxt NuxtRoot 在错误状态（404/500）下直接渲染 error.vue、跳过 app.vue，因此错误页 SEO 由 error.vue 独立处理。
+ * 2. 静态 SEO 配置不复制进 RequestSiteContext / SiteConfig，统一按 requestContext.siteCode 从 SITE_DEFINITIONS[siteCode].seo 读取。
+ * 3. resolvedTitle 预先计算最终完整标题（首页固定完整标题不套模板；内页追加站点品牌后缀），
+ *    同时赋给 <title>、og:title、twitter:title，确保三处逐字一致，并通过 titleTemplate: false 关闭 Unhead 二次加工。
+ * 4. Canonical 与 og:url 仅取 requestContext.canonicalUrl（由可信 siteOrigin 计算）；
+ *    未知 Host、staging 环境或全站级 noindex 页面一律不输出 Canonical 与 og:url。
+ */
+export const useSiteSeo = () => {
+  const route = useRoute()
+  const pageMeta = computed(() => route.meta as RouteMeta)
+  const config = useRuntimeConfig()
+  const { requestContext } = useSite()
+
+  const currentDefinition = computed(() => SITE_DEFINITIONS[requestContext.value?.siteCode ?? 'main'])
+  const siteSeo = computed(() => currentDefinition.value.seo)
+  const environment = computed(() => String(config.public.siteEnv || 'prod'))
+
+  const resolvedTitle = computed(() => {
+    const ctx = requestContext.value
+    const logicalPath = ctx
+      ? stripBasePath(route.path, ctx.requestBasePath)
+      : route.path
+    return resolvePageSeoTitle({
+      siteCode: ctx?.siteCode ?? 'main',
+      logicalPath,
+      rawTitle: pageMeta.value.seo?.title
+    })
+  })
+
+  const resolvedDescription = computed(() =>
+    pageMeta.value.seo?.description?.trim() || siteSeo.value.defaultDescription
+  )
+
+  const globalRobots = computed(() => requestContext.value?.robotsDirective)
+  const canOutputCanonical = computed(() => {
+    const ctx = requestContext.value
+    if (!ctx) return false
+    return Boolean(
+      ctx.isPageRequest
+      && ctx.isTrustedHost
+      && !ctx.isStagingHost
+      && environment.value !== 'staging'
+      && !globalRobots.value
+    )
+  })
+
+  useHead({
+    // 恒等模板函数：关闭任何品牌后缀拼接，最终标题完全由 resolvedTitle 决定
+    titleTemplate: (title) => title ?? '',
+    htmlAttrs: {
+      lang: computed(() => siteSeo.value.htmlLang)
+    },
+    link: computed(() => canOutputCanonical.value && requestContext.value?.canonicalUrl
+      ? [{ key: 'canonical', rel: 'canonical', href: requestContext.value.canonicalUrl }]
+      : [])
+  })
+
+  useSeoMeta({
+    title: resolvedTitle,
+    description: resolvedDescription,
+    robots: computed(() => globalRobots.value || undefined),
+    ogTitle: resolvedTitle,
+    ogDescription: resolvedDescription,
+    ogUrl: computed(() => canOutputCanonical.value ? requestContext.value?.canonicalUrl : undefined),
+    ogType: computed(() => pageMeta.value.seo?.ogType || 'website'),
+    ogSiteName: computed(() => siteSeo.value.ogSiteName),
+    ogLocale: computed(() => siteSeo.value.ogLocale),
+    ogImage: computed(() => pageMeta.value.seo?.ogImage || undefined),
+    twitterCard: computed(() => pageMeta.value.seo?.ogImage ? 'summary_large_image' : 'summary'),
+    twitterTitle: resolvedTitle,
+    twitterDescription: resolvedDescription
+  })
+}

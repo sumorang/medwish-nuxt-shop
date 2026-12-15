@@ -31,6 +31,15 @@ export interface BuildCanonicalInput {
   search?: string | URLSearchParams | null
 }
 
+export interface ResolvePageSeoTitleInput {
+  siteCode: SiteCode
+  logicalPath: string
+  /** 页面 definePageMeta({ seo: { title } }) 声明的原始标题（不含品牌后缀） */
+  rawTitle?: string | null
+  /** 默认取 SITE_DEFINITIONS[siteCode].seo，测试可显式传入 */
+  seo?: import('../types').SiteSeoConfig
+}
+
 /** 匹配前缀但排除以该前缀开头的相似路径（如 /mxshop 不属于 /mx） */
 const matchesSegmentPrefix = (pathname: string, prefix: string): boolean => {
   if (!prefix) return false
@@ -114,6 +123,23 @@ export const normalizeLogicalPath = (logicalPath: string): string => {
   const withoutIndex = collapsed.replace(/\/index$/i, '') || '/'
   if (withoutIndex === '/') return '/'
   return withoutIndex.replace(/\/+$/, '') || '/'
+}
+
+/** 判断是否为站点首页逻辑路径（根路径 /，或 index 尾页归一化后的 /） */
+export const isHomeLogicalPath = (logicalPath: string): boolean =>
+  normalizeLogicalPath(logicalPath) === '/'
+
+/**
+ * 计算页面最终完整标题（纯函数，供 useSiteSeo 与 error.vue 复用）：
+ * - 首页使用站点固定完整 Title，不追加品牌后缀
+ * - 内页使用 `<rawTitle> | <站点品牌后缀>`（主站 ' | Medwish'，MX ' | Medwish Mexico'）
+ * - rawTitle 为空时回退站点默认标题
+ */
+export const resolvePageSeoTitle = (input: ResolvePageSeoTitleInput): string => {
+  const seo = input.seo ?? SITE_DEFINITIONS[input.siteCode].seo
+  if (isHomeLogicalPath(input.logicalPath)) return seo.homeTitle
+  const raw = input.rawTitle?.trim()
+  return raw ? `${raw} | ${seo.titleSuffix}` : seo.defaultTitle
 }
 
 /** 判断是否为 Nuxt 内部子请求路径（如 404/错误页内部重渲染 /__nuxt_error、组件岛 /__nuxt_island） */

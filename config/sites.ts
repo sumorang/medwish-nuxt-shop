@@ -7,6 +7,9 @@ import type { SiteDefinition } from '../types'
  */
 export const DEFAULT_CANONICAL_ORIGIN = 'https://www.medwish.com'
 
+/** 原 shop/src/views/index.vue L734 metaDescription 真实英文文案（主站与 MX 共用，无虚构西语文案） */
+export const DEFAULT_HOME_DESCRIPTION = 'Medwish is a one-stop hospital project solutions provider connecting international healthcare buyers with medical equipment manufacturers and suppliers in China. Explore medical equipment, buy hospital furniture online, and source complete department packages through one platform. From equipment selection and procurement to international logistics, installation and after-sales support, Medwish helps simplify hospital projects worldwide. Submit your equipment list and request a quotation.'
+
 /**
  * 静态站点定义（单一数据源）
  * 注意：
@@ -29,6 +32,16 @@ export const SITE_DEFINITIONS: Record<'main' | 'mx', SiteDefinition> = {
       defaultTargetLanguage: 'en',
       includedLanguages: 'en,es,fr,pt,zh-CN'
     },
+    seo: {
+      // 原 shop/src/views/index.vue L732 pageTittle 真实英文文案
+      homeTitle: 'One-Stop Hospital Project Solutions Provider | Buy Medical Equipment List Online & Buy Hospital Furniture Platform',
+      defaultTitle: 'Medwish',
+      defaultDescription: DEFAULT_HOME_DESCRIPTION,
+      titleSuffix: 'Medwish',
+      ogSiteName: 'Medwish',
+      htmlLang: 'en',
+      ogLocale: 'en_US'
+    },
     allowedHosts: {
       prod: ['www.medwish.com', 'medwish.com'],
       staging: ['staging.medwish.com'],
@@ -49,6 +62,15 @@ export const SITE_DEFINITIONS: Record<'main' | 'mx', SiteDefinition> = {
       originalLanguage: 'en',
       defaultTargetLanguage: 'es',
       includedLanguages: 'en,es,fr,pt,zh-CN'
+    },
+    seo: {
+      homeTitle: 'Medwish Mexico: One-Stop Hospital Project Solutions Provider | Buy Medical Equipment & Hospital Furniture',
+      defaultTitle: 'Medwish Mexico',
+      defaultDescription: DEFAULT_HOME_DESCRIPTION,
+      titleSuffix: 'Medwish Mexico',
+      ogSiteName: 'Medwish Mexico',
+      htmlLang: 'en',
+      ogLocale: 'en_US'
     },
     allowedHosts: {
       // MX 独立域名尚未确定，默认空数组；通过 NUXT_MX_HOSTS 或后续审批后补充
