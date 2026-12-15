@@ -63,12 +63,9 @@ defineProps<{ title: string }>()
 
 const route = useRoute()
 const router = useRouter()
-const config = useRuntimeConfig()
-const { site, isMx } = useSite()
+const { site, siteEnv, isMx } = useSite()
 const { sitePath } = useSitePath()
 const { device } = useDevice()
-
-const siteEnv = computed(() => config.public.siteEnv)
 
 const requestContext = useState('request-site-context', () => null)
 const siteStateText = computed(() => JSON.stringify({

@@ -1,3 +1,24 @@
+# M2.5.2.1：运行时 dev MX Host 白名单校验修复（2026-12-15）
+
+> 基线：`66945c87ed3f3a2ae329340b842d3fb3bc6623a2`（M2.5.2）。修复仅设置 `NUXT_PUBLIC_SITE_ENV=dev` 时 `assertDevMxHosts()` 未在启动阶段执行的问题。
+
+## 1. 修改内容
+
+1. **启动时统一校验完整 MX 白名单**：`server/middleware/site.ts` 在 Nitro 模块初始化时通过无参 `useRuntimeConfig()`（Nitro 2.14.0 在模块加载时已完成 `applyEnv` 并 `_deepFreeze`）解析最终 `STARTUP_SITE_ENV`（`NUXT_PUBLIC_SITE_ENV` > `NUXT_SITE_ENV` > `runtimeConfig.public.siteEnv`），合并 `runtimeConfig.public.mxAllowedHosts` 与 `NUXT_PUBLIC_MX_ALLOWED_HOSTS` / `NUXT_MX_HOSTS` / `NUXT_MX_ALLOWED_HOSTS` 为 `STARTUP_MX_HOSTS`，统一执行 `assertDevMxHosts(STARTUP_MX_HOSTS, STARTUP_SITE_ENV)`。dev 环境注入非本地 MX Host 时进程非零退出（fail-fast）。
+2. **RuntimeConfig 只读**：移除 `config.public.siteEnv = siteEnv` 写操作，改为 `event.context.siteEnv` → `useSite()` 写入 `useState('site-env')`，客户端 `plugins/site.client.ts`、`SiteInfoCard.vue`、`pages/site-only.vue` 统一读取 `useSite().siteEnv` 与 `useSite().mxAllowedHosts`，SSR 与 SPA 环境判断同源。
+
+## 2. 验证结果
+
+- `pnpm typecheck`：通过，0 错误。
+- `pnpm build`：通过（`[postbuild] artifact verified`）。
+- `pnpm test:site`：**45/45 通过，0 失败，0 跳过**（原有 37 项全部通过 + 新增 8 项 M2.5.2.1 真实生产构建产物启动测试）。
+- 真实构建产物启动注入验证：
+  - `NUXT_PUBLIC_SITE_ENV=dev` + `NUXT_MX_HOSTS=mx.medwish.com` / `NUXT_PUBLIC_MX_ALLOWED_HOSTS=mx.medwish.com` / `NUXT_MX_ALLOWED_HOSTS=mx.medwish.com`：均拒绝启动（非零退出）。
+  - `NUXT_SITE_ENV=prod` 无法绕过 `NUXT_PUBLIC_SITE_ENV=dev` 校验；仅设 `NUXT_SITE_ENV=dev` 时也按 dev 拒绝正式 MX Host。
+  - `NUXT_PUBLIC_SITE_ENV=dev` + `mx.medwish.test`、`NUXT_PUBLIC_SITE_ENV=prod` + `mx.medwish.com`、`NUXT_PUBLIC_SITE_ENV=staging` + 合法 MX Host：均正常启动，SSR 序列化 `site-env` 正确，浏览器 SPA 切换前后环境一致。
+
+---
+
 # M2.5.2：多站点上下文初始化与运行时配置收尾（2026-12-15）
 
 > 基线：`68222a6c0520d27cdf0380d15d15b224a7313f62`（M2.5.1）。不推翻 M2.5 路由架构、不升级 Nuxt、不迁移业务页面、不使用 ClientOnly 或关闭 SSR、不新增依赖。
@@ -5,7 +26,7 @@
 ## 1. 修改内容
 
 1. **全局站点上下文初始化**：`useSite()` 作为唯一初始化入口，SSR 从 `event.context.site` / `event.context.mxAllowedHosts` 同步写入 `useState('request-site-context')`、`useState('site')`、`useState('mx-allowed-hosts')`；`app.vue` 首行调用 `useSite()`，不依赖页面是否调用 `useSitePath()`。新增仅调用 `useSite()` 的测试页 `pages/site-only.vue`。
-2. **统一 `siteEnv` 运行时环境变量**：首选 `NUXT_PUBLIC_SITE_ENV`，保留 `NUXT_SITE_ENV` 兼容别名（启动时解析，且仅在显式设置时生效，避免构建期默认值覆盖启动时 `NUXT_PUBLIC_SITE_ENV`）。服务端中间件使用 `nitropack/runtime` 的 `useRuntimeConfig(event)` 读取并回写 `config.public.siteEnv`，由 Nuxt SSR 序列化到 `window.__NUXT__.config.public.siteEnv`，保证服务端 `X-Robots-Tag` 与客户端 SPA 判断一致。
+2. **统一 `siteEnv` 运行时环境变量**（M2.5.2.1 起改为只读 runtimeConfig + `useState('site-env')` 下发）：首选 `NUXT_PUBLIC_SITE_ENV`，保留 `NUXT_SITE_ENV` 兼容别名（启动时解析，且仅在显式设置时生效，避免构建期默认值覆盖启动时 `NUXT_PUBLIC_SITE_ENV`）。保证服务端 `X-Robots-Tag` 与客户端 SPA 判断一致。
 3. **H3 类型与可执行 TS 检查**：`types/index.ts` 的 `H3EventContext` 增加 `mxAllowedHosts?: string[]`，并补充 `vue-router` `RouteMeta.site` 类型；新增 `types/node-shims.d.ts`（最小 Node 声明，无 `any` 绕过）与 `pnpm typecheck`（`tsc --noEmit`）；顺带修复 `nuxt.config.ts`（Vite readonly `server` 与 `rewrite` 类型）、`config/mx-routes.ts`（`readdirSync` entry 类型）和 `types/api.ts`（`FetchOptions` 泛型与 Nitro `$fetch.raw` 的 `retryDelay` 类型冲突）。
 4. **客户端同步时机**：`plugins/site.client.ts` 改为 `router.afterEach((to, _from, failure) => { if (failure) return ... })`，仅在导航成功时提交上下文，保留 `page:finish` 兜底。
 

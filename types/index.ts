@@ -98,6 +98,7 @@ export interface DeviceInfo {
 declare module 'h3' {
   interface H3EventContext {
     site?: RequestSiteContext
+    siteEnv?: SiteEnvironment
     mxAllowedHosts?: string[]
     device?: DeviceInfo
   }

@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import http from 'node:http'
-import { extractSerializedSiteEnv, extractSiteState, httpRequest, startNitroServer } from './helpers/http.mjs'
+import { extractSerializedSiteEnv, expectNitroStartupFailure, extractSiteState, httpRequest, startNitroServer } from './helpers/http.mjs'
 
 const waitFor = async (fn, timeoutMs = 8000) => {
   const start = Date.now()
@@ -349,6 +349,8 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
         const readState = () => evalInPage(`JSON.parse(document.querySelector('[data-testid="site-state"]')?.textContent || '{}')`)
         await waitOrThrow(() => evalInPage(`document.querySelector('[data-testid="site-env"]')?.textContent === 'staging'`), 'SSR siteEnv=staging')
         await waitOrThrow(() => evalInPage(`Boolean(document.querySelector('#__nuxt')?.__vue_app__)`), 'vue app mounted')
+        // 页面通过 useSite().siteEnv（useState('site-env')）读取运行时环境，与 SSR 序列化值一致
+        assert.equal(await evalInPage(`document.querySelector('[data-testid="site-env"]')?.textContent`), 'staging')
 
         await evalInPage(`window.__spaMarker = 'alive'`)
         await evalInPage(`document.querySelector('[data-testid="goto-mx-btn"]').click()`)
@@ -360,10 +362,82 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
           return s.siteCode === 'main' && s.requestBasePath === ''
         }, 'SPA back to /')
         assert.equal(await evalInPage(`document.querySelector('[data-testid="site-env"]')?.textContent`), 'staging')
+        await evalInPage(`document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/site-only')`)
+        await waitOrThrow(() => evalInPage(`document.querySelector('[data-testid="site-only-env"]')?.textContent === 'staging'`), 'SPA /site-only siteEnv=staging')
+        const stagingOnlyState = await evalInPage(`JSON.parse(document.querySelector('[data-testid="site-only-state"]').textContent)`)
+        assert.equal(stagingOnlyState.siteEnv, 'staging')
         assert.equal(await evalInPage('window.__spaMarker'), 'alive')
         assert.deepEqual(await evalInPage('window.__vueWarnings || []'), [])
         assert.deepEqual(consoleErrors.filter((line) => /hydration|mismatch|vue-router|warn/i.test(line)), [])
       })
     })
+  })
+})
+
+test('M2.5.2.1 运行时 dev MX Host 白名单校验：启动 Nitro 时按最终 siteEnv 对完整白名单 fail-fast', { timeout: 90000 }, async (t) => {
+  const serverEntry = resolve(process.cwd(), '.output', 'server', 'index.mjs')
+  assert.ok(existsSync(serverEntry), '.output/server/index.mjs must exist. Run `pnpm build` before `pnpm test:site`.')
+
+  await t.test('NUXT_PUBLIC_SITE_ENV=dev + NUXT_MX_HOSTS=mx.medwish.com：拒绝启动', async () => {
+    const { code } = await expectNitroStartupFailure(
+      { NUXT_PUBLIC_SITE_ENV: 'dev', NUXT_MX_HOSTS: 'mx.medwish.com' },
+      /NUXT_MX_HOSTS in dev environment only allows localhost/
+    )
+    assert.notEqual(code, 0)
+  })
+
+  await t.test('NUXT_PUBLIC_SITE_ENV=dev + NUXT_PUBLIC_MX_ALLOWED_HOSTS=mx.medwish.com：拒绝启动', async () => {
+    const { code } = await expectNitroStartupFailure(
+      { NUXT_PUBLIC_SITE_ENV: 'dev', NUXT_PUBLIC_MX_ALLOWED_HOSTS: 'mx.medwish.com' },
+      /NUXT_MX_HOSTS in dev environment only allows localhost/
+    )
+    assert.notEqual(code, 0)
+  })
+
+  await t.test('NUXT_PUBLIC_SITE_ENV=dev + NUXT_MX_ALLOWED_HOSTS=mx.medwish.com：拒绝启动（覆盖第三个别名）', async () => {
+    const { code } = await expectNitroStartupFailure(
+      { NUXT_PUBLIC_SITE_ENV: 'dev', NUXT_MX_ALLOWED_HOSTS: 'mx.medwish.com' },
+      /NUXT_MX_HOSTS in dev environment only allows localhost/
+    )
+    assert.notEqual(code, 0)
+  })
+
+  await t.test('NUXT_PUBLIC_SITE_ENV=dev + NUXT_MX_HOSTS=mx.medwish.test：正常启动且 SSR 下发 dev', async (st) => {
+    const server = await startNitroServer({ NUXT_PUBLIC_SITE_ENV: 'dev', NUXT_MX_HOSTS: 'mx.medwish.test' })
+    st.after(async () => server.stop())
+    const res = await httpRequest(server.port, '/site-only', { host: 'mx.medwish.test' })
+    assert.equal(res.status, 200)
+    assert.equal(extractSiteState(res.body).siteCode, 'mx')
+    assert.equal(extractSerializedSiteEnv(res.body), 'dev')
+  })
+
+  await t.test('NUXT_PUBLIC_SITE_ENV=prod + NUXT_MX_HOSTS=mx.medwish.com：正常启动', async (st) => {
+    const server = await startNitroServer({ NUXT_PUBLIC_SITE_ENV: 'prod', NUXT_MX_HOSTS: 'mx.medwish.com' })
+    st.after(async () => server.stop())
+    const res = await httpRequest(server.port, '/site-only', { host: 'mx.medwish.com' })
+    assert.equal(res.status, 200)
+    assert.equal(extractSiteState(res.body).siteCode, 'mx')
+    assert.equal(extractSerializedSiteEnv(res.body), 'prod')
+  })
+
+  await t.test('NUXT_PUBLIC_SITE_ENV=staging + 合法 MX Host：正常启动', async (st) => {
+    const server = await startNitroServer({ NUXT_PUBLIC_SITE_ENV: 'staging', NUXT_MX_HOSTS: 'mx.medwish.test' })
+    st.after(async () => server.stop())
+    const res = await httpRequest(server.port, '/site-only', { host: 'mx.medwish.test' })
+    assert.equal(res.status, 200)
+    assert.equal(extractSiteState(res.body).siteCode, 'mx')
+    assert.equal(extractSerializedSiteEnv(res.body), 'staging')
+  })
+
+  await t.test('兼容别名不得绕过首选变量校验：NUXT_SITE_ENV=prod 不能绕过 NUXT_PUBLIC_SITE_ENV=dev，反之亦然', async () => {
+    await expectNitroStartupFailure(
+      { NUXT_PUBLIC_SITE_ENV: 'dev', NUXT_SITE_ENV: 'prod', NUXT_MX_HOSTS: 'mx.medwish.com' },
+      /NUXT_MX_HOSTS in dev environment only allows localhost/
+    )
+    // NUXT_SITE_ENV=dev 时，即使 runtimeConfig 构建默认 prod，也按最终 dev 校验并拒绝正式 MX Host
+    await expectNitroStartupFailure(
+      { NUXT_SITE_ENV: 'dev', NUXT_MX_HOSTS: 'mx.medwish.com' },
+      /NUXT_MX_HOSTS in dev environment only allows localhost/
+    )
   })
 })

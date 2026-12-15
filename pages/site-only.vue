@@ -9,7 +9,7 @@
       </div>
       <div class="info-row">
         <span class="label">运行时环境</span>
-        <span class="value" data-testid="site-only-env">{{ config.public.siteEnv }}</span>
+        <span class="value" data-testid="site-only-env">{{ siteEnv }}</span>
       </div>
       <div class="nav-links">
         <NuxtLink data-testid="site-only-home" :to="homeLink">当前站点首页</NuxtLink>
@@ -22,8 +22,7 @@
 <script setup lang="ts">
 useHead({ title: '仅 useSite 测试页' })
 
-const config = useRuntimeConfig()
-const { site, requestContext } = useSite()
+const { site, siteEnv, requestContext, mxAllowedHosts } = useSite()
 
 const siteOnlyState = computed(() => JSON.stringify({
   siteId: site.value.siteId,
@@ -32,7 +31,8 @@ const siteOnlyState = computed(() => JSON.stringify({
   currency: site.value.currency,
   requestBasePath: requestContext.value?.requestBasePath ?? null,
   matchedBy: requestContext.value?.matchedBy ?? null,
-  mxAllowedHosts: useState<string[]>('mx-allowed-hosts', () => []).value,
+  siteEnv: siteEnv.value,
+  mxAllowedHosts: mxAllowedHosts.value,
   legacySite: useState('site', () => null).value
 }))
 

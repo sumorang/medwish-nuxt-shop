@@ -136,7 +136,7 @@ pm2 start .output/server/index.mjs --name medwish-nuxt-shop
 **部署要点**：
 - `.output` 产物**自包含**（服务端依赖已内联，无外部 node_modules 依赖），可直接复制到 Linux 运行。
 - 服务端依赖在构建时内联（`nitro.externals.trace: false`），这是为了规避 Windows 构建环境 junction 失效问题，同时让产物可移植。
-- **多站点运行时环境**：`NUXT_PUBLIC_SITE_ENV`（首选）或兼容别名 `NUXT_SITE_ENV` 在启动 Nitro 进程时读取；服务端中间件通过 `useRuntimeConfig(event)` 解析当前环境并写回请求级配置，Nuxt SSR 会将其序列化到 `window.__NUXT__.config.public.siteEnv`，保证服务端响应头（`X-Robots-Tag`）与客户端 SPA 路由切换读取同一环境。构建默认 prod 时，启动 staging 只需在启动命令前设置 `NUXT_PUBLIC_SITE_ENV=staging`，无需重新构建。
+- **多站点运行时环境**：`NUXT_PUBLIC_SITE_ENV`（首选）或兼容别名 `NUXT_SITE_ENV` 在启动 Nitro 进程时读取；服务端启动时即按最终环境对完整 MX Host 白名单执行 `assertDevMxHosts`（dev 环境注入正式 MX Host 会拒绝启动），请求期间保持 `runtimeConfig` 只读，通过 `event.context` → `useState('site-env')` / `useState('mx-allowed-hosts')` 序列化下发客户端，保证服务端响应头（`X-Robots-Tag`）与客户端 SPA 路由切换读取同一环境。构建默认 prod 时，启动 staging 只需在启动命令前设置 `NUXT_PUBLIC_SITE_ENV=staging`，无需重新构建。
 
 ---
 

@@ -60,10 +60,10 @@ export const extractSiteState = (html) => {
     ?? null
 }
 
-/** 从 SSR HTML 的 window.__NUXT__.config.public 中读取序列化到客户端的 siteEnv */
+/** 从 SSR HTML 的 __NUXT_DATA__ 中读取序列化到客户端的 useState('site-env') */
 export const extractSerializedSiteEnv = (html) => {
-  const match = html.match(/window\.__NUXT__\.config=\{public:\{[^}]*?\bsiteEnv:("(?:[^"\\]|\\.)*")/)
-  return match ? JSON.parse(match[1]) : null
+  const payload = parseNuxtPayload(html)
+  return payload?.state?.['$ssite-env'] ?? null
 }
 
 /** 从 SSR HTML 的 __NUXT_DATA__ 中提取 useState('request-site-context') 完整请求上下文 */
@@ -97,8 +97,15 @@ const findFreePort = async () => {
  * 启动已构建的生产 Nitro 服务（.output/server/index.mjs）
  * 环境变量在 spawn 启动时才注入，验证“构建完成后设置 NUXT_MX_HOSTS 即可生效，无需重新 build”
  */
-export const startNitroServer = async (extraEnv = {}) => {
-  const port = await findFreePort()
+const SITE_ENV_KEYS = [
+  'NUXT_PUBLIC_SITE_ENV',
+  'NUXT_SITE_ENV',
+  'NUXT_PUBLIC_MX_ALLOWED_HOSTS',
+  'NUXT_MX_HOSTS',
+  'NUXT_MX_ALLOWED_HOSTS'
+]
+
+const buildServerEnv = (port, extraEnv) => {
   const env = {
     ...process.env,
     PORT: String(port),
@@ -107,10 +114,15 @@ export const startNitroServer = async (extraEnv = {}) => {
     NUXT_API_INTERNAL_BASE: 'http://127.0.0.1:1',
     ...extraEnv
   }
-  delete env.NUXT_MX_ALLOWED_HOSTS
-  if (!('NUXT_MX_HOSTS' in extraEnv)) {
-    delete env.NUXT_MX_HOSTS
+  for (const key of SITE_ENV_KEYS) {
+    if (!(key in extraEnv)) delete env[key]
   }
+  return env
+}
+
+export const startNitroServer = async (extraEnv = {}) => {
+  const port = await findFreePort()
+  const env = buildServerEnv(port, extraEnv)
 
   const child = spawn(process.execPath, ['.output/server/index.mjs'], {
     cwd: process.cwd(),
@@ -152,4 +164,36 @@ export const startNitroServer = async (extraEnv = {}) => {
   }
   child.kill('SIGKILL')
   throw new Error(`Nitro failed to start within 15s:\n${logs}`)
+}
+
+/**
+ * 启动生产 Nitro 并断言进程在启动阶段非零退出（fail-fast），返回退出码与日志
+ */
+export const expectNitroStartupFailure = async (extraEnv = {}, pattern) => {
+  const port = await findFreePort()
+  const env = buildServerEnv(port, extraEnv)
+  const child = spawn(process.execPath, ['.output/server/index.mjs'], {
+    cwd: process.cwd(),
+    env,
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  let logs = ''
+  child.stdout.on('data', (chunk) => { logs += chunk.toString() })
+  child.stderr.on('data', (chunk) => { logs += chunk.toString() })
+
+  const code = await Promise.race([
+    once(child, 'exit').then(([exitCode]) => exitCode),
+    new Promise((resolve) => setTimeout(() => resolve('timeout'), 8000))
+  ])
+  if (code === 'timeout') {
+    child.kill('SIGKILL')
+    throw new Error(`Expected Nitro to reject startup, but it stayed alive:\n${logs}`)
+  }
+  if (code === 0) {
+    throw new Error(`Expected Nitro to exit non-zero, got 0:\n${logs}`)
+  }
+  if (pattern && !pattern.test(logs)) {
+    throw new Error(`Startup error did not match ${pattern}:\n${logs}`)
+  }
+  return { code, logs }
 }

@@ -7,33 +7,35 @@ import {
   parseMxHosts,
   resolveSiteContext
 } from '~/utils/site'
+import type { SiteEnvironment } from '~/types'
 
 /**
- * NUXT_MX_HOSTS 与兼容别名 NUXT_SITE_ENV 在 Nitro 进程启动加载本模块时解析一次（部署环境在启动前设置即可生效，无需重新 build），
- * 避免每次请求重复解析环境变量；模块内无常量以外的可变状态。
- * 注意：NUXT_PUBLIC_SITE_ENV 由 Nitro useRuntimeConfig(event) 在启动时读取，这里仅保留 NUXT_SITE_ENV 兼容别名，
- * 并确保未设置 NUXT_SITE_ENV 时不以构建期默认值覆盖启动时的 NUXT_PUBLIC_SITE_ENV。
+ * Nitro 进程启动时解析一次运行时配置（useRuntimeConfig() 在模块初始化时已完成 applyEnv 并深冻结）：
+ * - NUXT_PUBLIC_SITE_ENV 优先；兼容别名 NUXT_SITE_ENV 仅在启动时显式设置时生效，不覆盖首选变量
+ * - 完整 MX Host 白名单合并 runtimeConfig.public.mxAllowedHosts（Nitro 会将启动环境变量赋入）与所有 MX 环境变量别名
+ * - 统一依据最终 siteEnv 执行 assertDevMxHosts：dev 环境注入正式 MX 域名时直接抛错，进程启动失败（fail-fast）
  */
-const STARTUP_ENV = process.env.NUXT_SITE_ENV?.trim()
-  ? normalizeSiteEnvironment(process.env.NUXT_SITE_ENV)
-  : undefined
-const STARTUP_MX_HOSTS = parseMxHosts(
-  process.env.NUXT_PUBLIC_MX_ALLOWED_HOSTS
-  || process.env.NUXT_MX_HOSTS
-  || process.env.NUXT_MX_ALLOWED_HOSTS
+const STARTUP_CONFIG = useRuntimeConfig()
+const STARTUP_SITE_ENV: SiteEnvironment = normalizeSiteEnvironment(
+  process.env.NUXT_PUBLIC_SITE_ENV || process.env.NUXT_SITE_ENV || STARTUP_CONFIG.public.siteEnv
 )
-if (STARTUP_ENV) {
-  assertDevMxHosts(STARTUP_MX_HOSTS, STARTUP_ENV)
-}
+const STARTUP_MX_HOSTS: string[] = [
+  ...new Set([
+    ...parseMxHosts(STARTUP_CONFIG.public.mxAllowedHosts as unknown as string | string[]),
+    ...parseMxHosts(process.env.NUXT_PUBLIC_MX_ALLOWED_HOSTS),
+    ...parseMxHosts(process.env.NUXT_MX_HOSTS),
+    ...parseMxHosts(process.env.NUXT_MX_ALLOWED_HOSTS)
+  ])
+]
+assertDevMxHosts(STARTUP_MX_HOSTS, STARTUP_SITE_ENV)
 
 /**
  * 站点识别中间件（服务端，每请求独立执行）
  *
  * 数据流：
  * 1. 读取 Nginx 入口已按 server_name 匹配并覆盖的 Host 头（默认不信任客户端可伪造的 X-Forwarded-Host）
- * 2. 使用 useRuntimeConfig(event) 读取当前请求的运行时配置，合并启动时解析的 NUXT_SITE_ENV / NUXT_MX_HOSTS
- *    与 NUXT_PUBLIC_SITE_ENV / NUXT_PUBLIC_MX_ALLOWED_HOSTS，确保 SSR 与客户端 SPA 环境判断一致
- * 3. 调用 resolveSiteContext 计算请求级上下文，写入 event.context.site 与 event.context.mxAllowedHosts
+ * 2. 使用启动时校验通过的 STARTUP_SITE_ENV 与 STARTUP_MX_HOSTS（模块级只读常量），不修改 runtimeConfig
+ * 3. 调用 resolveSiteContext 计算请求级上下文，写入 event.context.site、event.context.siteEnv 与 event.context.mxAllowedHosts
  *    （Nuxt 404/500 内部子请求 /__nuxt_error?url=... 会还原原始路径计算上下文，且不重复输出响应头）
  * 4. 页面请求（GET/HEAD）：主站 /mx 路径入口 308 规范化到 /mx/；staging / 未知 Host 输出 X-Robots-Tag: noindex, nofollow
  * 5. 静态资源 / _nuxt / api / dev-api / 非 GET/HEAD：仅挂载只读上下文，不输出页面 SEO / noindex / 重定向
@@ -54,33 +56,17 @@ export default defineEventHandler((event) => {
   // 可信入口代理（Nginx）已通过 server_name 匹配并用 proxy_set_header Host $host 覆盖 Host
   const host = getRequestHeader(event, 'host')
 
-  // 优先使用启动时注入的 NUXT_PUBLIC_SITE_ENV（经 useRuntimeConfig(event) 解析），
-  // 未设置时回退启动时的 NUXT_SITE_ENV 兼容别名，最后回退 runtimeConfig.public.siteEnv
-  const siteEnv = normalizeSiteEnvironment(
-    process.env.NUXT_PUBLIC_SITE_ENV || STARTUP_ENV || config.public.siteEnv
-  )
-  // useRuntimeConfig(event) 返回当前请求独立克隆的配置（未冻结），同步后 Nuxt SSR payload.config.public.siteEnv 与客户端 SPA 读取一致
-  config.public.siteEnv = siteEnv
-  const envMxHosts = parseMxHosts(
-    process.env.NUXT_PUBLIC_MX_ALLOWED_HOSTS
-    || process.env.NUXT_MX_HOSTS
-    || process.env.NUXT_MX_ALLOWED_HOSTS
-  )
-  const effectiveMxHosts = [
-    ...new Set([...parseMxHosts(config.public.mxAllowedHosts as unknown as string | string[]), ...STARTUP_MX_HOSTS, ...envMxHosts])
-  ]
-
   const resolved = resolveSiteContext({
     host,
     url: effectiveUrl,
-    environment: siteEnv,
+    environment: STARTUP_SITE_ENV,
     canonicalOrigin: config.public.siteOrigin,
-    extraMxHosts: effectiveMxHosts
+    extraMxHosts: STARTUP_MX_HOSTS
   })
 
-  // 将运行时生效的 MX 独立域名白名单随首屏 payload 下发，供客户端 SPA 路由切换识别独立域名（数组在 public runtimeConfig 中会被构建期内联）
-  event.context.mxAllowedHosts = effectiveMxHosts
-
+  // 运行时环境与白名单通过 event.context 随首屏 payload 下发（useSite 写入 useState），客户端 SPA 与 SSR 同源且不修改 runtimeConfig
+  event.context.siteEnv = STARTUP_SITE_ENV
+  event.context.mxAllowedHosts = STARTUP_MX_HOSTS
   event.context.site = isErrorSubRequest ? { ...resolved, isPageRequest: true } : resolved
 
   // Nuxt 内部子请求、非页面请求（/_nuxt、/api、/dev-api、robots.txt、favicon、图片/JS/CSS 等）不输出跳转或 SEO 响应头
