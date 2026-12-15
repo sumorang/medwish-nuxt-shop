@@ -1,19 +1,26 @@
 import { getRequestHeader, getRequestURL, sendRedirect, setHeader } from 'h3'
-import { isNuxtInternalPath, resolveSiteContext } from '~/utils/site'
+import { assertDevMxHosts, isNuxtInternalPath, parseMxHosts, resolveSiteContext } from '~/utils/site'
 import type { SiteEnvironment } from '~/types'
+
+/**
+ * NUXT_MX_HOSTS 在 Nitro 进程启动加载本模块时解析一次（部署环境在启动前设置即可生效，无需重新 build），
+ * 避免每次请求重复解析环境变量；模块内无常量以外的可变状态。
+ */
+const STARTUP_ENV = (process.env.NUXT_SITE_ENV
+  || (process.env.NODE_ENV === 'production' ? 'prod' : 'dev')) as SiteEnvironment
+const STARTUP_MX_HOSTS = parseMxHosts(process.env.NUXT_MX_HOSTS || process.env.NUXT_MX_ALLOWED_HOSTS)
+assertDevMxHosts(STARTUP_MX_HOSTS, STARTUP_ENV)
 
 /**
  * 站点识别中间件（服务端，每请求独立执行）
  *
  * 数据流：
  * 1. 读取 Nginx 入口已按 server_name 匹配并覆盖的 Host 头（默认不信任客户端可伪造的 X-Forwarded-Host）
- * 2. 读取服务端私有 runtimeConfig.siteEnv 与 mxAllowedHosts，以及公开的 siteOrigin
+ * 2. 读取服务端私有 runtimeConfig.siteEnv 与 mxAllowedHosts（合并启动时解析的 NUXT_MX_HOSTS），以及公开的 siteOrigin
  * 3. 调用 resolveSiteContext 计算请求级上下文，写入 event.context.site
  *    （Nuxt 404/500 内部子请求 /__nuxt_error?url=... 会还原原始路径计算上下文，且不重复输出响应头）
- * 4. 页面请求（GET/HEAD）：/mx 308 规范化到 /mx/；staging / 未知 Host 输出 X-Robots-Tag: noindex, nofollow
+ * 4. 页面请求（GET/HEAD）：主站 /mx 路径入口 308 规范化到 /mx/；staging / 未知 Host 输出 X-Robots-Tag: noindex, nofollow
  * 5. 静态资源 / _nuxt / api / dev-api / 非 GET/HEAD：仅挂载只读上下文，不输出页面 SEO / noindex / 重定向
- *
- * 注意：本模块无任何模块级可变请求状态，并发请求互不污染。
  */
 export default defineEventHandler((event) => {
   const url = getRequestURL(event)
@@ -31,10 +38,9 @@ export default defineEventHandler((event) => {
   // 可信入口代理（Nginx）已通过 server_name 匹配并用 proxy_set_header Host $host 覆盖 Host
   const host = getRequestHeader(event, 'host')
 
-  const envMxHosts = (process.env.NUXT_MX_HOSTS || '')
-    .split(',')
-    .map((host) => host.trim().toLowerCase())
-    .filter(Boolean)
+  const envMxHosts = config.siteEnv === STARTUP_ENV
+    ? STARTUP_MX_HOSTS
+    : parseMxHosts(process.env.NUXT_MX_HOSTS || process.env.NUXT_MX_ALLOWED_HOSTS)
 
   const resolved = resolveSiteContext({
     host,
@@ -51,8 +57,8 @@ export default defineEventHandler((event) => {
     return
   }
 
-  // /mx 统一 308 到 /mx/（与 Vue Router 尾斜杠规范一致，避免双 200 重复 URL）
-  if (resolved.siteCode === 'mx' && resolved.requestPath === '/mx') {
+  // 仅主站 /mx 子路径入口（matchedBy === 'mx-path'）308 到 /mx/；独立域名根路径 / 绝不重定向
+  if (resolved.matchedBy === 'mx-path' && resolved.requestPath === '/mx') {
     return sendRedirect(event, `/mx/${url.search}`, 308)
   }
 

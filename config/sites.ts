@@ -51,7 +51,7 @@ export const SITE_DEFINITIONS: Record<'main' | 'mx', SiteDefinition> = {
       includedLanguages: 'en,es,fr,pt,zh-CN'
     },
     allowedHosts: {
-      // MX 独立域名尚未确定，默认空数组；通过 NUXT_PUBLIC_MX_HOSTS 或后续审批后补充
+      // MX 独立域名尚未确定，默认空数组；通过 NUXT_MX_HOSTS 或后续审批后补充
       prod: [],
       staging: [],
       dev: ['mx.localhost']

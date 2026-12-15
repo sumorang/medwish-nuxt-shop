@@ -18,8 +18,7 @@
         <span class="value" data-testid="error-site-context">{{ siteContextText }}</span>
       </div>
       <div class="nav-links">
-        <NuxtLink to="/">返回主站首页</NuxtLink>
-        <NuxtLink to="/mx/">墨西哥站</NuxtLink>
+        <NuxtLink :to="sitePath('/')">返回站点首页</NuxtLink>
       </div>
     </div>
   </div>
@@ -29,6 +28,7 @@
 const props = defineProps<{ error: any }>()
 const route = useRoute()
 const { site } = useSite()
+const { sitePath } = useSitePath()
 const requestSiteContext = import.meta.server ? useRequestEvent()?.context?.site : undefined
 const siteContextText = requestSiteContext
   ? JSON.stringify({

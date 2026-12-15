@@ -42,8 +42,7 @@
     </div>
 
     <div class="nav-links">
-      <NuxtLink to="/">主站首页 /</NuxtLink>
-      <NuxtLink to="/mx/">墨西哥站 /mx/</NuxtLink>
+      <NuxtLink :to="sitePath('/')">站点首页</NuxtLink>
       <NuxtLink to="/ssr-test">SSR 测试页</NuxtLink>
       <a href="/api/health" target="_blank">健康检查 /api/health</a>
     </div>
@@ -54,7 +53,12 @@
 defineProps<{ title: string }>()
 
 const { site, isMx } = useSite()
+const { sitePath } = useSitePath()
 const { device } = useDevice()
 
-const ssrStatus = import.meta.server ? '服务端渲染（SSR）' : '客户端水合（Hydrated）'
+// 与 ssr-test.vue 的 ssrDone 一致：SSR 与水合首帧输出同一值，mounted 后再切换为客户端状态，避免 hydration mismatch
+const ssrStatus = ref('服务端渲染（SSR）')
+onMounted(() => {
+  ssrStatus.value = '已完成水合（客户端）'
+})
 </script>

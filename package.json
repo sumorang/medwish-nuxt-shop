@@ -12,7 +12,8 @@
     "build": "nuxt build && node scripts/postbuild.mjs",
     "preview": "nuxt preview",
     "start": "node .output/server/index.mjs",
-    "postinstall": "nuxt prepare"
+    "postinstall": "nuxt prepare",
+    "test:site": "node tests/run-all.mjs"
   },
   "dependencies": {
     "nuxt": "3.21.11",

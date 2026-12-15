@@ -90,9 +90,8 @@
     </div>
 
     <div class="nav-links">
-      <NuxtLink to="/">主站 /</NuxtLink>
-      <NuxtLink to="/mx/">墨西哥站 /mx/</NuxtLink>
-      <NuxtLink to="/non-exist-page-test">测试 404</NuxtLink>
+      <NuxtLink :to="sitePath('/')">站点首页</NuxtLink>
+      <NuxtLink :to="sitePath('/non-exist-page-test')">测试 404</NuxtLink>
     </div>
   </div>
 </template>
@@ -110,6 +109,7 @@ useHead({ title: 'SSR 测试页' })
 
 const route = useRoute()
 const { site } = useSite()
+const { sitePath } = useSitePath()
 const requestSiteContext = import.meta.server ? useRequestEvent()?.context?.site : undefined
 const siteContextText = requestSiteContext
   ? JSON.stringify({

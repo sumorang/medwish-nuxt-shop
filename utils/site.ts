@@ -122,14 +122,68 @@ export const isNuxtInternalPath = (pathname: string): boolean => {
   return path === '/__nuxt_error' || path.startsWith('/__nuxt_island')
 }
 
-/** 判断是否为页面请求（排除 Nuxt 内部路径、/_nuxt、/api、/dev-api 与带扩展名的静态资源） */
+/** 判断是否为页面请求（排除 Nuxt 内部路径、/_nuxt、/api、/dev-api 及其裸根路径、带扩展名的静态资源） */
 export const isPageRequestPath = (pathname: string): boolean => {
   const path = extractPathname(pathname)
   if (isNuxtInternalPath(path)) return false
-  if (path.startsWith('/_nuxt/') || path.startsWith('/api/') || path.startsWith('/dev-api/')) {
+  if (
+    path === '/_nuxt' || path.startsWith('/_nuxt/')
+    || path === '/api' || path.startsWith('/api/')
+    || path === '/dev-api' || path.startsWith('/dev-api/')
+  ) {
     return false
   }
   return !/\.[a-zA-Z0-9]{1,10}$/.test(path)
+}
+
+/**
+ * 解析 NUXT_MX_HOSTS / NUXT_MX_ALLOWED_HOSTS 环境变量
+ * 兼容 JSON 数组字符串（如 ["mx.example.com"]）与逗号分隔字符串；统一小写、去端口与尾部点。
+ */
+export const parseMxHosts = (raw: string | undefined | null): string[] => {
+  if (!raw || !raw.trim()) return []
+  const trimmed = raw.trim()
+  let items: unknown[]
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (!Array.isArray(parsed)) {
+        throw new Error('expected a JSON array of host strings')
+      }
+      items = parsed
+    } catch (error) {
+      throw new Error(`[site] Invalid NUXT_MX_HOSTS JSON: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  } else {
+    items = trimmed.split(',')
+  }
+  const hosts = new Set<string>()
+  for (const item of items) {
+    if (typeof item !== 'string') {
+      throw new Error(`[site] Invalid NUXT_MX_HOSTS entry (expected string): ${String(item)}`)
+    }
+    const host = normalizeHost(item)
+    if (host) hosts.add(host)
+  }
+  return [...hosts]
+}
+
+/** 校验 dev 环境追加的 MX Host 白名单仅允许本地测试域名（localhost / *.localhost / *.test） */
+export const assertDevMxHosts = (hosts: readonly string[], environment: SiteEnvironment): void => {
+  if (environment !== 'dev') return
+  const invalid = hosts.filter((host) => {
+    const normalized = normalizeHost(host)
+    return !(
+      normalized === 'localhost'
+      || normalized.endsWith('.localhost')
+      || normalized.endsWith('.test')
+    )
+  })
+  if (invalid.length > 0) {
+    throw new Error(
+      `[site] NUXT_MX_HOSTS in dev environment only allows localhost, *.localhost or *.test hosts, got: ${invalid.join(', ')}`
+    )
+  }
 }
 
 /**

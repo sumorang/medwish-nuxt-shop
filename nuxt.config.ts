@@ -1,5 +1,11 @@
+import { fileURLToPath } from 'node:url'
+import { dirname, resolve } from 'node:path'
 import type { SiteEnvironment } from './types'
 import { DEFAULT_CANONICAL_ORIGIN } from './config/sites'
+import { assertDevMxHosts, parseMxHosts } from './utils/site'
+import { assertLegacyMxPagesRemoved, assertResolvedMxRoutes, cloneMxRoutes } from './config/mx-routes'
+
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)))
 
 const DEFAULT_JAVA_API_ORIGIN = 'http://43.130.53.83:8080'
 const API_PROXY_PREFIX = '/dev-api'
@@ -19,11 +25,8 @@ if (rawSiteEnv !== 'prod' && rawSiteEnv !== 'staging' && rawSiteEnv !== 'dev') {
   throw new Error(`[nuxt.config] NUXT_SITE_ENV must be "prod", "staging" or "dev", got "${rawSiteEnv}"`)
 }
 const siteEnv = rawSiteEnv as SiteEnvironment
-const mxAllowedHosts = (process.env.NUXT_MX_HOSTS || process.env.NUXT_MX_ALLOWED_HOSTS || '')
-  .replace(/^\[|\]$/g, '')
-  .split(',')
-  .map((host) => host.trim().replace(/^["']|["']$/g, '').toLowerCase())
-  .filter(Boolean)
+const mxAllowedHosts = parseMxHosts(process.env.NUXT_MX_HOSTS || process.env.NUXT_MX_ALLOWED_HOSTS)
+assertDevMxHosts(mxAllowedHosts, siteEnv)
 
 if (publicApiBase !== API_PROXY_PREFIX) {
   throw new Error(`[nuxt.config] public.apiBase must be "${API_PROXY_PREFIX}", got "${publicApiBase}"`)
@@ -88,9 +91,17 @@ export default defineNuxtConfig({
     '/api/health': { cache: false }
   },
 
-  // 仅开发环境生效：/dev-api/xxx -> http://<java>/xxx（去掉 /dev-api 前缀，与 Nginx 一致）
-  // 生产模式不注册该代理，由部署环境 Nginx 的 location /dev-api/ 承担同样的转发规则
+  // M2.5：构建期克隆 MX 路由（主站与 MX 复用同一页面组件），并在 pages:resolved 做强断言
   hooks: {
+    'pages:extend': (routes) => {
+      assertLegacyMxPagesRemoved(projectRoot)
+      routes.push(...cloneMxRoutes(routes))
+    },
+    'pages:resolved': (routes) => {
+      assertResolvedMxRoutes(routes)
+    },
+    // 仅开发环境生效：/dev-api/xxx -> http://<java>/xxx（去掉 /dev-api 前缀，与 Nginx 一致）
+    // 生产模式不注册该代理，由部署环境 Nginx 的 location /dev-api/ 承担同样的转发规则
     'vite:extendConfig': (config) => {
       config.server ??= {}
       config.server.proxy ??= {}

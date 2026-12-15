@@ -1,3 +1,98 @@
+# M2.5 自动化测试与构建报告（2026-12-14）
+
+> 测试环境：Windows / Node 20.20.0 / pnpm 9.15.0 / Nuxt 3.21.11 / Nitro 2.14.0 / Vue 3.5.47 / headless Chrome（CDP）
+> 测试方式：真实 `pnpm build` 生成 `.output` 后，启动 `.output/server/index.mjs` 子进程时才注入 `NUXT_MX_HOSTS=mx.medwish.test`、`NUXT_SITE_ENV=prod`；使用 `node:http`（透传真实 Host 头）、headless Chrome（CDP）与 `node:test` 实际执行。
+> 持久化测试位于 `tests/`，可通过 `pnpm test:site` 重复执行；未新增任何 npm 依赖，未修改原始 `shop` 目录、登录/Token/购物车逻辑，未迁移业务页面。
+
+## 一、分步实施记录（按修订版第 11 节顺序）
+
+| 步骤 | 修改文件 | 具体变更 | 验证结果 |
+|---|---|---|---|
+| Step 1 | `utils/site.ts`、`config/sites.ts`、`composables/useSitePath.ts`（新增）、`nuxt.config.ts` | 补齐 `/api`、`/dev-api`、`/_nuxt` 裸根路径边界；新增 `parseMxHosts`（兼容逗号与 JSON 数组）与 `assertDevMxHosts`（dev 仅允许 `localhost` / `*.localhost` / `*.test`）；新增 `resolveSitePath` 纯函数与 `useSitePath()`（query-only 定位站点根，外部 URL / 纯 hash 不加 `/mx`，防重复 `/mx`） | 单元测试全部通过；dev 注入正式域名启动产物退出码 1 |
+| Step 2 | `config/mx-routes.ts`（新增）、`nuxt.config.ts`、`pages/mx/index.vue`（删除） | 注册 `pages:extend`：校验 `pages/mx/` 无残留文件（有则列出清单并 throw），克隆主站路由为 MX 路由（排除 `/ssr-test`）；注册 `pages:resolved` 强断言（首页同文件、alias 唯一归属、主站不继承 MX 路径/alias、path/name 唯一、无 `mx-mx-`） | 残留 `pages/mx/_probe.vue` 时 `pnpm build` 在 `pages:extend` 报错中断（exit 1）；正常构建通过 |
+| Step 3 | `server/middleware/site.ts`、`components/SiteInfoCard.vue`、`pages/ssr-test.vue`、`error.vue` | `NUXT_MX_HOSTS` 在 Nitro 进程启动加载模块时解析一次（无常量外可变状态）；`/mx` → `/mx/` 308 收紧为 `matchedBy === 'mx-path'`；基础导航统一使用 `sitePath()`；修复 `SiteInfoCard` 既有 `ssrStatus` 首帧水合不一致 | 真实产物启动后注入 `NUXT_MX_HOSTS` 生效，无需重新 build；headless Chrome 水合零告警 |
+| Step 4 | `tests/`（新增 6 个文件）、`package.json`、`.env.example` | 新增持久化测试 `test:site`（esbuild 编译纯 TS + `node:test` + 真实 `.output/server/index.mjs` 子进程 + headless Chrome CDP） | `pnpm build` 通过；`pnpm test:site` **28/28 通过，0 失败，0 跳过** |
+
+## 二、构建产物验证（`pnpm build`）
+
+- 构建命令：`$env:NODE_OPTIONS='--max-old-space-size=4096'; pnpm build`（构建前未设置 `NUXT_MX_HOSTS` / `NUXT_SITE_ENV`）。
+- 结果：成功（Client built + Server built + `[postbuild] artifact verified`）。
+- 源码复用验证：`.output/server/chunks/build/pages-Ce3isC2E.mjs` 中仅包含 `components/SiteInfoCard.vue` 与 `pages/index.vue` 各一份；`/`、`/index`、`/mx`、`/mx/index` 均指向该 chunk，未生成任何 `pages/mx/*` 副本或 `mx-mx-*` 路由。
+- chunk 说明（按修订版验收口径）：同一页面源码复用为必须保证项（已通过 `pages:resolved` 断言 `file` 一致保证）；本次构建主站首页与 MX 首页恰好被打包进同一 chunk `pages-Ce3isC2E.mjs`，chunk 文件名与数量不作为核心功能验收标准。
+
+## 三、持久化自动化测试实际执行结果（`pnpm test:site`）
+
+纯 TS 模块由项目已有 `esbuild` 编译到 `node_modules/.cache/medwish-tests/`；Nitro 生命周期测试真实 `spawn` `.output/server/index.mjs`。HTTP 请求使用 `node:http`（Node 20 全局 `fetch`/undici 会忽略自定义 `Host` 头）。
+
+### A. 路由克隆与构建断言（`tests/mx-routes.test.mjs`）
+
+| # | 测试项 | 实际结果 | 耗时 |
+|---|---|---|---|
+| 1 | 静态页、动态参数、多级嵌套、catch-all 复用同一 file，name 加 `mx-` 前缀，子路由保持相对 path | PASS | 3.77 ms |
+| 2 | `pages:resolved` 断言：缺 MX 首页、重复 name/path、主站继承 MX alias、主站抢注 `/mx/index`、`mx-mx-` 双重前缀均抛错 | PASS | 1.66 ms |
+| 3 | `pages/mx/` 目录强校验：残留 `index.vue` 或任意其他页面文件均列出清单并抛错，清理后通过 | PASS | 45.50 ms |
+
+### B. 真实生产构建产物 Nitro 生命周期 + CSR（`tests/nitro-lifecycle.test.mjs`）
+
+| # | 测试项 | 实际结果 | 耗时 |
+|---|---|---|---|
+| 4 | 未注入 `NUXT_MX_HOSTS` 的进程访问 `mx.medwish.test/` 不识别为 MX（`fallback` + `noindex`） | PASS | 831.54 ms |
+| 5 | 启动后注入 `NUXT_MX_HOSTS`：主站 Host + `/` 返回主站首页（200，`siteId=0`，无 `noindex`） | PASS | 511.92 ms |
+| 6 | 主站 Host + `/mx/` 命中同一首页源码（200，`siteId=1`，`basePath=/mx`，`es`/`MXN`） | PASS | 12.69 ms |
+| 7 | MX 独立域名 Host + `/` 直接命中 MX 首页（200，不跳转，`requestBasePath=""`，链接无 `/mx` 前缀） | PASS | 7.33 ms |
+| 8 | 主站 `/mx?utm_source=test` 308 重定向到 `/mx/?utm_source=test` 且保留 query | PASS | 2.26 ms |
+| 9 | 主站 `/mx/index` 命中 MX 首页 alias（200，`siteCode=mx`） | PASS | 7.01 ms |
+| 10 | 主站 `/index` 命中主站首页 alias（200，`siteCode=main`） | PASS | 6.30 ms |
+| 11 | 未知 Host / staging Host 输出 `noindex, nofollow`，伪造 `X-Forwarded-Host` 被忽略 | PASS | 32.71 ms |
+| 12 | `/api/health`、`/api`、`/dev-api`、`/_nuxt`、`/favicon.ico`、`/robots.txt` 无 `noindex`；`/mxshop` 404 不误判为 MX | PASS | 49.49 ms |
+| 13 | 404 页面：主站与 MX 独立域名均保留各自站点上下文与正确 Canonical | PASS | 12.89 ms |
+| 14 | `/ssr-test`（未克隆）在 MX 独立域名下仍按请求识别 MX 上下文 | PASS | 34.93 ms |
+| 15 | 40 路主站 / MX 子路径 / MX 独立域名 / 未知 Host 混合并发请求零串站 | PASS | 103.20 ms |
+| 16 | headless Chrome CSR：主站 `/` ↔ `/ssr-test` SPA 跳转无整页刷新（`window` 标记保留）、无水合告警；`/mx/` 生成 `/mx/` 链接，独立域名生成 `/` 链接 | PASS | 5376.03 ms |
+
+注：CSR 测试使用本机 Chrome（`--host-resolver-rules` 将 `www.medwish.com` / `mx.medwish.test` 映射到 `127.0.0.1:80`，再由本地临时 HTTP 代理原样透传 `Host` 头到随机端口 Nitro），浏览器地址栏保留真实测试域名。
+
+### C. 站内路径生成（`tests/site-path.test.mjs`）
+
+| # | 测试项 | 实际结果 | 耗时 |
+|---|---|---|---|
+| 17 | 根路径与空路径（`''` / `'/'` → `'/'` 或 `'/mx/'`） | PASS | 1.98 ms |
+| 18 | 内页自动补 `/mx`、去尾斜杠、保留 query 与 hash | PASS | 0.26 ms |
+| 19 | 防重复添加 `/mx`，且 `/mxshop` 相似前缀不误判 | PASS | 0.29 ms |
+| 20 | query-only（`'?id=8'` / `'?id=8#spec'`）定位到站点根路径（`'/?id=8'` / `'/mx/?id=8'`） | PASS | 0.17 ms |
+| 21 | 纯 hash（`'#spec'`）原样保留当前页锚点 | PASS | 0.14 ms |
+| 22 | 外部 URL（`https://`、`http://`、`//`、`mailto:`、`tel:`、`javascript:`）不添加 `/mx` | PASS | 0.18 ms |
+
+### D. 站点识别与环境边界（`tests/site-utils.test.mjs`）
+
+| # | 测试项 | 实际结果 | 耗时 |
+|---|---|---|---|
+| 23 | `isPageRequestPath`：`/api`、`/dev-api`、`/_nuxt` 裸根路径及子路径、静态资源、内部路径均非页面请求 | PASS | 1.07 ms |
+| 24 | `normalizeHost`：端口、大写、尾部点与 IPv6 规范化 | PASS | 0.18 ms |
+| 25 | `parseMxHosts` + `assertDevMxHosts`：JSON/逗号解析；dev 拒绝正式域名，staging/prod 放行 | PASS | 1.14 ms |
+| 26 | 站点识别：主站、MX 子路径、MX 独立域名、未知 Host、staging Host、`/mxshop`、`/cartoon` 边界 | PASS | 0.98 ms |
+| 27 | 生产环境未进入白名单的 MX Host 仍按 `fallback` 处理并 `noindex`（防串站） | PASS | 0.17 ms |
+
+### E. 真实命令行负向验证
+
+| # | 验证项 | 实际结果 |
+|---|---|---|
+| 28 | `NUXT_SITE_ENV=dev NUXT_MX_HOSTS=mx.medwish.com node .output/server/index.mjs` | 进程拒绝启动，exit code = 1，抛出 `only allows localhost, *.localhost or *.test` |
+| 29 | 创建 `pages/mx/_probe.vue` 后执行 `pnpm build` | 构建中断，exit code = 1，输出 `[pages:extend] Legacy pages/mx/ directory still contains files...` |
+
+**汇总：`node --test` 统计 `# tests 28` / `# pass 28` / `# fail 0` / `# skipped 0`。**
+
+## 四、未解决风险与使用约束
+
+1. **`useSitePath()` 的 query-only 语义**：`sitePath('?id=8')` 按方案定义定位到站点根路径（`/?id=8` 或 `/mx/?id=8`），不会保留当前页面路径。后续业务页面若需在保留当前路径的前提下修改 query，必须使用 `useRoute()` + `useRouter().replace({ path: route.path, query: ... })`。
+2. **测试辅助页 `/ssr-test` 不参与克隆**：`cloneMxRoutes` 显式排除 `/ssr-test`，因此主站 `/mx/ssr-test` 不在路由表中（匹配 404）；独立域名 `/ssr-test` 可正常访问（与主站共用 `/ssr-test`）。M3 迁移真实业务页面时不得排除业务页面。
+3. **`pages/mx/` 目录强约束**：后续若误建 `pages/mx/` 并放入任何文件，构建会直接失败并列出文件清单，需人工删除后构建。
+4. **动态 / 嵌套 / catch-all 路由验证范围**：当前仓库仅有 `/`、`/ssr-test` 两个页面（无商品、动态、嵌套、catch-all 实体页面），本阶段通过路由表克隆单测（含 `:id()`、多级 children、`:pathMatch(.*)*`）+ 首页源码复用验证覆盖；未在 `pages/` 残留临时业务探针页面。M3 接入真实业务页面后需补充对应的真实 HTTP 路由回归。
+5. **本地 CSR 测试端口依赖**：headless Chrome 验证需要本地 `127.0.0.1:80` 可临时绑定（当前环境已实测通过）；若运行机器 80 端口被占用或缺少 Chrome/Edge，CSR 子测试会明确报错或跳过（本次为实际执行通过）。
+6. **生产 Nginx 配置未改动**：真实 MX 域名尚未确定，`config/sites.ts` 中 `prod` MX 白名单仍为空；上线前需审批域名并同步配置 Nginx `server_name` 与 `NUXT_MX_HOSTS`。
+
+---
+
 # Phase 1（统一环境配置与 API 请求规范）实际测试报告
 
 > 测试时间：2026-12-14

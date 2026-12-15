@@ -1,0 +1,112 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { buildTsModules } from './helpers/build-ts.mjs'
+
+const cacheDir = await buildTsModules()
+const {
+  isPageRequestPath,
+  normalizeHost,
+  parseMxHosts,
+  assertDevMxHosts,
+  pickCanonicalSearch,
+  resolveSiteContext
+} = await import(pathToFileURL(join(cacheDir, 'site.mjs')).href)
+
+test('isPageRequestPath: 裸根路径 /api、/dev-api、/_nuxt 及其子路径均非页面请求', () => {
+  for (const path of [
+    '/_nuxt', '/_nuxt/', '/_nuxt/entry.js',
+    '/api', '/api/', '/api/health',
+    '/dev-api', '/dev-api/', '/dev-api/shop/pm/productType/44',
+    '/favicon.ico', '/robots.txt', '/sitemap.xml', '/images/logo.png',
+    '/__nuxt_error?url=/', '/__nuxt_island/component'
+  ]) {
+    assert.equal(isPageRequestPath(path), false, `${path} must not be a page request`)
+  }
+  for (const path of ['/', '/mx', '/mx/', '/mx/product/123', '/ssr-test', '/product/foo.bar-baz/qux']) {
+    assert.equal(isPageRequestPath(path), true, `${path} must be a page request`)
+  }
+})
+
+test('normalizeHost: 端口、大写、尾部点与 IPv6 规范化', () => {
+  assert.equal(normalizeHost('WWW.Medwish.COM:443'), 'www.medwish.com')
+  assert.equal(normalizeHost('  MX.Medwish.Test.  '), 'mx.medwish.test')
+  assert.equal(normalizeHost('[::1]:3000'), '[::1]')
+  assert.equal(normalizeHost(undefined), '')
+})
+
+test('parseMxHosts + assertDevMxHosts: dev 环境拒绝非本地域名，staging/prod 允许正式域名', () => {
+  assert.deepEqual(parseMxHosts('MX.Medwish.test:443, mx.localhost.'), ['mx.medwish.test', 'mx.localhost'])
+  assert.deepEqual(parseMxHosts('["mx.medwish.com", "MX.medwish.com"]'), ['mx.medwish.com'])
+  assert.deepEqual(parseMxHosts(''), [])
+  assert.throws(() => parseMxHosts('{"bad":1}'), /Invalid NUXT_MX_HOSTS/)
+  assert.throws(() => parseMxHosts('[123]'), /expected string/)
+
+  assert.throws(() => assertDevMxHosts(['mx.medwish.com'], 'dev'), /only allows localhost/)
+  assert.doesNotThrow(() => assertDevMxHosts(['mx.medwish.test', 'mx.localhost', 'localhost'], 'dev'))
+  assert.doesNotThrow(() => assertDevMxHosts(['mx.medwish.com'], 'staging'))
+  assert.doesNotThrow(() => assertDevMxHosts(['mx.medwish.com'], 'prod'))
+})
+
+test('站点识别：主站、MX 子路径、MX 独立域名、未知 Host、staging Host 边界', () => {
+  const base = { canonicalOrigin: 'https://www.medwish.com', environment: 'prod', extraMxHosts: ['mx.medwish.test'] }
+  const mainHome = resolveSiteContext({ ...base, host: 'www.medwish.com', url: '/' })
+  assert.equal(mainHome.siteCode, 'main')
+  assert.equal(mainHome.matchedBy, 'main-host')
+  assert.equal(mainHome.requestBasePath, '')
+  assert.equal(mainHome.canonicalUrl, 'https://www.medwish.com/')
+  assert.equal(mainHome.robotsDirective, undefined)
+
+  const mxPath = resolveSiteContext({ ...base, host: 'www.medwish.com', url: '/mx/product/123?id=9&utm_source=ad' })
+  assert.equal(mxPath.siteCode, 'mx')
+  assert.equal(mxPath.matchedBy, 'mx-path')
+  assert.equal(mxPath.requestBasePath, '/mx')
+  assert.equal(mxPath.logicalPath, '/product/123')
+  assert.equal(mxPath.canonicalUrl, 'https://www.medwish.com/mx/product/123')
+
+  const mxHost = resolveSiteContext({ ...base, host: 'mx.medwish.test', url: '/product/123?id=9&utm_source=ad' })
+  assert.equal(mxHost.siteCode, 'mx')
+  assert.equal(mxHost.matchedBy, 'mx-host')
+  assert.equal(mxHost.requestBasePath, '')
+  assert.equal(mxHost.logicalPath, '/product/123')
+  assert.equal(mxHost.canonicalUrl, 'https://www.medwish.com/mx/product/123')
+  assert.equal(mxHost.robotsDirective, undefined)
+
+  const unknown = resolveSiteContext({ ...base, host: 'evil.example.com', url: '/' })
+  assert.equal(unknown.matchedBy, 'fallback')
+  assert.equal(unknown.isTrustedHost, false)
+  assert.equal(unknown.robotsDirective, 'noindex, nofollow')
+
+  const unknownApi = resolveSiteContext({ ...base, host: 'evil.example.com', url: '/api/health' })
+  assert.equal(unknownApi.isPageRequest, false)
+  assert.equal(unknownApi.robotsDirective, undefined)
+
+  const staging = resolveSiteContext({ ...base, host: 'staging.medwish.com', url: '/' })
+  assert.equal(staging.isStagingHost, true)
+  assert.equal(staging.robotsDirective, 'noindex, nofollow')
+
+  const similarPath = resolveSiteContext({ ...base, host: 'www.medwish.com', url: '/mxshop' })
+  assert.equal(similarPath.siteCode, 'main')
+  assert.equal(similarPath.matchedBy, 'main-host')
+  assert.equal(similarPath.logicalPath, '/mxshop')
+
+  const similarPrivate = resolveSiteContext({ ...base, host: 'www.medwish.com', url: '/cartoon?id=7' })
+  assert.equal(similarPrivate.logicalPath, '/cartoon')
+  assert.equal(pickCanonicalSearch('/cartoon', '?id=7'), '')
+  assert.equal(pickCanonicalSearch('/order-history', '?id=7'), '')
+  assert.equal(pickCanonicalSearch('/cart', '?id=7'), '')
+})
+
+test('生产环境启动后注入的 MX Host 未进入白名单时仍按主站/fallback 处理（防串站）', () => {
+  const withoutWhitelist = resolveSiteContext({
+    host: 'mx.medwish.test',
+    url: '/',
+    environment: 'prod',
+    canonicalOrigin: 'https://www.medwish.com',
+    extraMxHosts: []
+  })
+  assert.equal(withoutWhitelist.siteCode, 'main')
+  assert.equal(withoutWhitelist.matchedBy, 'fallback')
+  assert.equal(withoutWhitelist.robotsDirective, 'noindex, nofollow')
+})
