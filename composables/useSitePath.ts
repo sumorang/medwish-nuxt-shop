@@ -1,5 +1,4 @@
-import { useRequestEvent, useState } from '#app'
-import type { RequestSiteContext } from '~/types'
+import { useRequestEvent } from '#app'
 
 const EXTERNAL_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/
 
@@ -58,13 +57,10 @@ export const resolveSitePath = (requestBasePath: '' | '/mx', input: string): str
  *   router.replace({ path: route.path, query: { ...route.query, id: '8' } })
  */
 export const useSitePath = () => {
+  // 全局上下文已由 useSite()（app.vue）在 SSR 统一初始化；此处兜底调用确保单独使用时亦能取得同一状态
+  const { requestContext: payloadContext } = useSite()
   const requestEvent = import.meta.server ? useRequestEvent() : undefined
   const serverBasePath: '' | '/mx' = requestEvent?.context?.site?.requestBasePath ?? ''
-  // 客户端从 Nuxt payload（__NUXT_DATA__ / useState）读取 SSR 序列化的同一上下文，避免 SSR/CSR 水合不一致
-  const payloadContext = useState<RequestSiteContext | null>('request-site-context', () => null)
-  if (import.meta.server && requestEvent?.context?.site) {
-    payloadContext.value = requestEvent.context.site
-  }
 
   const sitePath = (input: string): string => {
     const basePath = import.meta.server

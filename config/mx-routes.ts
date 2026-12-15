@@ -45,7 +45,7 @@ export const assertLegacyMxPagesRemoved = (rootDir: string): void => {
   if (!existsSync(mxDir)) return
   const entries = readdirSync(mxDir, { recursive: true, withFileTypes: true })
     .filter((entry) => !entry.isDirectory())
-    .map((entry) => relative(rootDir, join(entry.parentPath ?? entry.path, entry.name)).split(sep).join('/'))
+    .map((entry) => relative(rootDir, join(entry.parentPath ?? entry.path ?? mxDir, entry.name)).split(sep).join('/'))
   if (entries.length > 0) {
     throw new Error(
       `[pages:extend] Legacy pages/mx/ directory still contains files and must be removed manually:\n  - ${entries.join('\n  - ')}`
@@ -61,7 +61,7 @@ export const assertLegacyMxPagesRemoved = (rootDir: string): void => {
  * - 克隆表内完整 path 与 name 唯一，冲突立即抛错中断构建
  */
 export const cloneMxRoutes = (routes: NuxtPage[]): NuxtPage[] => {
-  const mainRoutes = routes.filter((route) => route.path !== '/ssr-test')
+  const mainRoutes = routes.filter((route) => route.path !== '/ssr-test' && route.path !== '/site-only')
   const cloned = mainRoutes.map((route) => cloneTopLevelMxRoute(route))
   assertUniqueRoutes(cloned, 'MX cloned routes')
   return cloned

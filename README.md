@@ -97,6 +97,9 @@ pnpm dev
 # 5. 生产构建
 pnpm build
 
+# 5.1 TypeScript 类型检查（不依赖 nuxt.config 的 typeCheck 开关）
+pnpm typecheck
+
 # 6. 生产模式启动
 pnpm start          # 默认端口 3000，可用 PORT=3200 pnpm start 指定
 ```
@@ -119,6 +122,8 @@ export NUXT_API_INTERNAL_BASE=http://43.130.53.83:8080   # 服务端私有：Jav
 export NUXT_PUBLIC_API_BASE=/dev-api                     # 客户端公开：固定 /dev-api
 export NUXT_PUBLIC_API_TIMEOUT=30000                     # 客户端公开：请求超时（毫秒）
 export NUXT_PUBLIC_SITE_ORIGIN=https://www.medwish.com   # 客户端公开：站点正式域名
+export NUXT_PUBLIC_SITE_ENV=prod                         # 首选：站点环境 prod / staging / dev（启动时注入即生效，无需重新 build）
+export NUXT_MX_HOSTS=                                    # 可选：MX 独立域名白名单（逗号分隔或 JSON 数组）
 
 # 5. 启动 SSR 服务（建议用 pm2 / systemd 守护）
 PORT=3000 node .output/server/index.mjs
@@ -131,15 +136,17 @@ pm2 start .output/server/index.mjs --name medwish-nuxt-shop
 **部署要点**：
 - `.output` 产物**自包含**（服务端依赖已内联，无外部 node_modules 依赖），可直接复制到 Linux 运行。
 - 服务端依赖在构建时内联（`nitro.externals.trace: false`），这是为了规避 Windows 构建环境 junction 失效问题，同时让产物可移植。
+- **多站点运行时环境**：`NUXT_PUBLIC_SITE_ENV`（首选）或兼容别名 `NUXT_SITE_ENV` 在启动 Nitro 进程时读取；服务端中间件通过 `useRuntimeConfig(event)` 解析当前环境并写回请求级配置，Nuxt SSR 会将其序列化到 `window.__NUXT__.config.public.siteEnv`，保证服务端响应头（`X-Robots-Tag`）与客户端 SPA 路由切换读取同一环境。构建默认 prod 时，启动 staging 只需在启动命令前设置 `NUXT_PUBLIC_SITE_ENV=staging`，无需重新构建。
 
 ---
 
 ## 核心机制
 
 ### 多站点识别
-- 服务端中间件 `server/middleware/site.ts` 按请求路径识别：`/mx` 或 `/mx/*` → 墨西哥站，其余 → 主站。
-- 站点信息写入 `event.context.site`，经 `useState` 序列化到 payload，客户端水合读取同一值 → SSR/CSR 一致。
-- 不使用模块级全局变量保存站点，并发请求隔离（已实测：20 并发 0 串站）。
+- 服务端中间件 `server/middleware/site.ts` 按请求 Host 白名单与路径段识别：`MX 独立域名` → `requestBasePath=''`；主站 `/mx` 或 `/mx/*` → `requestBasePath='/mx'`；其余主站路径 → `requestBasePath=''`。
+- `app.vue` 首行调用 `useSite()` 作为全局唯一初始化入口：SSR 将 `event.context.site` 同步到 `useState('request-site-context')` 与 `useState('site')`，将 `event.context.mxAllowedHosts` 同步到 `useState('mx-allowed-hosts')`，不依赖业务页面是否调用 `useSitePath()`。
+- 客户端 `plugins/site.client.ts` 在 `router.afterEach`（仅 `!failure` 时提交，导航取消/失败不污染上下文）与 `page:finish` 兜底中同步站点状态，保证 SPA 切换与 SSR 水合一致。
+- 不使用模块级全局变量保存请求站点，并发请求隔离（已实测：40 路混合并发 0 串站）。
 
 ### PC/H5 设备识别
 - 服务端中间件 `server/middleware/device.ts` 按 UA 估算设备类型与预估宽度。
@@ -154,6 +161,8 @@ pm2 start .output/server/index.mjs --name medwish-nuxt-shop
 | `NUXT_PUBLIC_API_BASE` | `/dev-api` | 客户端公开 | 浏览器请求前缀，固定为 `/dev-api`（配置校验强制约束），映射到 `runtimeConfig.public.apiBase` |
 | `NUXT_PUBLIC_API_TIMEOUT` | `30000` | 客户端公开 | 默认请求超时时间（毫秒），可在单次请求 `options.timeout` 覆盖 |
 | `NUXT_PUBLIC_SITE_ORIGIN` | `https://www.medwish.com` | 客户端公开 | 站点正式域名（Canonical 等用途） |
+| `NUXT_PUBLIC_SITE_ENV` | `dev`（dev）/ `prod`（build） | 客户端公开 | **首选**站点环境变量（`prod` / `staging` / `dev`），启动 Nitro 时读取并同步至客户端；兼容别名 `NUXT_SITE_ENV`（同时设置时 `NUXT_PUBLIC_SITE_ENV` 优先） |
+| `NUXT_PUBLIC_MX_ALLOWED_HOSTS` / `NUXT_MX_HOSTS` | 空 | 客户端公开 | MX 独立域名白名单，启动 Nitro 时读取，SSR 经 `useState('mx-allowed-hosts')` 下发客户端 |
 
 ### API 请求流程（SSR / CSR 一致）
 - **SSR（Nuxt Node 服务端）**：
@@ -183,6 +192,7 @@ pm2 start .output/server/index.mjs --name medwish-nuxt-shop
 | `/` `/index` | 主站首页 |
 | `/mx` `/mx/` `/mx/index` | 墨西哥站首页 |
 | `/ssr-test` | SSR/设备/Pinia 测试页（含 Java 后端 SSR 直连与 CSR `/dev-api` 联调验证） |
+| `/site-only` | 仅调用 `useSite()`（不调用 `useSitePath()`）的全局上下文与 SPA 同步测试页 |
 | `/api/health` | 健康检查 JSON |
 
 ---

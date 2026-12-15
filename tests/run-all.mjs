@@ -17,10 +17,13 @@ await buildTsModules()
 console.log('[test:site] 2/2 Running persistent unit + production Nitro lifecycle tests...')
 const result = spawnSync(process.execPath, [
   '--test',
+  // 各生命周期/浏览器测试均需独占 127.0.0.1:80 本地 Host 代理，串行执行避免端口争用
+  '--test-concurrency=1',
   'tests/site-utils.test.mjs',
   'tests/site-path.test.mjs',
   'tests/mx-routes.test.mjs',
-  'tests/nitro-lifecycle.test.mjs'
+  'tests/nitro-lifecycle.test.mjs',
+  'tests/site-runtime.test.mjs'
 ], {
   cwd: rootDir,
   stdio: 'inherit',

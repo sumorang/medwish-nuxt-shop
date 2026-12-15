@@ -1,3 +1,27 @@
+# M2.5.2：多站点上下文初始化与运行时配置收尾（2026-12-15）
+
+> 基线：`68222a6c0520d27cdf0380d15d15b224a7313f62`（M2.5.1）。不推翻 M2.5 路由架构、不升级 Nuxt、不迁移业务页面、不使用 ClientOnly 或关闭 SSR、不新增依赖。
+
+## 1. 修改内容
+
+1. **全局站点上下文初始化**：`useSite()` 作为唯一初始化入口，SSR 从 `event.context.site` / `event.context.mxAllowedHosts` 同步写入 `useState('request-site-context')`、`useState('site')`、`useState('mx-allowed-hosts')`；`app.vue` 首行调用 `useSite()`，不依赖页面是否调用 `useSitePath()`。新增仅调用 `useSite()` 的测试页 `pages/site-only.vue`。
+2. **统一 `siteEnv` 运行时环境变量**：首选 `NUXT_PUBLIC_SITE_ENV`，保留 `NUXT_SITE_ENV` 兼容别名（启动时解析，且仅在显式设置时生效，避免构建期默认值覆盖启动时 `NUXT_PUBLIC_SITE_ENV`）。服务端中间件使用 `nitropack/runtime` 的 `useRuntimeConfig(event)` 读取并回写 `config.public.siteEnv`，由 Nuxt SSR 序列化到 `window.__NUXT__.config.public.siteEnv`，保证服务端 `X-Robots-Tag` 与客户端 SPA 判断一致。
+3. **H3 类型与可执行 TS 检查**：`types/index.ts` 的 `H3EventContext` 增加 `mxAllowedHosts?: string[]`，并补充 `vue-router` `RouteMeta.site` 类型；新增 `types/node-shims.d.ts`（最小 Node 声明，无 `any` 绕过）与 `pnpm typecheck`（`tsc --noEmit`）；顺带修复 `nuxt.config.ts`（Vite readonly `server` 与 `rewrite` 类型）、`config/mx-routes.ts`（`readdirSync` entry 类型）和 `types/api.ts`（`FetchOptions` 泛型与 Nitro `$fetch.raw` 的 `retryDelay` 类型冲突）。
+4. **客户端同步时机**：`plugins/site.client.ts` 改为 `router.afterEach((to, _from, failure) => { if (failure) return ... })`，仅在导航成功时提交上下文，保留 `page:finish` 兜底。
+
+## 2. 验证结果
+
+- `pnpm typecheck`（`tsc --noEmit`）：**通过，0 错误**。
+- `pnpm build`：**通过**（Nuxt 3.21.11 / Nitro 2.14.0，`[postbuild] artifact verified`）。
+- `pnpm test:site`：**37/37 通过，0 失败，0 跳过**（原有 29 项全部通过 + 新增 `tests/site-runtime.test.mjs` 1 项 `normalizeSiteEnvironment` 单测、3 项真实 Nitro 启动环境测试、3 项真实 headless Chrome 场景；浏览器测试需独占 `127.0.0.1:80` 本地 Host 代理，`tests/run-all.mjs` 已设置 `--test-concurrency=1` 串行执行测试文件）。
+- 新增真实生产构建产物验证：
+  1. 构建默认 prod 后，启动时设 `NUXT_PUBLIC_SITE_ENV=staging`：`staging.medwish.com/site-only` 返回 `X-Robots-Tag: noindex, nofollow`，且 `window.__NUXT__.config.public.siteEnv === 'staging'`；浏览器中 `/` ↔ `/mx/` SPA 切换 `siteEnv` 始终为 `staging`，无水合告警。
+  2. 同一产物启动时设 `NUXT_PUBLIC_SITE_ENV=prod`：`www.medwish.com` 与 `mx.medwish.test` 无 `noindex`，未知 Host 仍输出 `noindex, nofollow`。
+  3. 兼容别名 `NUXT_SITE_ENV=staging` 启动时同样生效并同步客户端；两者同时设置时 `NUXT_PUBLIC_SITE_ENV` 优先。
+  4. 仅调用 `useSite()` 的 `/site-only`：主站 `/` ↔ `/mx/` SPA 双向切换无整页刷新；注册 `beforeEach` 取消进入 `/mx/` 的导航后，URL 与 `request-site-context` / `site` 均保持主站不变；MX 独立域名 `mx.medwish.test` 保持 `siteId=1, requestBasePath=''`。
+
+---
+
 # M2.5.1：客户端多站点上下文切换修复（2026-12-15）
 
 > 基线：`5f0d475`（M2.5）。不推翻 M2.5 路由架构、不升级 Nuxt、不迁移业务页面、不使用 ClientOnly 或关闭 SSR。

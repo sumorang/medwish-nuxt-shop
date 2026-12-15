@@ -43,6 +43,10 @@
         <span class="label">请求级站点上下文（SSR / CSR 同步）</span>
         <span class="value" data-testid="site-state">{{ siteStateText }}</span>
       </div>
+      <div class="info-row">
+        <span class="label">运行时环境 siteEnv</span>
+        <span class="value" data-testid="site-env">{{ siteEnv }}</span>
+      </div>
     </div>
 
     <div class="nav-links">
@@ -59,9 +63,12 @@ defineProps<{ title: string }>()
 
 const route = useRoute()
 const router = useRouter()
+const config = useRuntimeConfig()
 const { site, isMx } = useSite()
 const { sitePath } = useSitePath()
 const { device } = useDevice()
+
+const siteEnv = computed(() => config.public.siteEnv)
 
 const requestContext = useState('request-site-context', () => null)
 const siteStateText = computed(() => JSON.stringify({

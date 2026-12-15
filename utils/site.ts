@@ -137,6 +137,18 @@ export const isPageRequestPath = (pathname: string): boolean => {
 }
 
 /**
+ * 规范化站点环境变量（优先 NUXT_PUBLIC_SITE_ENV，兼容启动时 NUXT_SITE_ENV 别名）
+ */
+export const normalizeSiteEnvironment = (
+  raw: unknown,
+  fallback: SiteEnvironment = process.env.NODE_ENV === 'production' ? 'prod' : 'dev'
+): SiteEnvironment => {
+  if (raw === undefined || raw === null || raw === '') return fallback
+  if (raw === 'prod' || raw === 'staging' || raw === 'dev') return raw
+  throw new Error(`[site] NUXT_PUBLIC_SITE_ENV must be "prod", "staging" or "dev", got "${String(raw)}"`)
+}
+
+/**
  * 解析 NUXT_MX_HOSTS / NUXT_MX_ALLOWED_HOSTS 环境变量
  * 兼容 JSON 数组字符串（如 ["mx.example.com"]）与逗号分隔字符串；统一小写、去端口与尾部点。
  */

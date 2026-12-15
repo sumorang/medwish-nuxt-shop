@@ -1,8 +1,9 @@
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
+import type { ProxyOptions } from 'vite'
 import type { SiteEnvironment } from './types'
 import { DEFAULT_CANONICAL_ORIGIN } from './config/sites'
-import { assertDevMxHosts, parseMxHosts } from './utils/site'
+import { assertDevMxHosts, normalizeSiteEnvironment, parseMxHosts } from './utils/site'
 import { assertLegacyMxPagesRemoved, assertResolvedMxRoutes, cloneMxRoutes } from './config/mx-routes'
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)))
@@ -19,13 +20,10 @@ const publicApiBase = process.env.NUXT_PUBLIC_API_BASE || API_PROXY_PREFIX
 const siteOrigin = stripTrailingSlashes(
   process.env.NUXT_PUBLIC_SITE_ORIGIN || DEFAULT_CANONICAL_ORIGIN
 )
-const rawSiteEnv = process.env.NUXT_PUBLIC_SITE_ENV
-  || process.env.NUXT_SITE_ENV
-  || (process.env.NODE_ENV === 'production' ? 'prod' : 'dev')
-if (rawSiteEnv !== 'prod' && rawSiteEnv !== 'staging' && rawSiteEnv !== 'dev') {
-  throw new Error(`[nuxt.config] NUXT_PUBLIC_SITE_ENV must be "prod", "staging" or "dev", got "${rawSiteEnv}"`)
-}
-const siteEnv = rawSiteEnv as SiteEnvironment
+// 首选 NUXT_PUBLIC_SITE_ENV；兼容别名 NUXT_SITE_ENV（Nitro 启动时亦由 server/middleware/site.ts 读取并同步客户端）
+const siteEnv = normalizeSiteEnvironment(
+  process.env.NUXT_PUBLIC_SITE_ENV || process.env.NUXT_SITE_ENV
+)
 const mxAllowedHosts = parseMxHosts(
   process.env.NUXT_PUBLIC_MX_ALLOWED_HOSTS
   || process.env.NUXT_MX_HOSTS
@@ -108,12 +106,14 @@ export default defineNuxtConfig({
     // 仅开发环境生效：/dev-api/xxx -> http://<java>/xxx（去掉 /dev-api 前缀，与 Nginx 一致）
     // 生产模式不注册该代理，由部署环境 Nginx 的 location /dev-api/ 承担同样的转发规则
     'vite:extendConfig': (config) => {
-      config.server ??= {}
-      config.server.proxy ??= {}
-      config.server.proxy[`^${API_PROXY_PREFIX}(?=/|$)`] = {
+      // Nuxt 3.21 的 hook 将 ViteConfig 标为 Readonly，但开发服务器启动前需要写入 server.proxy
+      const server: { proxy?: Record<string, string | ProxyOptions> } =
+        config.server ?? (Object.assign(config, { server: {} }) as { server: Record<string, string | ProxyOptions> }).server
+      const proxy = (server.proxy ??= {})
+      proxy[`^${API_PROXY_PREFIX}(?=/|$)`] = {
         target: javaApiOrigin,
         changeOrigin: true,
-        rewrite: (path) => path.replace(new RegExp(`^${API_PROXY_PREFIX}(?=/|$)`), '')
+        rewrite: (path: string) => path.replace(new RegExp(`^${API_PROXY_PREFIX}(?=/|$)`), '')
       }
     }
   },

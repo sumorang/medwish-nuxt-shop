@@ -13,6 +13,7 @@
     "preview": "nuxt preview",
     "start": "node .output/server/index.mjs",
     "postinstall": "nuxt prepare",
+    "typecheck": "tsc --noEmit",
     "test:site": "node tests/run-all.mjs"
   },
   "dependencies": {

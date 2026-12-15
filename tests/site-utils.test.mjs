@@ -10,6 +10,7 @@ const {
   normalizeHost,
   parseMxHosts,
   assertDevMxHosts,
+  normalizeSiteEnvironment,
   pickCanonicalSearch,
   resolveSiteContext,
   resolveClientSiteContext
@@ -48,6 +49,16 @@ test('parseMxHosts + assertDevMxHosts: dev 环境拒绝非本地域名，staging
   assert.doesNotThrow(() => assertDevMxHosts(['mx.medwish.test', 'mx.localhost', 'localhost'], 'dev'))
   assert.doesNotThrow(() => assertDevMxHosts(['mx.medwish.com'], 'staging'))
   assert.doesNotThrow(() => assertDevMxHosts(['mx.medwish.com'], 'prod'))
+})
+
+test('normalizeSiteEnvironment: 合法值原样返回，空值按 NODE_ENV 回退，非法值抛错', () => {
+  assert.equal(normalizeSiteEnvironment('prod', 'dev'), 'prod')
+  assert.equal(normalizeSiteEnvironment('staging', 'prod'), 'staging')
+  assert.equal(normalizeSiteEnvironment('dev', 'prod'), 'dev')
+  assert.equal(normalizeSiteEnvironment('', 'prod'), 'prod')
+  assert.equal(normalizeSiteEnvironment(undefined, 'staging'), 'staging')
+  assert.equal(normalizeSiteEnvironment(null, 'dev'), 'dev')
+  assert.throws(() => normalizeSiteEnvironment('production', 'prod'), /NUXT_PUBLIC_SITE_ENV must be/)
 })
 
 test('站点识别：主站、MX 子路径、MX 独立域名、未知 Host、staging Host 边界', () => {

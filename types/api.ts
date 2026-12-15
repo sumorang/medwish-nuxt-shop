@@ -31,7 +31,7 @@ export interface ApiRequestConfig<T = unknown> {
   /** 自定义请求头（每次请求独立合并，不写入全局状态） */
   headers?: Record<string, string | undefined>
   /** 透传给 ofetch 的其他配置（如 credentials / signal / responseType） */
-  fetchOptions?: Omit<FetchOptions<'json'>, 'method' | 'query' | 'params' | 'body' | 'headers' | 'baseURL' | 'timeout'>
+  fetchOptions?: Omit<FetchOptions, 'method' | 'query' | 'params' | 'body' | 'headers' | 'baseURL' | 'timeout'>
 }
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'

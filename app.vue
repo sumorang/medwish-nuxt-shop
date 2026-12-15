@@ -5,6 +5,9 @@
 </template>
 
 <script setup lang="ts">
+// 全局初始化站点上下文（SSR 写入三个 useState），不依赖业务页面是否调用 useSitePath()
+useSite()
+
 // 客户端：mounted 后读取真实窗口宽度，按 winW>750 更新设备状态
 const { device, realWidth, initialType, changedAfterMount } = useDevice()
 

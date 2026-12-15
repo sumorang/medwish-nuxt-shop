@@ -98,6 +98,14 @@ export interface DeviceInfo {
 declare module 'h3' {
   interface H3EventContext {
     site?: RequestSiteContext
+    mxAllowedHosts?: string[]
     device?: DeviceInfo
+  }
+}
+
+// 扩展 vue-router 路由元信息（由 config/mx-routes.ts 在 pages:extend 克隆 MX 路由时写入）
+declare module 'vue-router' {
+  interface RouteMeta {
+    site?: 'mx'
   }
 }

@@ -41,19 +41,29 @@ const devalueEntry = require.resolve('devalue', { paths: [dirname(require.resolv
 const { unflatten } = await import(pathToFileURL(devalueEntry).href)
 
 /** 从 SSR HTML 的 __NUXT_DATA__ 中精确读取 Nuxt useState 序列化的站点上下文 */
-export const extractSiteState = (html) => {
+const parseNuxtPayload = (html) => {
   const match = html.match(/<script[^>]*id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/)
   if (!match) return null
-  const payload = unflatten(JSON.parse(match[1]), {
+  return unflatten(JSON.parse(match[1]), {
     ShallowReactive: (value) => value,
     Reactive: (value) => value,
     Ref: (value) => value,
     Set: (value) => new Set(value),
     Map: (value) => new Map(value)
   })
+}
+
+export const extractSiteState = (html) => {
+  const payload = parseNuxtPayload(html)
   return payload?.state?.['$srequest-site-context']
     ?? payload?.state?.['$ssite']
     ?? null
+}
+
+/** 从 SSR HTML 的 window.__NUXT__.config.public 中读取序列化到客户端的 siteEnv */
+export const extractSerializedSiteEnv = (html) => {
+  const match = html.match(/window\.__NUXT__\.config=\{public:\{[^}]*?\bsiteEnv:("(?:[^"\\]|\\.)*")/)
+  return match ? JSON.parse(match[1]) : null
 }
 
 /** 从 SSR HTML 的 __NUXT_DATA__ 中提取 useState('request-site-context') 完整请求上下文 */
