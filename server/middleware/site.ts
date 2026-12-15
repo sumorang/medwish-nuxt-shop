@@ -6,9 +6,14 @@ import type { SiteEnvironment } from '~/types'
  * NUXT_MX_HOSTS 在 Nitro 进程启动加载本模块时解析一次（部署环境在启动前设置即可生效，无需重新 build），
  * 避免每次请求重复解析环境变量；模块内无常量以外的可变状态。
  */
-const STARTUP_ENV = (process.env.NUXT_SITE_ENV
+const STARTUP_ENV = (process.env.NUXT_PUBLIC_SITE_ENV
+  || process.env.NUXT_SITE_ENV
   || (process.env.NODE_ENV === 'production' ? 'prod' : 'dev')) as SiteEnvironment
-const STARTUP_MX_HOSTS = parseMxHosts(process.env.NUXT_MX_HOSTS || process.env.NUXT_MX_ALLOWED_HOSTS)
+const STARTUP_MX_HOSTS = parseMxHosts(
+  process.env.NUXT_PUBLIC_MX_ALLOWED_HOSTS
+  || process.env.NUXT_MX_HOSTS
+  || process.env.NUXT_MX_ALLOWED_HOSTS
+)
 assertDevMxHosts(STARTUP_MX_HOSTS, STARTUP_ENV)
 
 /**
@@ -16,7 +21,7 @@ assertDevMxHosts(STARTUP_MX_HOSTS, STARTUP_ENV)
  *
  * 数据流：
  * 1. 读取 Nginx 入口已按 server_name 匹配并覆盖的 Host 头（默认不信任客户端可伪造的 X-Forwarded-Host）
- * 2. 读取服务端私有 runtimeConfig.siteEnv 与 mxAllowedHosts（合并启动时解析的 NUXT_MX_HOSTS），以及公开的 siteOrigin
+ * 2. 读取 runtimeConfig.public.siteEnv 与 mxAllowedHosts（合并启动时解析的 NUXT_MX_HOSTS），以及公开的 siteOrigin
  * 3. 调用 resolveSiteContext 计算请求级上下文，写入 event.context.site
  *    （Nuxt 404/500 内部子请求 /__nuxt_error?url=... 会还原原始路径计算上下文，且不重复输出响应头）
  * 4. 页面请求（GET/HEAD）：主站 /mx 路径入口 308 规范化到 /mx/；staging / 未知 Host 输出 X-Robots-Tag: noindex, nofollow
@@ -38,17 +43,20 @@ export default defineEventHandler((event) => {
   // 可信入口代理（Nginx）已通过 server_name 匹配并用 proxy_set_header Host $host 覆盖 Host
   const host = getRequestHeader(event, 'host')
 
-  const envMxHosts = config.siteEnv === STARTUP_ENV
+  const envMxHosts = config.public.siteEnv === STARTUP_ENV
     ? STARTUP_MX_HOSTS
-    : parseMxHosts(process.env.NUXT_MX_HOSTS || process.env.NUXT_MX_ALLOWED_HOSTS)
+    : parseMxHosts(process.env.NUXT_PUBLIC_MX_ALLOWED_HOSTS || process.env.NUXT_MX_HOSTS || process.env.NUXT_MX_ALLOWED_HOSTS)
 
   const resolved = resolveSiteContext({
     host,
     url: effectiveUrl,
-    environment: config.siteEnv as SiteEnvironment,
+    environment: config.public.siteEnv as SiteEnvironment,
     canonicalOrigin: config.public.siteOrigin,
-    extraMxHosts: [...config.mxAllowedHosts, ...envMxHosts]
+    extraMxHosts: [...parseMxHosts(config.public.mxAllowedHosts as unknown as string | string[]), ...envMxHosts]
   })
+
+  // 将运行时生效的 MX 独立域名白名单随首屏 payload 下发，供客户端 SPA 路由切换识别独立域名（数组在 public runtimeConfig 中会被构建期内联）
+  event.context.mxAllowedHosts = [...new Set([...parseMxHosts(config.public.mxAllowedHosts as unknown as string | string[]), ...envMxHosts])]
 
   event.context.site = isErrorSubRequest ? { ...resolved, isPageRequest: true } : resolved
 

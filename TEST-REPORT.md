@@ -1,3 +1,46 @@
+# M2.5.1：客户端多站点上下文切换修复（2026-12-15）
+
+> 基线：`5f0d475`（M2.5）。不推翻 M2.5 路由架构、不升级 Nuxt、不迁移业务页面、不使用 ClientOnly 或关闭 SSR。
+
+## 1. 问题根因
+
+`useSite()` 与 `useSitePath()` 依赖首次 SSR 写入的 `useState('site')` / `useState('request-site-context')`。客户端通过 `NuxtLink` / `router.push()` 无刷新切换路由时不会重新执行 `server/middleware/site.ts`，导致从主站 `/` 进入 `/mx/`（或反向返回）后 `siteId`、`requestBasePath` 与站内链接前缀滞留。此外 `resolveSitePath('/mx', '/mx')` 原先返回 `/mx`，未统一为 `/mx/`。
+
+## 2. 修复方案
+
+1. **路由元信息标记**：`config/mx-routes.ts` 在 `pages:extend` 克隆 MX 路由（含全部子路由）时写入 `meta.site = 'mx'`，主站路由无此标记，业务页面源码零改动。
+2. **客户端上下文同步插件**：新增 `plugins/site.client.ts`，在 `router.beforeResolve`（导航确认前、页面渲染前）与 `page:finish`（前进/后退与异步 chunk 兜底）调用纯函数 `resolveClientSiteContext`，同步更新同一个 `useState('request-site-context')` 与 `useState('site')`。
+3. **独立域名防误切与运行时配置统一**：
+   - `siteEnv` / `mxAllowedHosts` 统一放入 `runtimeConfig.public`（兼容 `NUXT_PUBLIC_SITE_ENV` / `NUXT_SITE_ENV`、`NUXT_PUBLIC_MX_ALLOWED_HOSTS` / `NUXT_MX_HOSTS`），服务端与客户端读取同一来源。
+   - 由于 Nuxt 对 `runtimeConfig.public` 中的数组会保留构建期内联值，SSR 首屏额外通过 `useState('mx-allowed-hosts')` 下发 Nitro 运行时实际生效的白名单，客户端据此准确识别 MX 独立域名（`mx-host`），即使访问主站路由 `/` 也保持 `siteId=1, requestBasePath=''`。
+4. **尾斜杠规范**：`resolveSitePath('/mx', '/mx')` 与 `resolveSitePath('/mx', '/mx/')` 均返回 `'/mx/'`。
+
+## 3. 修改文件清单
+
+| 文件 | 变更 |
+|---|---|
+| `plugins/site.client.ts`（新增） | 监听 `beforeResolve` / `page:finish`，同步 SPA 路由切换后的站点上下文 |
+| `utils/site.ts` | 新增 `resolveClientSiteContext` 纯函数；`parseMxHosts` 支持数组与字符串双输入 |
+| `composables/useSite.ts` | SSR 首屏将 `event.context.mxAllowedHosts` 写入 `useState('mx-allowed-hosts')` |
+| `composables/useSitePath.ts` | `resolveSitePath('/mx', '/mx')` / `'/mx/'` 统一返回 `'/mx/'` |
+| `config/mx-routes.ts` | 克隆的 MX 路由及子路由写入 `meta.site = 'mx'` |
+| `nuxt.config.ts`、`server/middleware/site.ts`、`.env.example` | `siteEnv` / `mxAllowedHosts` 统一至 `runtimeConfig.public`，运行时白名单挂载到 `event.context.mxAllowedHosts` |
+| `components/SiteInfoCard.vue` | 基础测试组件输出 `data-testid="site-state"` 与 `router.push('/mx/')` 测试按钮，供浏览器自动化断言 |
+| `tests/site-path.test.mjs`、`tests/site-utils.test.mjs`、`tests/nitro-lifecycle.test.mjs` | 新增 `/mx/` 尾斜杠、`resolveClientSiteContext` 单测与真实 Chrome SPA 双向切换测试 |
+
+## 4. 实际测试报告
+
+- `pnpm build`：通过（Nuxt 3.21.11 / Nitro 2.14.0，`[postbuild] artifact verified`）。
+- `pnpm test:site`：**29/29 通过，0 失败，0 跳过**。
+- 真实 headless Chrome SPA 验证项（全部 PASS）：
+  1. 主站 `www.medwish.com/`：`siteId=0`、`siteCode=main`、`requestBasePath=''`、`homeLink='/'`。
+  2. 点击按钮触发 `router.push('/mx/')`：`window.__spaMarker` 保留（无整页刷新），上下文变为 `siteId=1`、`siteCode=mx`、`requestBasePath='/mx'`、`language=es`、`currency=MXN`、`homeLink='/mx/'`。
+  3. SPA `router.push('/')` 返回主站：无整页刷新，恢复 `siteId=0`、`requestBasePath=''`、`homeLink='/'`。
+  4. 主站 `/` ↔ `/ssr-test` NuxtLink 双向 SPA 跳转、`/mx/` SSR 首屏后 SPA 返回 `/`：上下文与链接一致，`window.__vueWarnings` 为空，无水合告警。
+  5. MX 独立域名 `mx.medwish.test/`：首屏与 SPA 跳转 `/ssr-test` → `/` 后均保持 `siteId=1`、`siteCode=mx`、`requestBasePath=''`、`homeLink='/'`，未误切主站。
+
+---
+
 # M2.5 自动化测试与构建报告（2026-12-14）
 
 > 测试环境：Windows / Node 20.20.0 / pnpm 9.15.0 / Nuxt 3.21.11 / Nitro 2.14.0 / Vue 3.5.47 / headless Chrome（CDP）

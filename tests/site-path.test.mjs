@@ -22,9 +22,10 @@ test('resolveSitePath: 内页自动补 /mx、去尾斜杠、保留 query 与 has
   assert.equal(resolveSitePath('/mx', 'product/123'), '/mx/product/123')
 })
 
-test('resolveSitePath: 防重复添加 /mx，且 /mxshop 相似前缀不误判', () => {
-  assert.equal(resolveSitePath('/mx', '/mx'), '/mx')
-  assert.equal(resolveSitePath('/mx', '/mx/'), '/mx')
+test('resolveSitePath: 防重复添加 /mx，MX 子路径根地址统一为 /mx/，且 /mxshop 相似前缀不误判', () => {
+  assert.equal(resolveSitePath('/mx', '/mx'), '/mx/')
+  assert.equal(resolveSitePath('/mx', '/mx/'), '/mx/')
+  assert.equal(resolveSitePath('/mx', '/mx?utm_source=a'), '/mx/?utm_source=a')
   assert.equal(resolveSitePath('/mx', '/mx/product/1?a=2'), '/mx/product/1?a=2')
   assert.equal(resolveSitePath('/mx', '/mxshop'), '/mx/mxshop')
   assert.equal(resolveSitePath('', '/mxshop'), '/mxshop')

@@ -76,6 +76,7 @@ const cloneTopLevelMxRoute = (route: NuxtPage): NuxtPage => {
   const cloned: NuxtPage = {
     ...route,
     path: nextPath,
+    meta: { ...route.meta, site: 'mx' },
     ...(nextName ? { name: nextName } : {}),
     ...(isRoot ? { alias: [MX_HOME_ALIAS] } : {}),
     ...(route.children ? { children: cloneMxChildren(route.children) } : {})
@@ -92,6 +93,7 @@ const cloneMxChildren = (children: NuxtPage[]): NuxtPage[] => {
     const cloned: NuxtPage = {
       ...child,
       path: child.path,
+      meta: { ...child.meta, site: 'mx' },
       ...(nextName ? { name: nextName } : {}),
       ...(child.children ? { children: cloneMxChildren(child.children) } : {})
     }

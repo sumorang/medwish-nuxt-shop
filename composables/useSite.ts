@@ -40,6 +40,14 @@ export const useSite = () => {
     return createFallbackContext()
   })
 
+  // SSR 首屏下发运行时 MX 独立域名白名单，供客户端插件在 SPA 路由切换时识别独立域名
+  if (import.meta.server) {
+    const mxHosts = useRequestEvent()?.context?.mxAllowedHosts
+    if (mxHosts) {
+      useState<string[]>('mx-allowed-hosts', () => mxHosts).value = mxHosts
+    }
+  }
+
   const isMain = computed(() => site.value.siteId === 0)
   const isMx = computed(() => site.value.siteId === 1)
 

@@ -39,11 +39,16 @@
           （预估宽度 {{ device.estimatedWidth }}px，来源 {{ device.source }}）
         </span>
       </div>
+      <div class="info-row">
+        <span class="label">请求级站点上下文（SSR / CSR 同步）</span>
+        <span class="value" data-testid="site-state">{{ siteStateText }}</span>
+      </div>
     </div>
 
     <div class="nav-links">
       <NuxtLink :to="sitePath('/')">站点首页</NuxtLink>
       <NuxtLink to="/ssr-test">SSR 测试页</NuxtLink>
+      <button v-if="!isMx" type="button" data-testid="goto-mx-btn" @click="router.push('/mx/')">router.push('/mx/')</button>
       <a href="/api/health" target="_blank">健康检查 /api/health</a>
     </div>
   </div>
@@ -52,9 +57,23 @@
 <script setup lang="ts">
 defineProps<{ title: string }>()
 
+const route = useRoute()
+const router = useRouter()
 const { site, isMx } = useSite()
 const { sitePath } = useSitePath()
 const { device } = useDevice()
+
+const requestContext = useState('request-site-context', () => null)
+const siteStateText = computed(() => JSON.stringify({
+  siteId: site.value.siteId,
+  siteCode: site.value.siteCode,
+  language: site.value.language,
+  currency: site.value.currency,
+  requestBasePath: requestContext.value?.requestBasePath ?? '',
+  matchedBy: requestContext.value?.matchedBy ?? '',
+  routeName: route.name ?? '',
+  homeLink: sitePath('/')
+}))
 
 // 与 ssr-test.vue 的 ssrDone 一致：SSR 与水合首帧输出同一值，mounted 后再切换为客户端状态，避免 hydration mismatch
 const ssrStatus = ref('服务端渲染（SSR）')

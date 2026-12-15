@@ -40,6 +40,9 @@ export const resolveSitePath = (requestBasePath: '' | '/mx', input: string): str
     return `${base || ''}/${suffix}`
   }
   normalized = normalized.replace(/\/+$/, '')
+  if (base && normalized === base) {
+    return `${base}/${suffix}`
+  }
   const alreadyPrefixed = normalized === '/mx' || normalized.startsWith('/mx/')
   const fullPath = base && !alreadyPrefixed ? `${base}${normalized}` : normalized
   return `${fullPath}${suffix}`

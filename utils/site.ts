@@ -20,7 +20,7 @@ export interface ResolveSiteInput {
   definitions?: Record<SiteCode, SiteDefinition>
   /** 唯一 Canonical Origin 覆盖（来自 runtimeConfig.public.siteOrigin），不读取请求 Host */
   canonicalOrigin?: string
-  /** 运行时追加的 MX 可信 Host（来自服务端 runtimeConfig.mxAllowedHosts） */
+  /** 运行时追加的 MX 可信 Host（来自 runtimeConfig.public.mxAllowedHosts） */
   extraMxHosts?: readonly string[]
 }
 
@@ -140,8 +140,20 @@ export const isPageRequestPath = (pathname: string): boolean => {
  * 解析 NUXT_MX_HOSTS / NUXT_MX_ALLOWED_HOSTS 环境变量
  * 兼容 JSON 数组字符串（如 ["mx.example.com"]）与逗号分隔字符串；统一小写、去端口与尾部点。
  */
-export const parseMxHosts = (raw: string | undefined | null): string[] => {
-  if (!raw || !raw.trim()) return []
+export const parseMxHosts = (raw: string | readonly unknown[] | undefined | null): string[] => {
+  if (!raw) return []
+  if (Array.isArray(raw)) {
+    const hosts = new Set<string>()
+    for (const item of raw) {
+      if (typeof item !== 'string') {
+        throw new Error(`[site] Invalid NUXT_MX_HOSTS entry (expected string): ${String(item)}`)
+      }
+      const host = normalizeHost(item)
+      if (host) hosts.add(host)
+    }
+    return [...hosts]
+  }
+  if (typeof raw !== 'string' || !raw.trim()) return []
   const trimmed = raw.trim()
   let items: unknown[]
   if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
@@ -348,4 +360,50 @@ export const resolveSiteContext = (input: ResolveSiteInput): RequestSiteContext 
     canonicalUrl,
     ...(shouldNoindex ? { robotsDirective: 'noindex, nofollow' as const } : {})
   }
+}
+
+export interface ResolveClientSiteInput {
+  /** 当前浏览器 window.location.host */
+  host: string
+  /** 目标路由完整路径（含 query / hash） */
+  fullPath: string
+  /** 目标路由是否位于克隆的 MX 命名空间（route.meta.site === 'mx'） */
+  isMxRoute: boolean
+  /** SSR 首屏序列化下来的请求上下文（提供 canonicalOrigin 与独立域名识别基线） */
+  currentContext: RequestSiteContext | null
+  environment?: SiteEnvironment
+  extraMxHosts?: readonly string[]
+}
+
+/**
+ * 客户端 SPA 路由切换时计算目标站点上下文（纯函数，与服务端共用 resolveSiteContext）
+ *
+ * 关键边界：
+ * 1. 目标为克隆的 MX 路由（meta.site === 'mx'）时，按主站 Host + /mx/... 规则得到 siteId=1, requestBasePath='/mx'
+ * 2. 目标为主站路由时，沿用当前浏览器 Host 重新走 resolveSiteContext：
+ *    - MX 独立域名（mx-host）：即使目标路由没有 meta.site，依然识别为 MX，requestBasePath=''，绝不误切主站
+ *    - 主站 Host：恢复 siteId=0, requestBasePath=''
+ * 3. canonicalOrigin 沿用 SSR 上下文中的值，不信任客户端伪造参数
+ */
+export const resolveClientSiteContext = (input: ResolveClientSiteInput): RequestSiteContext => {
+  const environment = input.environment ?? 'prod'
+  const extraMxHosts = input.extraMxHosts ?? []
+  const definitions = DEFAULT_SITE_DEFINITIONS
+  const normalizedHost = normalizeHost(input.host)
+  const current = input.currentContext
+
+  const targetUrl = input.isMxRoute
+    ? joinBasePath(definitions.mx.routePrefix, stripBasePath(input.fullPath, definitions.mx.routePrefix))
+    : input.fullPath
+
+  return resolveSiteContext({
+    host: normalizedHost,
+    url: targetUrl,
+    environment,
+    definitions,
+    canonicalOrigin: current?.canonicalUrl
+      ? new URL(current.canonicalUrl).origin
+      : undefined,
+    extraMxHosts
+  })
 }

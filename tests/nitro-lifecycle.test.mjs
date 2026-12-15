@@ -342,36 +342,103 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         })();`
       })
 
+      const readSiteState = () => evalInPage(`JSON.parse(document.querySelector('[data-testid="site-state"]')?.textContent || '{}')`)
+
       await send('Page.navigate', { url: 'http://www.medwish.com/' })
       await waitOrThrow(() => evalInPage(`document.querySelector('h1')?.textContent?.includes('主站')`), 'main home h1')
       await waitOrThrow(() => evalInPage(`Boolean(document.querySelector('#__nuxt')?.__vue_app__)`), 'vue app mounted')
-      const mainHref = await evalInPage(`document.querySelector('.nav-links a[href="/ssr-test"]')?.getAttribute('href')`)
-      assert.equal(mainHref, '/ssr-test')
+      const initialMain = await readSiteState()
+      assert.deepEqual(
+        { siteId: initialMain.siteId, siteCode: initialMain.siteCode, requestBasePath: initialMain.requestBasePath, homeLink: initialMain.homeLink },
+        { siteId: 0, siteCode: 'main', requestBasePath: '', homeLink: '/' }
+      )
+      assert.equal(await evalInPage(`document.querySelector('.nav-links a[href="/ssr-test"]')?.getAttribute('href')`), '/ssr-test')
 
-      // 等待 Vue 应用完成客户端挂载（Nuxt 根节点带 data-v-inspector 或 #__nuxt 下组件事件已绑定），
-      // 并确认 entry.js 已加载完成，避免在水合完成前点击触发浏览器默认整页跳转
-      await waitOrThrow(() => evalInPage(`Boolean(document.querySelector('#__nuxt')?.__vue_app__)`), 'vue app mounted')
+      // 1. 通过真实 router.push('/mx/') 按钮无刷新进入 MX 子路径
       await evalInPage(`window.__spaMarker = 'alive'`)
+      await evalInPage(`document.querySelector('[data-testid="goto-mx-btn"]').click()`)
+      const afterPushMx = await waitOrThrow(async () => {
+        const state = await readSiteState()
+        return state.siteCode === 'mx' && state.routeName === 'mx-index' ? state : null
+      }, 'router.push /mx/ updates site context')
+      assert.equal(await evalInPage('window.__spaMarker'), 'alive', 'router.push /mx/ must not reload document')
+      assert.deepEqual(
+        {
+          siteId: afterPushMx.siteId,
+          siteCode: afterPushMx.siteCode,
+          requestBasePath: afterPushMx.requestBasePath,
+          language: afterPushMx.language,
+          currency: afterPushMx.currency,
+          homeLink: afterPushMx.homeLink
+        },
+        { siteId: 1, siteCode: 'mx', requestBasePath: '/mx', language: 'es', currency: 'MXN', homeLink: '/mx/' }
+      )
+      assert.equal(await evalInPage(`document.querySelector('.nav-links a[href="/mx/"]')?.getAttribute('href')`), '/mx/')
+
+      // 2. 在 /mx/ 下通过编程方式 router.push('/') 返回主站，验证上下文恢复
+      await evalInPage(`window.$nuxt?.$router?.push('/') ?? document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/')`)
+      const afterBackMain = await waitOrThrow(async () => {
+        const state = await readSiteState()
+        return state.siteCode === 'main' && state.routeName === 'index' ? state : null
+      }, 'SPA back to / restores main context')
+      assert.equal(await evalInPage('window.__spaMarker'), 'alive', 'SPA back to / must not reload document')
+      assert.deepEqual(
+        { siteId: afterBackMain.siteId, siteCode: afterBackMain.siteCode, requestBasePath: afterBackMain.requestBasePath, homeLink: afterBackMain.homeLink },
+        { siteId: 0, siteCode: 'main', requestBasePath: '', homeLink: '/' }
+      )
+      assert.equal(await evalInPage(`document.querySelector('.nav-links a[href="/"]')?.getAttribute('href')`), '/')
+
+      // 3. 主站 / -> NuxtLink 进入 /ssr-test -> 返回 /，全程 SPA 无水合告警
       await evalInPage(`document.querySelector('.nav-links a[href="/ssr-test"]').click()`)
       await waitOrThrow(() => evalInPage(`location.pathname === '/ssr-test' && document.querySelector('h1')?.textContent === 'SSR 测试页'`), 'ssr-test h1')
-      assert.equal(await evalInPage('location.pathname'), '/ssr-test')
       assert.equal(await evalInPage('window.__spaMarker'), 'alive', 'Client-side navigation must preserve window state (no full reload)')
-
-      // 返回首页（当前仍为主站入口），确认地址栏与内容一致
       await evalInPage(`document.querySelector('.nav-links a[href="/"]').click()`)
       await waitOrThrow(() => evalInPage(`location.pathname === '/' && document.querySelector('h1')?.textContent?.includes('主站')`), 'back to main home')
       assert.equal(await evalInPage('window.__spaMarker'), 'alive', 'Back to main home must stay SPA navigation')
-      assert.deepEqual(consoleErrors.filter((line) => /hydration|mismatch|vue-router|warn/i.test(line)), [])
 
-      // 访问主站 /mx/ 子路径入口，验证 sitePath 在客户端生成带 /mx 前缀的站内链接
+      // 4. 再次通过 router.push 进入 /mx/，等待路由与 DOM 完全更新后返回 /
+      await evalInPage(`document.querySelector('[data-testid="goto-mx-btn"]').click()`)
+      await waitOrThrow(() => readSiteState().then((s) => s.siteCode === 'mx' && s.routeName === 'mx-index' && s.homeLink === '/mx/'), 'second enter /mx/')
+      await evalInPage(`window.$nuxt?.$router?.push('/') ?? document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/')`)
+      await waitOrThrow(() => readSiteState().then((s) => s.siteCode === 'main' && s.requestBasePath === '' && s.routeName === 'index' && s.homeLink === '/'), 'second back to /')
+      assert.equal(await evalInPage('window.__spaMarker'), 'alive')
+
+      // 5. 整页刷新验证 /mx/ SSR 首屏上下文与客户端一致，随后 SPA 返回主站 /
       await send('Page.navigate', { url: 'http://www.medwish.com/mx/' })
-      await waitOrThrow(() => evalInPage(`location.pathname === '/mx/' && document.querySelector('h1')?.textContent?.includes('主站')`), 'main /mx/ home')
-      assert.equal(await evalInPage(`document.querySelector('.nav-links a[href="/mx/"]')?.getAttribute('href')`), '/mx/')
+      await waitOrThrow(() => readSiteState().then((s) => s.siteCode === 'mx' && s.routeName === 'mx-index'), 'SSR /mx/ home')
+      await waitOrThrow(() => evalInPage(`Boolean(document.querySelector('#__nuxt')?.__vue_app__)`), 'vue app mounted on /mx/')
+      const ssrMx = await readSiteState()
+      assert.deepEqual(
+        { siteId: ssrMx.siteId, siteCode: ssrMx.siteCode, requestBasePath: ssrMx.requestBasePath, homeLink: ssrMx.homeLink },
+        { siteId: 1, siteCode: 'mx', requestBasePath: '/mx', homeLink: '/mx/' }
+      )
+      await evalInPage(`window.$nuxt?.$router?.push('/') ?? document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/')`)
+      await waitOrThrow(() => readSiteState().then((s) => s.siteCode === 'main' && s.requestBasePath === ''), 'SPA /mx/ -> /')
 
-      // 访问 MX 独立域名入口（地址栏保持根路径 /），验证生成无前缀链接
+      // 6. MX 独立域名 mx.medwish.test/ 正常入口进入，保持 MX 且站内链接不带 /mx，SPA 跳转后仍保持 MX
       await send('Page.navigate', { url: 'http://mx.medwish.test/' })
-      await waitOrThrow(() => evalInPage(`location.host === 'mx.medwish.test' && location.pathname === '/' && document.querySelector('h1')?.textContent?.includes('主站')`), 'MX host home')
-      assert.equal(await evalInPage(`document.querySelector('.nav-links a[href="/ssr-test"]')?.getAttribute('href')`), '/ssr-test')
+      await waitOrThrow(() => readSiteState().then((s) => s.siteCode === 'mx' && s.requestBasePath === '' && s.homeLink === '/'), 'MX host home')
+      await waitOrThrow(() => evalInPage(`Boolean(document.querySelector('#__nuxt')?.__vue_app__)`), 'vue app mounted on MX host')
+      const mxHostState = await readSiteState()
+      assert.deepEqual(
+        { siteId: mxHostState.siteId, siteCode: mxHostState.siteCode, requestBasePath: mxHostState.requestBasePath, homeLink: mxHostState.homeLink },
+        { siteId: 1, siteCode: 'mx', requestBasePath: '', homeLink: '/' }
+      )
+      await evalInPage(`window.__mxMarker = 'alive'`)
+      await evalInPage(`document.querySelector('.nav-links a[href="/ssr-test"]').click()`)
+      await waitOrThrow(() => evalInPage(`location.pathname === '/ssr-test'`), 'MX host SPA to /ssr-test')
+      assert.equal(await evalInPage('window.__mxMarker'), 'alive')
+      await evalInPage(`window.$nuxt?.$router?.push('/') ?? document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/')`)
+      await waitOrThrow(() => evalInPage(`location.pathname === '/'`), 'MX host SPA back to /')
+      const mxHostAfterNav = await readSiteState()
+      assert.deepEqual(
+        { siteId: mxHostAfterNav.siteId, siteCode: mxHostAfterNav.siteCode, requestBasePath: mxHostAfterNav.requestBasePath, homeLink: mxHostAfterNav.homeLink },
+        { siteId: 1, siteCode: 'mx', requestBasePath: '', homeLink: '/' },
+        'MX independent host must stay MX after SPA navigation'
+      )
+      assert.equal(await evalInPage('window.__mxMarker'), 'alive')
+      assert.deepEqual(await evalInPage('window.__vueWarnings || []'), [], 'No Vue hydration warnings across all SPA transitions')
+      assert.deepEqual(consoleErrors.filter((line) => /hydration|mismatch|vue-router|warn/i.test(line)), [])
     } finally {
       try { ws?.close() } catch {}
       if (chrome.exitCode === null) {

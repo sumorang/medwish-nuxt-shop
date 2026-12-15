@@ -11,7 +11,8 @@ const {
   parseMxHosts,
   assertDevMxHosts,
   pickCanonicalSearch,
-  resolveSiteContext
+  resolveSiteContext,
+  resolveClientSiteContext
 } = await import(pathToFileURL(join(cacheDir, 'site.mjs')).href)
 
 test('isPageRequestPath: 裸根路径 /api、/dev-api、/_nuxt 及其子路径均非页面请求', () => {
@@ -109,4 +110,66 @@ test('生产环境启动后注入的 MX Host 未进入白名单时仍按主站/f
   assert.equal(withoutWhitelist.siteCode, 'main')
   assert.equal(withoutWhitelist.matchedBy, 'fallback')
   assert.equal(withoutWhitelist.robotsDirective, 'noindex, nofollow')
+})
+
+test('resolveClientSiteContext: SPA 主站 / ↔ /mx/ 切换及 MX 独立域名保持 MX', () => {
+  const ssrMain = resolveSiteContext({
+    host: 'www.medwish.com',
+    url: '/',
+    environment: 'prod',
+    canonicalOrigin: 'https://www.medwish.com',
+    extraMxHosts: ['mx.medwish.test']
+  })
+
+  // 主站 / -> MX 路由 /mx/（meta.site === 'mx'）
+  const toMx = resolveClientSiteContext({
+    host: 'www.medwish.com',
+    fullPath: '/mx/',
+    isMxRoute: true,
+    currentContext: ssrMain,
+    environment: 'prod',
+    extraMxHosts: ['mx.medwish.test']
+  })
+  assert.equal(toMx.siteId, 1)
+  assert.equal(toMx.siteCode, 'mx')
+  assert.equal(toMx.requestBasePath, '/mx')
+  assert.equal(toMx.language, 'es')
+  assert.equal(toMx.currency, 'MXN')
+  assert.equal(toMx.canonicalUrl, 'https://www.medwish.com/mx/')
+
+  // MX 路由 /mx/ -> 主站路由 /（meta.site 无标记）
+  const backToMain = resolveClientSiteContext({
+    host: 'www.medwish.com',
+    fullPath: '/',
+    isMxRoute: false,
+    currentContext: toMx,
+    environment: 'prod',
+    extraMxHosts: ['mx.medwish.test']
+  })
+  assert.equal(backToMain.siteId, 0)
+  assert.equal(backToMain.siteCode, 'main')
+  assert.equal(backToMain.requestBasePath, '')
+  assert.equal(backToMain.language, 'en')
+  assert.equal(backToMain.currency, 'USD')
+
+  // MX 独立域名 mx.medwish.test/ -> 主站路由 /：仍保持 MX，requestBasePath=''
+  const ssrMxHost = resolveSiteContext({
+    host: 'mx.medwish.test',
+    url: '/',
+    environment: 'prod',
+    canonicalOrigin: 'https://www.medwish.com',
+    extraMxHosts: ['mx.medwish.test']
+  })
+  const mxHostClientNav = resolveClientSiteContext({
+    host: 'mx.medwish.test',
+    fullPath: '/ssr-test',
+    isMxRoute: false,
+    currentContext: ssrMxHost,
+    environment: 'prod',
+    extraMxHosts: ['mx.medwish.test']
+  })
+  assert.equal(mxHostClientNav.siteId, 1)
+  assert.equal(mxHostClientNav.siteCode, 'mx')
+  assert.equal(mxHostClientNav.requestBasePath, '')
+  assert.equal(mxHostClientNav.matchedBy, 'mx-host')
 })
