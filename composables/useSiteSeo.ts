@@ -2,7 +2,8 @@ import { computed } from 'vue'
 import { useHead, useRoute, useRuntimeConfig, useSeoMeta } from '#app'
 import type { RouteMeta } from 'vue-router'
 import { SITE_DEFINITIONS } from '~/config/sites'
-import { isPrivatePath, resolvePageSeoTitle, stripBasePath } from '~/utils/site'
+import { isPrivatePath, resolvePageSeoTitle, resolveSiteLogicalPath } from '~/utils/site'
+import type { SiteCode } from '~/types'
 import { useSite } from '~/composables/useSite'
 
 /**
@@ -20,20 +21,24 @@ export const useSiteSeo = () => {
   const route = useRoute()
   const pageMeta = computed(() => route.meta as RouteMeta)
   const config = useRuntimeConfig()
-  const { requestContext } = useSite()
+  const { site, requestContext } = useSite()
 
-  const currentDefinition = computed(() => SITE_DEFINITIONS[requestContext.value?.siteCode ?? 'main'])
+  const currentSiteCode = computed<SiteCode>(() =>
+    requestContext.value?.siteCode ?? (site.value.siteCode === 'mx' ? 'mx' : 'main')
+  )
+  const currentDefinition = computed(() => SITE_DEFINITIONS[currentSiteCode.value])
   const siteSeo = computed(() => currentDefinition.value.seo)
   const environment = computed(() => String(config.public.siteEnv || 'prod'))
 
   const logicalPath = computed(() => {
     const ctx = requestContext.value
-    return ctx ? stripBasePath(route.path, ctx.requestBasePath) : route.path
+    if (ctx) return ctx.logicalPath
+    return resolveSiteLogicalPath(route.path, currentSiteCode.value)
   })
 
   const resolvedTitle = computed(() => {
     return resolvePageSeoTitle({
-      siteCode: requestContext.value?.siteCode ?? 'main',
+      siteCode: currentSiteCode.value,
       logicalPath: logicalPath.value,
       rawTitle: pageMeta.value.seo?.title
     })

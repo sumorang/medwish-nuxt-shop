@@ -16,6 +16,7 @@ const {
   resolvePageSeoTitle,
   resolveSiteContext,
   resolveClientSiteContext,
+  resolveSiteLogicalPath,
   stripBasePath
 } = await import(pathToFileURL(join(cacheDir, 'site.mjs')).href)
 
@@ -186,6 +187,79 @@ test('resolveClientSiteContext: SPA 主站 / ↔ /mx/ 切换及 MX 独立域名�
   assert.equal(mxHostClientNav.siteCode, 'mx')
   assert.equal(mxHostClientNav.requestBasePath, '')
   assert.equal(mxHostClientNav.matchedBy, 'mx-host')
+})
+
+test('resolveSiteLogicalPath: 按站点物理路由前缀剥离，与 requestBasePath 无关', () => {
+  assert.equal(resolveSiteLogicalPath('/mx/', 'mx'), '/')
+  assert.equal(resolveSiteLogicalPath('/mx', 'mx'), '/')
+  assert.equal(resolveSiteLogicalPath('/mx/index', 'mx'), '/')
+  assert.equal(resolveSiteLogicalPath('/mx/product/1', 'mx'), '/product/1')
+  assert.equal(resolveSiteLogicalPath('/mx/cart', 'mx'), '/cart')
+  assert.equal(resolveSiteLogicalPath('/mxshop', 'main'), '/mxshop')
+  assert.equal(resolveSiteLogicalPath('/mxshop', 'mx'), '/mxshop')
+  assert.equal(resolveSiteLogicalPath('/', 'main'), '/')
+  assert.equal(resolveSiteLogicalPath('/ssr-test', 'main'), '/ssr-test')
+})
+
+test('M3.3.1 resolveSiteContext: MX 独立域名 /mx/* 保持 requestBasePath="" 且 logicalPath 正确剥离 /mx', () => {
+  const base = { canonicalOrigin: 'https://www.medwish.com', environment: 'prod', extraMxHosts: ['mx.medwish.test'] }
+  const mxHome = 'Medwish Mexico: One-Stop Hospital Project Solutions Provider | Buy Medical Equipment & Hospital Furniture'
+
+  for (const url of ['/mx/', '/mx', '/mx/index']) {
+    const ctx = resolveSiteContext({ ...base, host: 'mx.medwish.test', url })
+    assert.equal(ctx.siteCode, 'mx')
+    assert.equal(ctx.matchedBy, 'mx-host')
+    assert.equal(ctx.requestBasePath, '')
+    assert.equal(ctx.logicalPath, '/')
+    assert.equal(ctx.canonicalUrl, 'https://www.medwish.com/mx/')
+    assert.equal(resolvePageSeoTitle({ siteCode: ctx.siteCode, logicalPath: ctx.logicalPath }), mxHome)
+  }
+
+  const mxCart = resolveSiteContext({ ...base, host: 'mx.medwish.test', url: '/mx/cart?foo=1' })
+  assert.equal(mxCart.requestBasePath, '')
+  assert.equal(mxCart.logicalPath, '/cart')
+  assert.equal(isPrivatePath(mxCart.logicalPath), true)
+  assert.equal(mxCart.canonicalUrl, 'https://www.medwish.com/mx/cart')
+
+  const mxShop = resolveSiteContext({ ...base, host: 'mx.medwish.test', url: '/mxshop' })
+  assert.equal(mxShop.requestBasePath, '')
+  assert.equal(mxShop.logicalPath, '/mxshop')
+  assert.equal(mxShop.canonicalUrl, 'https://www.medwish.com/mx/mxshop')
+})
+
+test('M3.3.1 resolveClientSiteContext: MX 独立域名 /ssr-test ↔ /mx/ ↔ / ↔ /site-only 全程 requestBasePath=""', () => {
+  const base = { environment: 'prod', extraMxHosts: ['mx.medwish.test'] }
+  let current = resolveSiteContext({
+    ...base,
+    host: 'mx.medwish.test',
+    url: '/ssr-test',
+    canonicalOrigin: 'https://www.medwish.com'
+  })
+  assert.equal(current.requestBasePath, '')
+  assert.equal(current.logicalPath, '/ssr-test')
+
+  const steps = [
+    { fullPath: '/mx/', isMxRoute: true, logicalPath: '/', canonicalUrl: 'https://www.medwish.com/mx/' },
+    { fullPath: '/', isMxRoute: false, logicalPath: '/', canonicalUrl: 'https://www.medwish.com/mx/' },
+    { fullPath: '/site-only', isMxRoute: false, logicalPath: '/site-only', canonicalUrl: 'https://www.medwish.com/mx/site-only' },
+    { fullPath: '/mx/non-exist', isMxRoute: false, logicalPath: '/non-exist', canonicalUrl: 'https://www.medwish.com/mx/non-exist' }
+  ]
+  for (const step of steps) {
+    const next = resolveClientSiteContext({
+      ...base,
+      host: 'mx.medwish.test',
+      fullPath: step.fullPath,
+      isMxRoute: step.isMxRoute,
+      currentContext: current
+    })
+    assert.equal(next.siteCode, 'mx')
+    assert.equal(next.matchedBy, 'mx-host')
+    assert.equal(next.requestBasePath, '')
+    assert.equal(next.logicalPath, step.logicalPath)
+    assert.equal(next.canonicalUrl, step.canonicalUrl)
+    assert.doesNotMatch(next.canonicalUrl, /\/mx\/mx/)
+    current = next
+  }
 })
 
 test('resolvePageSeoTitle: 首页固定完整标题不套模板，内页按站点追加品牌后缀', () => {

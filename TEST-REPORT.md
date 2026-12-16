@@ -1,3 +1,76 @@
+# M3.3.1：MX 独立域名逻辑路径归一化修复实测报告（2026-12-16）
+
+> 基线：分支 `hub-develop`，基线 Commit `c7328e2e923a61784d4ff680c87697074f4a9e76`。
+> 批准依据：`M3.3.1-MX-LOGICAL-PATH-FIX-PLAN.md`（ChatGPT 审查通过，`useSiteSeo` 兜底逻辑已按审查意见使用当前实际站点 `siteCode`）。
+> 范围约束：未升级 Nuxt（`3.21.11`）、未修改原始 `shop`、未新增依赖；**未修改 `.nvmrc`、`package.json`、`pnpm-lock.yaml`**；MX 独立域名 `requestBasePath === ''` 语义保持不变；未修改原 M3.3 测试的正确预期值，未跳过或屏蔽 M33-D1。
+
+---
+
+## 1. 根因与修复方式
+
+- **根因**：`resolveSiteContext()`（`utils/site.ts`）原先使用请求入口前缀 `requestBasePath` 剥离 `rawPath`。MX 独立域名下 `requestBasePath === ''`，访问 `/mx/` 时 `logicalPath` 被错误算为 `'/mx'`，导致 Canonical 拼接出 `https://www.medwish.com/mx/mx`，`useSiteSeo` 再次用 `requestBasePath` 剥离 `route.path` 使首页 Title 回退为 `Medwish Mexico`。
+- **修复原则**：将 **入口前缀 `requestBasePath`** 与 **物理路由前缀 `site.routePrefix`** 彻底解耦；逻辑路径只按站点物理路由前缀计算，消费端统一复用 `requestContext.logicalPath`。
+- **修改文件**：
+  1. `utils/site.ts`：新增 `resolveSiteLogicalPath(pathname, siteCode, definitions)`；`resolveSiteContext()` 改用 `resolveSiteLogicalPath(rawPath, site.siteCode, definitions)`；同步更新 `resolveClientSiteContext` 注释。
+  2. `composables/useSiteSeo.ts`：`logicalPath` 直接读取 `requestContext.logicalPath`；兜底使用当前实际站点 `currentSiteCode`（`requestContext.siteCode ?? site.siteCode`），不再硬编码 `'main'`；`resolvedTitle` 统一使用 `currentSiteCode`。
+  3. `error.vue`：`resolvedTitle` 改用 `requestContext.logicalPath ?? resolveSiteLogicalPath(route.path, currentSiteCode)`。
+  4. `types/index.ts`：修正 `RequestSiteContext.logicalPath` 注释语义（不改类型结构）。
+
+---
+
+## 2. 指定场景核验结果（Windows + WSL2 双端一致）
+
+| Host | 路径 | `requestBasePath` | `logicalPath` | Title / Canonical 结果 |
+|---|---|---|---|---|
+| 主站 `www.medwish.com` | `/` | `''` | `/` | 主站首页长标题；`https://www.medwish.com/` |
+| 主站 `www.medwish.com` | `/mx/` | `/mx` | `/` | MX 首页长标题；`https://www.medwish.com/mx/` |
+| MX 独立域名 `mx.medwish.test` | `/` | `''` | `/` | MX 首页长标题；`https://www.medwish.com/mx/` |
+| MX 独立域名 `mx.medwish.test` | `/mx/` | `''` | `/` | **已修复**：MX 首页长标题恢复；Canonical/`og:url` 为 `https://www.medwish.com/mx/`（无 `/mx/mx`） |
+| MX 独立域名 `mx.medwish.test` | `/ssr-test` | `''` | `/ssr-test` | `SSR 测试页 \| Medwish Mexico`；无 Canonical，`noindex, nofollow` |
+| MX 独立域名 `mx.medwish.test` | `/mx/non-exist` | `''` | `/non-exist` | HTTP 404；`404 - Page Not Found \| Medwish Mexico`；无 Canonical，`noindex, nofollow` |
+| MX 独立域名 SPA | `/ssr-test` → `/mx/` → `/` → `/site-only` → `/mx/non-exist` | 全程 `''` | 依次为 `/ssr-test` → `/` → `/` → `/site-only` → `/non-exist` | 全程 `siteCode='mx'`，无 `/mx/mx`，12 类 Head 与 SSR 一致；错误页点击首页链接正常恢复 |
+
+---
+
+## 3. 修改文件清单
+
+| 文件 | 变更类型 | 说明 |
+|---|---|---|
+| `utils/site.ts` | 修改 | 新增 `resolveSiteLogicalPath`，`resolveSiteContext` 按物理路由前缀计算 `logicalPath` |
+| `composables/useSiteSeo.ts` | 修改 | 复用 `requestContext.logicalPath`，兜底使用当前实际站点 `siteCode` |
+| `error.vue` | 修改 | 复用 `requestContext.logicalPath` 与 `resolveSiteLogicalPath` |
+| `types/index.ts` | 修改 | 更新 `logicalPath` 字段注释 |
+| `tests/site-utils.test.mjs` | 修改 | 新增 `resolveSiteLogicalPath`、MX 独立域名 `/mx/*` 上下文、SPA 切换矩阵共 3 个单元测试 |
+| `tests/seo-spa.test.mjs` | 修改 | M33-D1 转为回归测试并补充 `/ssr-test ↔ /mx/ ↔ / ↔ /site-only ↔ /mx/non-exist` 客户端上下文断言（原正确预期不变） |
+| `tests/seo-concurrency.test.mjs` | 修改 | M33-D1 并发补充测试标题更新为回归（断言不变） |
+| `tests/output-isolation.test.mjs` | 修改 | MX 独立域名 `/mx/` 升级为完整 12 类 Head 契约断言，新增 `/mx/non-exist` 404 上下文与 Head 断言 |
+| `tests/helpers/cdp-browser.mjs` | 修改 | `waitOrThrow` 兼容整页导航销毁旧执行上下文时的瞬态 `Promise was collected` 错误（仅测试基建稳健性，不改业务断言） |
+| `M3.3.1-MX-LOGICAL-PATH-FIX-PLAN.md` | 新增 | 按 ChatGPT 审查意见更新后的批准方案 |
+| `README.md` | 修改 | 更新 M33-D1 状态为已修复及逻辑路径解耦说明 |
+| `TEST-REPORT.md` | 修改 | 追加本报告 |
+
+---
+
+## 4. 验证结果（Windows Node v24.24.0）
+
+| 命令 | 退出码 | 结果 |
+|---|---|---|
+| `pnpm typecheck` | `0` | 通过，0 错误 |
+| `pnpm build` | `0` | 通过（总产物 3.25 MB / gzip 733 kB），`[postbuild] artifact verified` |
+| `pnpm test:site` | `0` | **80 项测试全部通过，0 失败，0 跳过**（较 M3.3 新增 3 个纯函数/客户端上下文单元测试；M33-D1 SSR、SPA、40 路并发回归全部通过；40 路并发三轮峰值均为 40） |
+
+## 5. WSL2 Node 24 `.output` 隔离部署验证
+
+- 环境：Ubuntu `22.04.5 LTS`，Node `v24.24.0`（`/home/medwish/tools/node-v24/bin/node`，`/proc/<pid>/exe` 核实）。
+- 产物：Windows 与 Linux `.output` 均为 **43 个文件、5,737,938 字节**；无 `node_modules`、无 `package.json`、无符号链接。
+- 结果：第 2 节全部 SSR 场景（含 `/mx/non-exist` 404 的序列化 `request-site-context`、Title、12 类标签、无 `/mx/mx`、无路径泄露）及 `/api/health` 全部通过（`ALL_WSL2_M331_ASSERTIONS_PASSED`）；进程、端口 `3101` 与 `/tmp/medwish-m331-verify` 已全部清理。
+
+## 6. 失败、阻塞与未覆盖项
+
+- 无未解决失败或阻塞项；未启动下一阶段，等待 ChatGPT 代码审查。
+
+---
+
 # M3.3：SPA SEO 专项测试开发实测报告（2026-12-16）
 
 > 基线：分支 `hub-develop`，基线 Commit `477dc28742f55e1b90c6a559e510d0b366bfb8dc`。

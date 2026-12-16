@@ -338,7 +338,18 @@ export const launchBrowserSession = async (chromePath, extraMapHosts = []) => {
     }
 
     const waitOrThrow = async (fn, label) => {
-      const value = await waitFor(fn)
+      const safeFn = async () => {
+        try {
+          return await fn()
+        } catch (err) {
+          // 整页导航（Page.navigate / location.href）销毁旧执行上下文时，进行中的 Runtime.evaluate 会返回 Promise was collected
+          if (/Promise was collected|Execution context was destroyed|Cannot find context/i.test(String(err?.message ?? err))) {
+            return null
+          }
+          throw err
+        }
+      }
+      const value = await waitFor(safeFn)
       if (!value) {
         const state = await evalInPage(`JSON.stringify({ href: location.href, text: document.body?.innerText?.slice(0, 200) })`).catch(() => 'n/a')
         throw new Error(`Browser wait timed out: ${label}; state=${state}; console=${JSON.stringify(consoleErrors)}`)

@@ -122,10 +122,18 @@ test('M2.5.3 产物自包含：静态扫描无构建机绝对路径与未内联�
     assert.equal(extractSiteState(mxHost.body).matchedBy, 'mx-host')
     assertHeadContract(parseHeadFromHtml(mxHost.body), buildExpectedHead({ host: 'mx.medwish.test', path: '/', siteCode: 'mx', routeKind: 'home' }), 'iso-mx-host-/')
 
-    // 注：MX 独立域名 /mx/ 存在 M33-D1 缺陷（双 /mx 前缀与默认 Title），此处仅校验可访问性与站点归属，缺陷契约由 M33-D1 专项测试暴露
     const mxHostMxPath = await httpRequest(port, '/mx/', { host: 'mx.medwish.test' })
     assert.equal(mxHostMxPath.status, 200)
     assert.equal(extractSiteState(mxHostMxPath.body).siteCode, 'mx')
+    assert.equal(extractSiteState(mxHostMxPath.body).requestBasePath, '')
+    assert.equal(extractSiteState(mxHostMxPath.body).logicalPath, '/')
+    assertHeadContract(parseHeadFromHtml(mxHostMxPath.body), buildExpectedHead({ host: 'mx.medwish.test', path: '/mx/', siteCode: 'mx', routeKind: 'home' }), 'iso-mx-host-/mx/')
+
+    const mxPrefixedNotFound = await httpRequest(port, '/mx/non-exist', { host: 'mx.medwish.test' })
+    assert.equal(mxPrefixedNotFound.status, 404)
+    assert.equal(extractSiteState(mxPrefixedNotFound.body).requestBasePath, '')
+    assert.equal(extractSiteState(mxPrefixedNotFound.body).logicalPath, '/non-exist')
+    assertHeadContract(parseHeadFromHtml(mxPrefixedNotFound.body), buildExpectedHead({ host: 'mx.medwish.test', path: '/mx/non-exist', siteCode: 'mx', routeKind: '404', statusCode: 404 }), 'iso-mx-host-/mx/non-exist')
 
     const ssrTest = await httpRequest(port, '/ssr-test', { host: 'www.medwish.com' })
     assert.equal(ssrTest.status, 200)

@@ -125,6 +125,21 @@ export const normalizeLogicalPath = (logicalPath: string): string => {
   return withoutIndex.replace(/\/+$/, '') || '/'
 }
 
+/**
+ * 按站点物理路由前缀剥离路径，得到站点内逻辑路径。
+ * 与请求入口前缀 requestBasePath 无关：
+ * - MX 站点（无论独立域名还是主站 /mx 子路径）：/mx 或 /mx/* -> / 或 /*
+ * - 主站站点：原样返回
+ */
+export const resolveSiteLogicalPath = (
+  pathname: string,
+  siteCode: SiteCode,
+  definitions: Record<SiteCode, SiteDefinition> = DEFAULT_SITE_DEFINITIONS
+): string => {
+  const routePrefix = definitions[siteCode].routePrefix
+  return normalizeLogicalPath(stripBasePath(pathname, routePrefix))
+}
+
 /** 判断是否为站点首页逻辑路径（根路径 /，或 index 尾页归一化后的 /） */
 export const isHomeLogicalPath = (logicalPath: string): boolean =>
   normalizeLogicalPath(logicalPath) === '/'
@@ -362,7 +377,7 @@ export const resolveSiteContext = (input: ResolveSiteInput): RequestSiteContext 
   const requestBasePath = matchedBy === 'mx-host'
     ? ''
     : (site.siteCode === 'mx' ? site.routePrefix : '')
-  const logicalPath = normalizeLogicalPath(stripBasePath(rawPath, requestBasePath))
+  const logicalPath = resolveSiteLogicalPath(rawPath, site.siteCode, definitions)
 
   // 从原始 URL 提取 search（仅用于白名单筛选）
   const rawUrl = (input.url || '/').split('#')[0] || '/'
@@ -421,7 +436,9 @@ export interface ResolveClientSiteInput {
  * 客户端 SPA 路由切换时计算目标站点上下文（纯函数，与服务端共用 resolveSiteContext）
  *
  * 关键边界：
- * 1. 目标为克隆的 MX 路由（meta.site === 'mx'）时，按主站 Host + /mx/... 规则得到 siteId=1, requestBasePath='/mx'
+ * 1. 目标为克隆的 MX 路由（meta.site === 'mx'）时，targetUrl 规范化为 /mx/... 后统一走 resolveSiteContext：
+ *    - 主站 Host：命中 mx-path，siteId=1, requestBasePath='/mx'，logicalPath 按 MX 物理路由前缀剥离
+ *    - MX 独立域名 Host：命中 mx-host，siteId=1, requestBasePath=''，logicalPath 同样按 MX 物理路由前缀剥离
  * 2. 目标为主站路由时，沿用当前浏览器 Host 重新走 resolveSiteContext：
  *    - MX 独立域名（mx-host）：即使目标路由没有 meta.site，依然识别为 MX，requestBasePath=''，绝不误切主站
  *    - 主站 Host：恢复 siteId=0, requestBasePath=''

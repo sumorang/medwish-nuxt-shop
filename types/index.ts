@@ -80,7 +80,7 @@ export interface RequestSiteContext {
   readonly basePath: '' | '/mx'
   /** 当前请求纯路径（以 / 开头，不含 query） */
   readonly requestPath: string
-  /** 剥离 requestBasePath 后的逻辑路径（如 /、/cart、/product/abc） */
+  /** 剥离站点物理路由前缀（routePrefix，MX 为 /mx）后的站点内逻辑路径（如 /、/cart、/product/abc） */
   readonly logicalPath: string
 
   readonly matchedBy: SiteMatchSource

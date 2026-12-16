@@ -192,7 +192,7 @@ test('M3.3 40 路真实重叠并发 SSR（agent:null + req.socket===socket，连
   t.diagnostic(`Concurrency 3-round summary: ${JSON.stringify(roundSummaries)}`)
 })
 
-test('M33-D1 SSR 并发补充复现：MX 独立域名 /mx/ 的 Canonical 与 Title 应符合 MX 首页契约（当前基线预期失败）', async (t) => {
+test('M33-D1 SSR 并发补充回归：MX 独立域名 /mx/ 的 Canonical 与 Title 应符合 MX 首页契约', async (t) => {
   const prod = await startNitroServer({
     NUXT_PUBLIC_SITE_ENV: 'prod',
     NUXT_MX_HOSTS: 'mx.medwish.test'

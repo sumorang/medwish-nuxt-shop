@@ -702,14 +702,13 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
 })
 
 /**
- * M33-D1 缺陷复现（独立测试，不修改业务源码、不放宽预期）：
+ * M33-D1 回归测试（M3.3 发现缺陷，M3.3.1 已修复；保持原有正确预期不变）：
  * MX 独立域名（requestBasePath=''）下访问物理路径 /mx/ 时，
- * useSiteSeo.ts 使用 requestBasePath('') 而非 routeBasePath('/mx') 剥离路径，
- * 导致 logicalPath='/mx'，Canonical/og:url 输出为 https://www.medwish.com/mx/mx（双前缀），
- * Title 回退为 defaultTitle('Medwish Mexico') 而非 MX 首页完整标题。
- * 按任务纪律：如实断言正确预期并暴露失败，等待项目负责人裁决修复。
+ * requestContext.logicalPath 应按 MX 物理路由前缀剥离为 '/'，
+ * Title 输出 MX 首页完整长标题，Canonical/og:url 统一为 https://www.medwish.com/mx/（单前缀）。
+ * 同时覆盖 MX 独立域名 SPA 往返切换（/ssr-test → /mx/ → / → /site-only → /mx/non-exist）的客户端上下文一致性。
  */
-test('M33-D1 缺陷复现：MX 独立域名 /mx/ 的 Canonical 与 Title 应符合 MX 首页契约（当前基线预期失败）', async (t) => {
+test('M33-D1 回归：MX 独立域名 /mx/ 的 Canonical、Title 与 SPA 往返上下文应符合 MX 首页契约', async (t) => {
   const server = await startProdServer()
   t.after(() => server.stop())
   const expected = buildExpectedHead({ host: 'mx.medwish.test', path: '/mx/', siteCode: 'mx', routeKind: 'home' })
@@ -718,29 +717,56 @@ test('M33-D1 缺陷复现：MX 独立域名 /mx/ 的 Canonical 与 Title 应符�
   assert.equal(ssr.status, 200)
   const ssrSnap = parseHeadFromHtml(ssr.body)
   const siteState = extractSiteState(ssr.body)
+  assert.equal(siteState.requestBasePath, '')
+  assert.equal(siteState.logicalPath, '/')
+  assert.ok(!ssrSnap.canonical.includes('/mx/mx'))
 
-  let spaSnap = null
-  let spaError = null
   await withHostProxy(server.port, async (proxy) => {
     const browser = await launchBrowserSession(chromePath)
     t.after(() => browser.close())
     await browser.navigate('http://mx.medwish.test/ssr-test')
     const baseline = await captureSpaBaseline(browser, proxy)
-    await spaPush(browser, proxy, baseline, '/mx/', 'M33-D1-spa')
-    await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/mx/'`), 'M33-D1 SPA url')
-    spaSnap = normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser))
-    try {
-      assertHeadContract(spaSnap, expected, 'M33-D1-spa-mx-standalone-/mx/')
-    } catch (err) {
-      spaError = err.message
+
+    // 补充 SPA 往返链路：/ssr-test → /mx/ → / → /site-only → /mx/non-exist，全程 requestBasePath === ''
+    const spaChain = [
+      { target: '/mx/', path: '/mx/', routeKind: 'home', status: 200, logicalPath: '/' },
+      { target: '/', path: '/', routeKind: 'home', status: 200, logicalPath: '/' },
+      { target: '/site-only', path: '/site-only', routeKind: 'site-only', status: 200, logicalPath: '/site-only' },
+      { target: '/mx/', path: '/mx/', routeKind: 'home', status: 200, logicalPath: '/' },
+      { target: '/mx/non-exist', path: '/mx/non-exist', routeKind: '404', status: 404, logicalPath: '/non-exist' }
+    ]
+    for (const step of spaChain) {
+      await spaPush(browser, proxy, baseline, step.target, `M33-D1-spa ${step.target}`)
+      await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === ${JSON.stringify(step.path)}`), `M33-D1 SPA url ${step.path}`)
+      const rawSnap = await getSettledHeadSnapshot(browser)
+      const snap = normalizeBrowserSnapshot(rawSnap)
+      await assertBrowserHead(browser, buildExpectedHead({
+        host: 'mx.medwish.test',
+        path: step.path,
+        siteCode: 'mx',
+        routeKind: step.routeKind,
+        statusCode: step.status
+      }), `M33-D1-spa-mx-standalone-${step.path}`)
+      assert.ok(!snap.canonical?.includes('/mx/mx'), `SPA ${step.path} canonical must not contain /mx/mx`)
+      assert.ok(!snap.og.url?.includes('/mx/mx'), `SPA ${step.path} og:url must not contain /mx/mx`)
+      const publicState = await browser.evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="site-state"], [data-testid="site-only-state"]');
+        return el ? JSON.parse(el.textContent) : null;
+      })()`)
+      if (publicState) {
+        assert.equal(publicState.siteCode, 'mx', `SPA ${step.path} public state siteCode`)
+        assert.equal(publicState.requestBasePath, '', `SPA ${step.path} public state requestBasePath must stay ''`)
+      }
     }
+    // 从 Nuxt payload.state 读取当前客户端上下文（SPA 导航时 useState 同步更新该对象）
+    const clientCtx = await browser.evalInPage(`(() => {
+      const app = window.useNuxtApp?.() ?? document.querySelector('#__nuxt')?.__vue_app__?.$nuxt;
+      const ctx = app?.payload?.state?.['$srequest-site-context'];
+      return ctx ? JSON.parse(JSON.stringify(ctx)) : null;
+    })()`)
+    assert.ok(clientCtx, 'M33-D1 must read live client request-site-context from Nuxt payload.state')
+    assert.equal(clientCtx.siteCode, 'mx')
+    assert.equal(clientCtx.requestBasePath, '')
+    assert.equal(clientCtx.logicalPath, '/non-exist')
   })
-
-  t.diagnostic(`M33-D1 requestContext: ${JSON.stringify(siteState)}`)
-  t.diagnostic(`M33-D1 SSR actual: ${JSON.stringify({ title: ssrSnap.title, canonical: ssrSnap.canonical, ogUrl: ssrSnap.og.url, counts: ssrSnap.counts })}`)
-  t.diagnostic(`M33-D1 SPA actual: ${JSON.stringify({ title: spaSnap?.title, canonical: spaSnap?.canonical, ogUrl: spaSnap?.og.url, counts: spaSnap?.counts })}`)
-  t.diagnostic(`M33-D1 SPA error: ${spaError}`)
-
-  assertHeadContract(ssrSnap, expected, 'M33-D1-ssr-mx-standalone-/mx/')
-  assert.equal(spaError, null, 'M33-D1 SPA head contract must also pass')
 })

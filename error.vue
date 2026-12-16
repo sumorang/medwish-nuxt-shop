@@ -28,7 +28,7 @@
 import type { NuxtError } from '#app'
 import { computed } from 'vue'
 import { SITE_DEFINITIONS } from '~/config/sites'
-import { resolvePageSeoTitle, stripBasePath } from '~/utils/site'
+import { resolvePageSeoTitle, resolveSiteLogicalPath } from '~/utils/site'
 import type { SiteCode } from '~/types'
 
 // 错误页不经过 app.vue（NuxtRoot 在 error 非空时直接渲染 error.vue），必须独立实现 SEO；
@@ -50,7 +50,7 @@ const errorDescription = computed(() => isNotFound.value
 )
 
 const resolvedTitle = computed(() => {
-  const logicalPath = stripBasePath(route.path, requestContext.value?.requestBasePath ?? site.value.basePath)
+  const logicalPath = requestContext.value?.logicalPath ?? resolveSiteLogicalPath(route.path, currentSiteCode.value)
   return resolvePageSeoTitle({
     siteCode: currentSiteCode.value,
     logicalPath,
