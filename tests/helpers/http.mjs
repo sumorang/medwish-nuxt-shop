@@ -49,7 +49,8 @@ const parseNuxtPayload = (html) => {
     Reactive: (value) => value,
     Ref: (value) => value,
     Set: (value) => new Set(value),
-    Map: (value) => new Map(value)
+    Map: (value) => new Map(value),
+    NuxtError: (value) => value
   })
 }
 

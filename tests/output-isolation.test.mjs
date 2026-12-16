@@ -5,6 +5,8 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, sta
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { extractSiteState, httpRequest } from './helpers/http.mjs'
+import { assertHeadContract, parseHeadFromHtml } from './helpers/head-contract.mjs'
+import { buildExpectedHead } from './helpers/head-fixtures.mjs'
 
 const outputDir = resolve(process.cwd(), '.output')
 const serverDir = join(outputDir, 'server')
@@ -108,22 +110,41 @@ test('M2.5.3 产物自包含：静态扫描无构建机绝对路径与未内联�
     const main = await httpRequest(port, '/', { host: 'www.medwish.com' })
     assert.equal(main.status, 200)
     assert.equal(extractSiteState(main.body).siteCode, 'main')
+    assertHeadContract(parseHeadFromHtml(main.body), buildExpectedHead({ host: 'www.medwish.com', path: '/', siteCode: 'main', routeKind: 'home' }), 'iso-main-/')
 
     const mxPath = await httpRequest(port, '/mx/', { host: 'www.medwish.com' })
     assert.equal(mxPath.status, 200)
     assert.equal(extractSiteState(mxPath.body).siteCode, 'mx')
+    assertHeadContract(parseHeadFromHtml(mxPath.body), buildExpectedHead({ host: 'www.medwish.com', path: '/mx/', siteCode: 'mx', routeKind: 'home' }), 'iso-main-/mx/')
 
     const mxHost = await httpRequest(port, '/', { host: 'mx.medwish.test' })
     assert.equal(mxHost.status, 200)
     assert.equal(extractSiteState(mxHost.body).matchedBy, 'mx-host')
+    assertHeadContract(parseHeadFromHtml(mxHost.body), buildExpectedHead({ host: 'mx.medwish.test', path: '/', siteCode: 'mx', routeKind: 'home' }), 'iso-mx-host-/')
+
+    // 注：MX 独立域名 /mx/ 存在 M33-D1 缺陷（双 /mx 前缀与默认 Title），此处仅校验可访问性与站点归属，缺陷契约由 M33-D1 专项测试暴露
+    const mxHostMxPath = await httpRequest(port, '/mx/', { host: 'mx.medwish.test' })
+    assert.equal(mxHostMxPath.status, 200)
+    assert.equal(extractSiteState(mxHostMxPath.body).siteCode, 'mx')
 
     const ssrTest = await httpRequest(port, '/ssr-test', { host: 'www.medwish.com' })
     assert.equal(ssrTest.status, 200)
     assert.ok(ssrTest.body.includes('data-testid="site-context"'))
+    assertHeadContract(parseHeadFromHtml(ssrTest.body), buildExpectedHead({ host: 'www.medwish.com', path: '/ssr-test', siteCode: 'main', routeKind: 'ssr-test' }), 'iso-main-/ssr-test')
+
+    const mxSiteOnly = await httpRequest(port, '/site-only', { host: 'mx.medwish.test' })
+    assert.equal(mxSiteOnly.status, 200)
+    assertHeadContract(parseHeadFromHtml(mxSiteOnly.body), buildExpectedHead({ host: 'mx.medwish.test', path: '/site-only', siteCode: 'mx', routeKind: 'site-only' }), 'iso-mx-host-/site-only')
 
     const notFound = await httpRequest(port, '/non-exist-page-test', { host: 'www.medwish.com' })
     assert.equal(notFound.status, 404)
     assert.ok(!notFound.body.includes('Cannot find package'))
+    assertHeadContract(parseHeadFromHtml(notFound.body), buildExpectedHead({ host: 'www.medwish.com', path: '/non-exist-page-test', siteCode: 'main', routeKind: '404', statusCode: 404 }), 'iso-main-404')
+
+    const robots = await httpRequest(port, '/robots.txt', { host: 'www.medwish.com' })
+    assert.equal(robots.status, 200)
+    assert.match(String(robots.headers['content-type']), /^text\/plain/)
+    assert.doesNotMatch(robots.body, /Sitemap:|Disallow: \/_nuxt\//)
 
     const health = await httpRequest(port, '/api/health')
     assert.equal(health.status, 200)

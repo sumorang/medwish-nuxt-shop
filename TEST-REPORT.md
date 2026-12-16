@@ -1,3 +1,155 @@
+# M3.3：SPA SEO 专项测试开发实测报告（2026-12-16）
+
+> 基线：分支 `hub-develop`，基线 Commit `477dc28742f55e1b90c6a559e510d0b366bfb8dc`。
+> 批准依据：`M3.3-SPA-SEO-TEST-PLAN-FINAL-APPROVED-CANDIDATE.md`。
+> 范围约束：未升级 Nuxt（`3.21.11`）、未修改原始 `shop`、未迁移真实业务页面、未新增 npm 依赖；**未修改任何业务源码、业务配置、`package.json`、`pnpm-lock.yaml`、`.nvmrc`**。所有测试均针对本次新构建的 `.output` 产物执行。
+
+---
+
+## 1. 修改文件清单（仅测试与文档）
+
+| 文件 | 变更类型 | 说明 |
+|---|---|---|
+| `tests/helpers/head-fixtures.mjs` | 新增 | 12 类 SEO 标签键、页面类型数量契约（`indexable` / `noindex` / `global-noindex` / `404` / `500`）与统一期望值生成器 `buildExpectedHead()` |
+| `tests/helpers/head-contract.mjs` | 新增 | SSR HTML `<head>` 解析、浏览器快照归一化、12 类标签值/计数/三元组一致性断言、堆栈/服务器路径泄露扫描、MutationObserver 时间线断言 |
+| `tests/helpers/cdp-browser.mjs` | 新增 | 零新增依赖的真实浏览器 CDP 会话封装（复用传递依赖 `ws@8.23.1`）、早期注入 Head 观察器（以 `document` 为根等待 `<head>` 创建）、本地 80 端口 Host 透传代理、`timeOrigin`/`loaderId`/主 Frame 导航与加载计数/HTML 文档请求数防刷新证据采集、CDP `Browser.getVersion` 浏览器版本读取 |
+| `tests/helpers/concurrency-barrier.mjs` | 新增 | Node 24 40 路并发屏障：预建 `net.createConnection` Socket + `agent: null` + `createConnection: () => socket`，校验 `req.agent === null` 与 `req.socket === socket`，40/40 绑定后释放 Gate；扫描线峰值并发与 `max(startTime) < min(endTime)` 共同在飞窗口校验 |
+| `tests/helpers/http.mjs` | 修改 | `parseSiteContext` 的 `devalue/unflatten` 补充 `NuxtError` 类型还原器（解析 500 错误页序列化 payload 所需，不改变既有断言） |
+| `tests/seo-spa.test.mjs` | 新增 | 浏览器 SPA SEO 专项：A、B、C1–C6、C4、C5-a、C5-b-1、C5-b-2、C5-c、D、E 及独立缺陷复现 `M33-D1` |
+| `tests/seo-concurrency.test.mjs` | 新增 | 36 路 prod + 4 路 staging 共 40 路真实重叠并发 SSR（连续 3 轮，覆盖 G1–G10 与 X-Robots-Tag）、`F-XFH-1/2` 伪造 Host 头、独立 `M33-D1` 并发补充复现 |
+| `tests/output-isolation.test.mjs` | 修改 | 临时目录隔离启动补充 12 类 Head 契约断言（主站 `/`、`/mx/`、`/ssr-test`、MX 独立域名 `/`/`/site-only`、404；MX 独立域名 `/mx/` 仅校验状态与站点归属，缺陷由 `M33-D1` 暴露） |
+| `tests/site-runtime.test.mjs` | 修改 | 删除文件内重复的 Chrome/CDP/Host 代理实现，改为复用 `tests/helpers/cdp-browser.mjs`，原有业务断言完全不变 |
+| `tests/run-all.mjs` | 修改 | 串行接入 `seo-concurrency.test.mjs` 与 `seo-spa.test.mjs` |
+| `README.md` | 修改 | 补充 M3.3 测试目录、测试说明与 Node 24 验证环境说明（保留 `.nvmrc` 现状说明，注明后续统一评估） |
+| `TEST-REPORT.md` | 修改 | 追加本报告 |
+
+---
+
+## 2. 执行环境精确记录
+
+### 2.1 Windows 构建与测试环境
+
+| 项 | 实际值 |
+|---|---|
+| 操作系统 | Microsoft Windows 11 家庭版 中文版（`10.0.26300`，Build `26300`，64-bit） |
+| M3.3 实际使用 Node | `v24.24.0`，路径 `C:\Users\18352\.local\tools\node-v24.24.0-win-x64\node.exe`（官方压缩包 SHA256 校验通过） |
+| pnpm | `9.15.0`，路径 `C:\Program Files\nodejs\pnpm.ps1`（通过将 Node 24 目录置于 `PATH` 最前调用，未修改全局安装） |
+| 系统默认 Node（未覆盖、未使用） | `v20.20.0`，路径 `C:\Program Files\nodejs\node.exe` |
+| 浏览器 | Google Chrome `122.0.6261.129`（headless=new，CDP `Browser.getVersion` 实测），路径 `C:\Users\18352\AppData\Local\Google\Chrome\Application\chrome.exe` |
+| 传递依赖复用 | `ws@8.23.1`（通过 `createRequire(import.meta.url)` 引用，未写入 `package.json`） |
+
+### 2.2 WSL2 部署回归环境
+
+| 项 | 实际值 |
+|---|---|
+| 操作系统 | Ubuntu `22.04.5 LTS`（WSL2，内核 `6.18.58.1-microsoft-standard-WSL2` x86_64），用户 `medwish` |
+| M3.3 实际使用 Node | `v24.24.0`，路径 `/home/medwish/tools/node-v24/bin/node`（Linux 二进制 SHA256 校验通过；`/proc/<pid>/exe` 实测指向该路径） |
+| 系统默认 Node（未覆盖、未使用） | `v18.20.8`，路径 `/usr/bin/node` |
+| 验证目录 | Linux 原生 `/tmp/medwish-m33-verify`（仅复制 `.output`，无 `node_modules`、无 `package.json`、无符号链接；验证后进程与目录均已清理） |
+
+---
+
+## 3. 三条门禁命令真实执行结果（Windows Node v24.24.0）
+
+| 命令 | 退出码 | 真实结果 |
+|---|---|---|
+| `pnpm typecheck` | `0` | 通过，`tsc --noEmit` 0 错误 |
+| `pnpm build` | `0` | Nuxt Client + Nitro Server 构建成功（总产物 3.23 MB / gzip 727 kB），`[postbuild] artifact verified`（静态扫描 0 残留裸包/绝对路径，隔离目录启动验证通过） |
+| `pnpm test:site` | `1` | **共 77 项测试：75 通过、2 失败、0 跳过**。既有全部回归（含 40 路并发 G1–G10、C5-a/b-1/b-2/c、SPA A–E、C1–C6、D/E 及产物隔离）全部通过；2 项失败均为同一已证实业务缺陷 **M33-D1** 的 SSR/SPA 复现与并发补充复现（见第 7 节） |
+
+---
+
+## 4. 浏览器 SPA SEO 测试证据（Chrome 122 / CDP）
+
+### 4.1 无刷新判定证据
+
+- 所有 SPA 内导航断言以下控制器侧证据同时成立：`performance.timeOrigin` 严格不变、主 Frame `frameId` 与 `loaderId` 不变、主 Frame `Page.frameNavigated` 与 `Page.loadEventFired` 次数不变、本地代理收到的 HTML 文档请求数不变。
+- 实测发现：同源 SPA 触发异步 chunk 加载或 History 导航时，Chrome 会对主 Frame 触发 `Page.frameStartedLoading`（不伴随新 `loaderId` 或文档请求）。因此不将 `frameStartedLoading` 作为刷新判据，避免误判。
+- Head 变更由 `Page.addScriptToEvaluateOnNewDocument` 早期注入的 `MutationObserver`（先观察 `document` 等待 `<head>` 创建，再挂载 `headObserver`）记录。
+
+### 4.2 各子测试实测结果（全部 PASS）
+
+| 子测试 | 覆盖范围与关键证据 | 结果 |
+|---|---|---|
+| A. SPA 页面切换 | 主站 Host 8 步（`/` → `/ssr-test` → `/site-only` → `/mx/` → `/` → `/mx/ssr-test` 404 → `/mx/site-only` 404 → `/site-only` → `/`）+ MX 独立域名 4 步（`/ssr-test` ↔ `/site-only` → `/`），12 类标签唯一且符合契约，`siteCode`/`requestBasePath` 不串站，无 Vue 告警 | PASS |
+| B. Canonical 与站点隔离 | 主站 ↔ MX 双向切换、`/mx/?utm_source=spa&gclid=abc` query 剥离、跨源真实导航至 `mx.medwish.test/site-only`（新 `loaderId` 与新 `timeOrigin`） | PASS |
+| C1 / C2 | 同步守卫取消与异步守卫延迟后取消进入 `/mx/`，URL、`timeOrigin` 与 12 类 Head 保持原页面状态 | PASS |
+| C3 | 快速连续点击 `/mx/` → `/` → `/site-only` + CDP `Fetch` 延迟 `/mx/` chunk 2000ms 制造竞态；最终停留在最后目标 `/site-only`，无过期 Head 覆盖 | PASS |
+| C6 | CDP `Fetch.failRequest` 拦截 `site-only` 异步 chunk：`router.push('/site-only')` rejection 瞬间 URL 仍为 `/`、`timeOrigin` 不变、12 类 Head 与首页完全一致（无半更新）。**框架行为说明**：Nuxt 3.21.11 默认 `experimental.emitRouteChunkError: 'automatic'`（`nuxt/dist/app/plugins/chunk-reload.client.js`），`router.push` rejection 后约 60ms 自动执行 `window.location.href = '/site-only'` 整页重载；解除拦截后重载成功，目标页 12 类 Head 正确 | PASS（含框架默认行为差异说明） |
+| C4 | SPA 进入不存在路由触发 Nuxt 404 错误页（`robots=noindex, nofollow`、无 canonical/og:url、标题带站点品牌后缀），点击错误页现有首页链接恢复首页 12 类 Head | PASS |
+| C5-a | 验证生产 entry chunk（`BsrE-A6_.js`）仅导出 `createError`（键 `D`），未直接导出 `showError`/`useError`/`clearError`（已按要求如实记录）；SPA 访问 `/ssr-error-test?boom=1` 因页面 `import.meta.server` 守卫不抛错，正常渲染 200 测试页 | PASS |
+| C5-b-1 | 从 `/site-only` 注册一次性 `nuxtApp._middleware.global`，抛 `createError({ statusCode: 500, fatal: true })` 触发 Nuxt 自身中间件执行链；捕获预期的 `router.push()` rejection 后立即验证错误页 12 类 Head（500 + `noindex, nofollow` + 无 canonical）；所有 `useError()` 均经 `nuxtApp.runWithContext()` 读取；点击错误页首页链接恢复，`useError()` 为 `null`，`nuxtApp._middleware.global` 数组长度恢复原值 | PASS |
+| C5-b-2 | 在 `nuxtApp.runWithContext()` 内直接调用 Nuxt 3.21.11 `showError()` 等价内部链（`await app.hooks.callHook('app:error', nuxtError); app.payload.error \|\|= nuxtError`）；不导航虚构路由，立即验证错误页与 `useError()`，点击现有首页链接清除错误状态并恢复 12 类 Head | PASS |
+| C5-c | 直接请求 `/ssr-error-test?boom=1` 返回真实 HTTP 500，浏览器加载后错误页与 Hydration 后 12 类 Head 一致，无 Head 水合告警 | PASS |
+| D | 连续 `history.back()`/`forward()` 及混合 `go(-2)`/`go(1)` 穿过 `/`、`/mx/`、`/site-only`，每次 `location` 与 `currentRoute` 同步完成后 12 类 Head 均匹配 | PASS |
+| E | 9 个入口（主站 `/`、`/ssr-test`、`/site-only`、`/mx/`、404、500；MX Host `/`、`/ssr-test`、`/site-only`）SSR 初始 HTML 与 Hydration 后 12 类 Head 深度一致；Head/SEO 相关 hydration 告警为 0 | PASS |
+
+---
+
+## 5. Node 24 下 40 路并发 SSR 实测数据（连续 3 轮）
+
+每轮 40 个 ClientRequest 全部满足 `req.agent === null` 且 `req.socket === socket`（40/40 绑定成功后才释放 Barrier，未提前发送 HTTP 请求），覆盖 G1–G10（36 路 prod：28×200、4×404、4×500；4 路 staging：4×200，均带 `X-Robots-Tag: noindex, nofollow`），逐请求校验 12 类 Head、序列化 `request-site-context` 与请求标识无串站、无路径/堆栈泄露。
+
+| 轮次 | 绑定 Socket 数 | 峰值并发 | `max(startTime) < min(endTime)` 共同在飞窗口 | 首字节共同窗口 | 分发时间差 | 批次总耗时 `batchMs` | 单请求耗时之和 `serialSumMs` | 加速比（批次/串行和） |
+|---|---|---|---|---|---|---|---|---|
+| Round 1 | 40 / 40 | **40** | 1.46 ms | 1.21 ms | 2.63 ms | **97.76 ms** | 3181.00 ms | **3.07%** |
+| Round 2 | 40 / 40 | **40** | 1.42 ms | 1.32 ms | 2.25 ms | **84.84 ms** | 2887.99 ms | **2.94%** |
+| Round 3 | 40 / 40 | **40** | 0.32 ms | 0.25 ms | 2.93 ms | **73.37 ms** | 2258.66 ms | **3.25%** |
+
+- 三轮均满足 `peakConcurrency === 40`、`maxStart < minEnd`（40 路响应均在 127.0.0.1:80 本地代理转发的同一批在飞窗口内完成，最快响应与最慢响应重叠）及 `batchMs < 0.5 × serialSumMs`。
+- `F-XFH-1`（`Host: www.medwish.com` + 伪造 `X-Forwarded-Host: mx.medwish.test`）与 `F-XFH-2`（`Host: mx.medwish.test` + 伪造 `X-Forwarded-Host: www.medwish.com`）均按真实 `Host` 输出，伪造头被忽略。
+
+---
+
+## 6. WSL2 Ubuntu Node 24 `.output` 部署回归结果
+
+1. **产物一致性**：Windows `.output` 与 Linux `/tmp/medwish-m33-verify/.output` 文件数均为 **43**，总字节数均为 **5,735,948**；目录内无 `node_modules`、无 `package.json`、符号链接数为 **0**。
+2. **进程隔离**：使用 `env -i PATH=/usr/bin:/bin HOME=$HOME PORT=3100 HOST=127.0.0.1 NODE_ENV=production NUXT_PUBLIC_SITE_ENV=prod NUXT_MX_HOSTS=mx.medwish.test NUXT_API_INTERNAL_BASE=http://127.0.0.1:1 /home/medwish/tools/node-v24/bin/node server/index.mjs` 启动，`/proc/<pid>/exe` 确认为 `/home/medwish/tools/node-v24/bin/node`。
+3. **HTTP/SEO 断言（全部通过）**：
+   - 主站 `/`、`/mx/`，MX 独立域名 `/`，主站与 MX 的 `/ssr-test`、`/site-only`（均 200），主站与 MX 404（均 404）：HTTP 状态码、`<title>`、`description`/`og:description`/`twitter:description`、`robots`、Canonical/`og:url`（可索引页恰 1 个，`noindex` 页为 0）全部符合契约；响应头无多余 `X-Robots-Tag`；无 `/mnt/`、`/home/`、`node_modules` 或堆栈泄露。
+   - `/robots.txt`：`200`，`Content-Type: text/plain`，含 `User-agent: *`、`Allow: /`，无 `Sitemap:` 或 `Disallow: /_nuxt/`。
+   - `/api/health`：`200`，`Content-Type: application/json`，JSON 含 `status: "ok"`、`service: "medwish-nuxt-shop"`、`version: "1.0.0"`、`timestamp`（既有接口完整字段，与方案简写 `{"status":"ok"}` 字段子集一致）。
+4. **清理确认**：验证结束后 Nitro 进程已终止，端口 `3100` 已释放，`/tmp/medwish-m33-verify` 已删除。
+
+---
+
+## 7. 发现的缺陷、复现证据与最小修复建议（未修改业务源码）
+
+### 7.1 M33-D1（真实业务缺陷）：MX 独立域名访问 `/mx/` 输出双 `/mx` Canonical 与默认 Title
+
+- **复现路径**：`Host: mx.medwish.test`（MX 独立域名，`requestBasePath === ''`）请求 `/mx/`（HTTP 200）。
+- **实际输出（Windows SSR/SPA、40 路并发探针、WSL2 Linux 三处一致）**：
+  - `<title>`：`Medwish Mexico`（预期：`Medwish Mexico: One-Stop Hospital Project Solutions Provider | Buy Medical Equipment & Hospital Furniture`）
+  - `<link rel="canonical">`：`https://www.medwish.com/mx/mx`（预期：`https://www.medwish.com/mx/`）
+  - `<meta property="og:url">`：`https://www.medwish.com/mx/mx`（预期：`https://www.medwish.com/mx/`）
+- **根因**：`composables/useSiteSeo.ts` 第 29–32 行使用 `ctx.requestBasePath` 剥离 `route.path`：
+  ```ts
+  const logicalPath = computed(() => {
+    const ctx = requestContext.value
+    return ctx ? stripBasePath(route.path, ctx.requestBasePath) : route.path
+  })
+  ```
+  MX 独立域名下 `requestBasePath` 为 `''`，而路由表仍保留 `/mx` 前缀（`route.path === '/mx/'`），导致 `logicalPath` 被算成 `'/mx'` 而非 `'/'`。`utils/site.ts` 中的 `resolvePageSeoTitle` 据此未命中首页固定标题；同时 MX 站 `canonicalBasePath` 为 `'/mx'`，`buildCanonicalUrl` 基于错误的 `logicalPath='/mx'` 拼接出 `/mx/mx`。
+- **最小修复建议（仅建议，待项目负责人和 ChatGPT 裁决后实施）**：在 `composables/useSiteSeo.ts` 计算 `logicalPath` 时改用站点路由基准 `ctx.routeBasePath`（MX 路由在独立域名与主站子路径下均为 `'/mx'`，主站为 `''`）替代 `ctx.requestBasePath`，或在 `ctx.requestBasePath === '' && ctx.siteCode === 'mx'` 时按 `'/mx'` 剥离。修复后 `tests/seo-spa.test.mjs` 与 `tests/seo-concurrency.test.mjs` 中的 `M33-D1` 应直接转为通过。
+
+### 7.2 既有非 Head 现象（记录，不属于本次修改范围）
+
+- `/ssr-test`（主站与 MX）及 404 页面初始加载存在 M2 阶段已有的 body 级 Hydration mismatch（`pages/ssr-test.vue` 中 `siteContextText` 与 `ssrDone` 在 SSR 与客户端首帧取值不同）。E 测试已单独断言 12 类 Head 在 SSR 与 Hydration 后完全一致，Head/SEO 相关 hydration 告警为 0。
+
+---
+
+## 8. 失败、阻塞、未覆盖项与框架差异说明
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| M33-D1（`pnpm test:site` 中 2 项失败） | **未修复（业务缺陷，等待裁决）** | 已提交三端复现证据与最小修复建议；未修改业务源码，未修改正确预期值 |
+| Entry chunk 导出限制 | 已如实记录，未阻塞 | 当前构建 entry chunk 未导出 `showError`/`useError`/`clearError`；C5-b 通过 Nuxt 运行时 `nuxtApp.runWithContext()`、`_middleware.global` 与 `app:error` + `payload.error` 内部链完成真实浏览器验证 |
+| C6 框架默认行为差异 | 已如实记录，断言通过 | Nuxt 3.21.11 默认 `experimental.emitRouteChunkError: 'automatic'`，异步路由 chunk 失败时先 reject 再由框架自动整页重载目标路径；与方案中“loaderId 始终不变”的理想假设存在框架级差异，非业务代码缺陷 |
+| `package.json` `engines.node` | 未修改（按约束） | 当前为 `>=20.19.0 <21.0.0`，与 `.nvmrc` 的 `20.20.0` 一致；M3.3 在 Node 24 下实测无兼容性问题，后续版本统一调整另行评估 |
+| 未覆盖边界 | 明确说明 | 未接入真实生产 MX 域名（`mx.medwish.com`）与真实 Nginx 进程（本机无 Nginx）；真实后端接口在测试中统一指向 `127.0.0.1:1` 不可达地址以隔离外部依赖，未验证登录态业务页面 SEO（业务页面尚未迁移） |
+
+---
+
 # M2.5.3：生产构建产物自包含与 Linux 部署可移植性修复（2026-12-15）
 
 > 基线：`24f4665e000b46e270c210a9df537a22b4cbc39c`（M2.5.2.1）。修复 Kimi 3 验收发现的 Critical 问题 F1：单独复制 `.output` 到无 `node_modules` 环境时 SSR 页面 500。

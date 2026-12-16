@@ -24,6 +24,7 @@ Medwish 电商网站 Nuxt SSR 改造项目 - 独立 Nuxt 3 SSR 应用（Phase 1 
 - **不选 Node 22/24/26**：当前环境为 20，且 20 是维护期 LTS，生产稳定；为避免开发/构建/生产环境不一致风险，统一使用 20。
 - **不选 Node 26**：Node 26 目前不是 LTS（Node 偶数版本发布后次年 10 月才转 LTS），不满足生产环境用 LTS 的原则。
 - 版本一致性：`.nvmrc`、`package.json` `engines`、`packageManager` 三处一致，开发/构建/生产统一。
+- **M3.3 验证环境补充**：M3.3 SPA SEO 专项测试期间，Windows 构建、类型检查、全量测试及 WSL2 `.output` 部署回归均在独立安装的 **Node.js v24.24.0** 下实测通过（未覆盖默认 Node 20.20.0，未修改 `.nvmrc` / `package.json` / `pnpm-lock.yaml`）。项目后续是否将 `.nvmrc`、CI 与 Linux 生产环境统一升级至 Node 24，待 M3.3 审查后单独评估。
 
 ---
 
@@ -72,8 +73,13 @@ medwish-nuxt-shop/
 │   └── api.ts               # API 请求 / 响应 / ApiError 类型（无 any）
 ├── nginx/
 │   └── staging.conf         # Staging Nginx 配置（/dev-api/ 代理）
-└── scripts/
-    └── postbuild.mjs        # 构建后验证脚本
+├── scripts/
+│   └── postbuild.mjs        # 构建后验证脚本
+├── tests/
+│   ├── helpers/             # 12 类 Head 契约、CDP 浏览器会话、HTTP/产物解析、40 路 Socket 并发屏障
+│   ├── seo-spa.test.mjs     # M3.3 浏览器 SPA SEO 专项（A–E、C1–C6、C5-a/b-1/b-2/c、M33-D1 复现）
+│   ├── seo-concurrency.test.mjs # M3.3 40 路真实重叠并发 SSR（连续 3 轮 + X-Forwarded-Host 伪造）
+│   └── run-all.mjs          # pnpm test:site 串行入口
 ```
 
 ---
@@ -213,3 +219,20 @@ PORT=3000 node .output/server/index.mjs
 - Nginx 层：IP 白名单 + Basic Auth（双保险，见 `nginx/staging.conf`）。
 - HTTP 头：`X-Robots-Tag: noindex, nofollow`。
 - **不使用** `robots.txt Disallow: /`（避免爬虫无法读取 noindex）。
+
+---
+
+## SEO 与 SPA 自动化测试（M3.3）
+
+所有测试均针对 `pnpm build` 新生成的 `.output/server/index.mjs` 真实 Nitro 子进程执行，零新增 npm 依赖：
+
+```bash
+pnpm typecheck
+pnpm build
+pnpm test:site
+```
+
+- **12 类 Head 统一契约**：`title`、`description`、`robots`、`canonical`、`og:title`、`og:description`、`og:url`、`og:site_name`、`og:locale`、`twitter:card`、`twitter:title`、`twitter:description`，以及标签唯一性、三元组逐字一致与 `og:type`。
+- **真实浏览器 SPA 验证（`tests/seo-spa.test.mjs`）**：通过 CDP 直连本机 Chrome/Edge（无浏览器时直接失败，不静默跳过），以 `performance.timeOrigin`、主 Frame `frameId`/`loaderId`、主 Frame 导航/加载次数及 HTML 文档请求数证明无整页刷新；MutationObserver 观察 Head 变更时序；覆盖主站/MX 切换、同步/异步导航取消、快速连点与延迟 chunk、SPA 404/500（Nuxt `_middleware.global` fatal 错误链与 `app:error` + `payload.error` 内部错误链）、异步 chunk 加载失败、前进后退与 SSR/Hydration 一致性。
+- **40 路并发 SSR（`tests/seo-concurrency.test.mjs`）**：使用 `agent: null` + 预建 `net.createConnection` Socket（断言 `req.socket === socket`），40/40 绑定后才释放 Barrier，36 路 prod + 4 路 staging 连续 3 轮达到峰值并发 40，并覆盖 `X-Forwarded-Host` 伪造与 `X-Robots-Tag` 隔离。
+- **已知缺陷暴露**：`M33-D1`（MX 独立域名访问 `/mx/` 时 `useSiteSeo` 误用 `requestBasePath` 剥离路径，导致双 `/mx` Canonical 与默认 Title）保留失败断言以暴露缺陷，详见 `TEST-REPORT.md`。
