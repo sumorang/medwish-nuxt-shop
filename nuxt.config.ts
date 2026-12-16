@@ -59,6 +59,8 @@ export default defineNuxtConfig({
   runtimeConfig: {
     // 服务端私有：Java 后端地址（SSR 直连 & 开发代理目标，不暴露到浏览器）
     apiInternalBase: javaApiOrigin,
+    // 服务端私有：可控 SSR 500 测试路由开关（默认关闭，仅测试启动 Nitro 时通过 NUXT_SEO_TEST_ROUTES_ENABLED=true 开启）
+    seoTestRoutesEnabled: process.env.NUXT_SEO_TEST_ROUTES_ENABLED === 'true',
     public: {
       // 客户端公开：API 代理前缀（固定 /dev-api，开发由 devProxy、测试/生产由 Nginx 转发并剥离前缀）
       apiBase: publicApiBase,

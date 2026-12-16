@@ -7,6 +7,7 @@ import { buildTsModules } from './helpers/build-ts.mjs'
 const cacheDir = await buildTsModules()
 const {
   isPageRequestPath,
+  isPrivatePath,
   normalizeHost,
   parseMxHosts,
   assertDevMxHosts,
@@ -14,7 +15,8 @@ const {
   pickCanonicalSearch,
   resolvePageSeoTitle,
   resolveSiteContext,
-  resolveClientSiteContext
+  resolveClientSiteContext,
+  stripBasePath
 } = await import(pathToFileURL(join(cacheDir, 'site.mjs')).href)
 
 test('isPageRequestPath: 裸根路径 /api、/dev-api、/_nuxt 及其子路径均非页面请求', () => {
@@ -202,4 +204,40 @@ test('resolvePageSeoTitle: 首页固定完整标题不套模板，内页按站�
   assert.equal(resolvePageSeoTitle({ siteCode: 'mx', logicalPath: '/ssr-test', rawTitle: '  Test Page  ' }), 'Test Page | Medwish Mexico')
   assert.equal(resolvePageSeoTitle({ siteCode: 'main', logicalPath: '/news' }), 'Medwish')
   assert.equal(resolvePageSeoTitle({ siteCode: 'mx', logicalPath: '/news', rawTitle: '' }), 'Medwish Mexico')
+})
+
+test('isPrivatePath: 一级路径段精确匹配，/cartoon、/order-history 不误判，/mx 剥离后正常识别', () => {
+  for (const path of [
+    '/cart',
+    '/cart/',
+    '/cart/confirm',
+    '/CART/CONFIRM',
+    '/login',
+    '/login/',
+    '/order',
+    '/order/detail/1'
+  ]) {
+    assert.equal(isPrivatePath(path), true, `${path} should be private`)
+  }
+
+  for (const path of [
+    '/',
+    '/cartoon',
+    '/cartoon/1',
+    '/order-history',
+    '/order-history/1',
+    '/ssr-test',
+    '/mx/cart'
+  ]) {
+    assert.equal(isPrivatePath(path), false, `${path} should NOT be private before stripping prefix`)
+  }
+
+  for (const mxPath of ['/mx/cart', '/mx/cart/confirm', '/mx/login', '/mx/order']) {
+    const logical = stripBasePath(mxPath, '/mx')
+    assert.equal(isPrivatePath(logical), true, `${mxPath} -> ${logical} should be private`)
+  }
+  for (const mxPath of ['/mx/cartoon', '/mx/order-history']) {
+    const logical = stripBasePath(mxPath, '/mx')
+    assert.equal(isPrivatePath(logical), false, `${mxPath} -> ${logical} should NOT be private`)
+  }
 })

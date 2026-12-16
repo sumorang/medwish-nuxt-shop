@@ -20,7 +20,12 @@
 </template>
 
 <script setup lang="ts">
-useHead({ title: '仅 useSite 测试页' })
+definePageMeta({
+  seo: {
+    title: '仅 useSite 测试页',
+    noindex: true
+  }
+})
 
 const { site, siteEnv, requestContext, mxAllowedHosts } = useSite()
 

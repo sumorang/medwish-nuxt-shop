@@ -2,7 +2,7 @@ import { computed } from 'vue'
 import { useHead, useRoute, useRuntimeConfig, useSeoMeta } from '#app'
 import type { RouteMeta } from 'vue-router'
 import { SITE_DEFINITIONS } from '~/config/sites'
-import { resolvePageSeoTitle, stripBasePath } from '~/utils/site'
+import { isPrivatePath, resolvePageSeoTitle, stripBasePath } from '~/utils/site'
 import { useSite } from '~/composables/useSite'
 
 /**
@@ -26,14 +26,15 @@ export const useSiteSeo = () => {
   const siteSeo = computed(() => currentDefinition.value.seo)
   const environment = computed(() => String(config.public.siteEnv || 'prod'))
 
-  const resolvedTitle = computed(() => {
+  const logicalPath = computed(() => {
     const ctx = requestContext.value
-    const logicalPath = ctx
-      ? stripBasePath(route.path, ctx.requestBasePath)
-      : route.path
+    return ctx ? stripBasePath(route.path, ctx.requestBasePath) : route.path
+  })
+
+  const resolvedTitle = computed(() => {
     return resolvePageSeoTitle({
-      siteCode: ctx?.siteCode ?? 'main',
-      logicalPath,
+      siteCode: requestContext.value?.siteCode ?? 'main',
+      logicalPath: logicalPath.value,
       rawTitle: pageMeta.value.seo?.title
     })
   })
@@ -43,6 +44,9 @@ export const useSiteSeo = () => {
   )
 
   const globalRobots = computed(() => requestContext.value?.robotsDirective)
+  const pageNoindex = computed(() => pageMeta.value.seo?.noindex === true || isPrivatePath(logicalPath.value))
+  const resolvedRobots = computed(() => globalRobots.value || (pageNoindex.value ? 'noindex, nofollow' : undefined))
+
   const canOutputCanonical = computed(() => {
     const ctx = requestContext.value
     if (!ctx) return false
@@ -51,7 +55,7 @@ export const useSiteSeo = () => {
       && ctx.isTrustedHost
       && !ctx.isStagingHost
       && environment.value !== 'staging'
-      && !globalRobots.value
+      && !resolvedRobots.value
     )
   })
 
@@ -69,7 +73,7 @@ export const useSiteSeo = () => {
   useSeoMeta({
     title: resolvedTitle,
     description: resolvedDescription,
-    robots: computed(() => globalRobots.value || undefined),
+    robots: resolvedRobots,
     ogTitle: resolvedTitle,
     ogDescription: resolvedDescription,
     ogUrl: computed(() => canOutputCanonical.value ? requestContext.value?.canonicalUrl : undefined),

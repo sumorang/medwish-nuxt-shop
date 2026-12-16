@@ -259,7 +259,11 @@ const PAGINATED_LIST_PATHS: ReadonlySet<string> = new Set([
   '/ce-product'
 ])
 
-const isPrivatePath = (logicalPath: string): boolean => {
+/**
+ * 私人/交易类一级路径段（精确匹配段边界，/cart/confirm 命中，/cartoon、/order-history 不误判）
+ * 供 Canonical Query 剥离、页面级 HTML noindex 复用（不写入 robots.txt，避免爬虫无法读取页面 noindex）
+ */
+export const isPrivatePath = (logicalPath: string): boolean => {
   const firstSegment = `/${logicalPath.split('/').filter(Boolean)[0] || ''}`.toLowerCase()
   return PRIVATE_FIRST_SEGMENTS.has(firstSegment)
 }

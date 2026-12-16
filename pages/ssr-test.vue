@@ -107,7 +107,8 @@ interface CategoryInfo {
 
 definePageMeta({
   seo: {
-    title: 'SSR 测试页'
+    title: 'SSR 测试页',
+    noindex: true
   }
 })
 

@@ -61,14 +61,18 @@ const assertTripletTitle = (head, expected) => {
   assert.equal(twitterTitle, expected, 'twitter:title must equal final <title>')
 }
 
-const assertCommonMeta = (head, expectedTitle) => {
+const assertCommonMeta = (head, expectedTitle, { noindex = false } = {}) => {
   assert.equal(extractMeta(head, 'name', 'description'), HOME_DESCRIPTION)
   assert.equal(extractMeta(head, 'property', 'og:description'), HOME_DESCRIPTION)
   assert.equal(extractMeta(head, 'name', 'twitter:description'), HOME_DESCRIPTION)
   assert.equal(extractMeta(head, 'property', 'og:locale'), 'en_US')
   assert.equal(extractMeta(head, 'name', 'twitter:card'), 'summary')
   assert.equal(findMetaContent(head, 'property', 'og:image'), undefined, 'must not fabricate og:image')
-  assert.equal(findMetaContent(head, 'name', 'robots'), undefined, 'public pages must not output robots noindex in M3.1')
+  if (noindex) {
+    assert.equal(extractMeta(head, 'name', 'robots'), 'noindex, nofollow')
+  } else {
+    assert.equal(findMetaContent(head, 'name', 'robots'), undefined, 'public pages must not output robots noindex')
+  }
   assert.ok(expectedTitle.length > 0)
 }
 
@@ -121,7 +125,8 @@ test('M3.1 SSR 首页与内页：Canonical、语言、固定标题与三处标�
       title: 'SSR 测试页 | Medwish',
       canonical: 'https://www.medwish.com/ssr-test',
       ogSiteName: 'Medwish',
-      ogType: 'website'
+      ogType: 'website',
+      noindex: true
     },
     {
       path: '/ssr-test',
@@ -129,7 +134,26 @@ test('M3.1 SSR 首页与内页：Canonical、语言、固定标题与三处标�
       title: 'SSR 测试页 | Medwish Mexico',
       canonical: 'https://www.medwish.com/mx/ssr-test',
       ogSiteName: 'Medwish Mexico',
-      ogType: 'website'
+      ogType: 'website',
+      noindex: true
+    },
+    {
+      path: '/site-only',
+      headers: mainHost,
+      title: '仅 useSite 测试页 | Medwish',
+      canonical: 'https://www.medwish.com/site-only',
+      ogSiteName: 'Medwish',
+      ogType: 'website',
+      noindex: true
+    },
+    {
+      path: '/site-only',
+      headers: mxHost,
+      title: '仅 useSite 测试页 | Medwish Mexico',
+      canonical: 'https://www.medwish.com/mx/site-only',
+      ogSiteName: 'Medwish Mexico',
+      ogType: 'website',
+      noindex: true
     }
   ]
 
@@ -139,9 +163,13 @@ test('M3.1 SSR 首页与内页：Canonical、语言、固定标题与三处标�
     assert.match(extractHtmlAttrs(res.body), /lang="en"/)
     const head = extractHead(res.body)
     assertTripletTitle(head, item.title)
-    assertCommonMeta(head, item.title)
-    assert.deepEqual(extractCanonicals(head), [item.canonical])
-    assert.equal(extractMeta(head, 'property', 'og:url'), item.canonical)
+    assertCommonMeta(head, item.title, { noindex: item.noindex === true })
+    assert.deepEqual(extractCanonicals(head), item.noindex ? [] : [item.canonical])
+    if (item.noindex) {
+      assert.equal(findMetaContent(head, 'property', 'og:url'), undefined)
+    } else {
+      assert.equal(extractMeta(head, 'property', 'og:url'), item.canonical)
+    }
     assert.equal(extractMeta(head, 'property', 'og:site_name'), item.ogSiteName)
     assert.equal(extractMeta(head, 'property', 'og:type'), item.ogType)
   }
@@ -193,4 +221,110 @@ test('M3.1 未知 Host 与 staging 不输出 Canonical / og:url，并同步输�
   assert.deepEqual(extractCanonicals(stagingHead), [])
   assert.equal(findMetaContent(stagingHead, 'property', 'og:url'), undefined)
   assert.equal(extractMeta(stagingHead, 'name', 'robots'), 'noindex, nofollow')
+})
+
+test('M3.2 404 错误页：真实 HTTP 404，主站与 MX 独立输出唯一 SEO 且不输出 Canonical', async (t) => {
+  const server = await startNitroServer({
+    NUXT_PUBLIC_SITE_ENV: 'prod',
+    NUXT_MX_HOSTS: 'mx.medwish.test'
+  })
+  t.after(() => server.stop())
+
+  const cases = [
+    { path: '/non-exist-page-test', host: 'www.medwish.com', title: '404 - Page Not Found | Medwish', siteName: 'Medwish' },
+    { path: '/non-exist-page-test', host: 'mx.medwish.test', title: '404 - Page Not Found | Medwish Mexico', siteName: 'Medwish Mexico' },
+    { path: '/mx/non-exist-page-test', host: 'www.medwish.com', title: '404 - Page Not Found | Medwish Mexico', siteName: 'Medwish Mexico' }
+  ]
+
+  for (const item of cases) {
+    const res = await httpRequest(server.port, item.path, { host: item.host })
+    assert.equal(res.status, 404, `${item.host}${item.path} must return HTTP 404`)
+    const head = extractHead(res.body)
+    assertTripletTitle(head, item.title)
+    assert.equal(extractMeta(head, 'name', 'description'), 'The page you requested could not be found.')
+    assert.equal(extractMeta(head, 'name', 'robots'), 'noindex, nofollow')
+    assert.deepEqual(extractCanonicals(head), [])
+    assert.equal(findMetaContent(head, 'property', 'og:url'), undefined)
+    assert.equal(extractMeta(head, 'property', 'og:site_name'), item.siteName)
+    assert.equal(extractMeta(head, 'property', 'og:locale'), 'en_US')
+  }
+})
+
+test('M3.2 可控 SSR 500 测试路由：开关默认关闭返回 404，显式开启后可触发真实 500 且不泄露敏感信息', async (t) => {
+  const disabledServer = await startNitroServer({
+    NUXT_PUBLIC_SITE_ENV: 'prod',
+    NUXT_MX_HOSTS: 'mx.medwish.test'
+  })
+  t.after(() => disabledServer.stop())
+
+  const disabledRes = await httpRequest(disabledServer.port, '/ssr-error-test?boom=1', { host: 'www.medwish.com' })
+  assert.equal(disabledRes.status, 404, 'NUXT_SEO_TEST_ROUTES_ENABLED 未开启时必须返回 404，不得触发故意 500')
+  assertTripletTitle(extractHead(disabledRes.body), '404 - Page Not Found | Medwish')
+  assert.equal((await httpRequest(disabledServer.port, '/mx/ssr-error-test?boom=1', { host: 'www.medwish.com' })).status, 404)
+
+  const enabledServer = await startNitroServer({
+    NUXT_PUBLIC_SITE_ENV: 'prod',
+    NUXT_MX_HOSTS: 'mx.medwish.test',
+    NUXT_SEO_TEST_ROUTES_ENABLED: 'true'
+  })
+  t.after(() => enabledServer.stop())
+
+  const normalRes = await httpRequest(enabledServer.port, '/ssr-error-test', { host: 'www.medwish.com' })
+  assert.equal(normalRes.status, 200, '开关开启但不带 boom=1 时返回 200')
+  assert.equal(extractMeta(extractHead(normalRes.body), 'name', 'robots'), 'noindex, nofollow')
+
+  const boomRes = await httpRequest(enabledServer.port, '/ssr-error-test?boom=1', { host: 'www.medwish.com' })
+  assert.equal(boomRes.status, 500, '开关开启且 boom=1 时必须返回真实 HTTP 500')
+  const boomHead = extractHead(boomRes.body)
+  assertTripletTitle(boomHead, '500 - Server Error | Medwish')
+  assert.equal(extractMeta(boomHead, 'name', 'description'), 'The server encountered an error. Please try again later.')
+  assert.equal(extractMeta(boomHead, 'name', 'robots'), 'noindex, nofollow')
+  assert.deepEqual(extractCanonicals(boomHead), [])
+  assert.equal(findMetaContent(boomHead, 'property', 'og:url'), undefined)
+  assert.doesNotMatch(boomHead, /Controlled SSR test failure/)
+  assert.doesNotMatch(boomRes.body, /D:\/|D:\\|node_modules|ssr-error-test\.vue|\s+at\s+.*\(.*:\d+:\d+\)/)
+})
+
+test('M3.2 /robots.txt：prod 主站与 MX 规则一致，允许 /_nuxt/ 与私人页面抓取，staging/未知 Host 禁止全部抓取', async (t) => {
+  const prodServer = await startNitroServer({
+    NUXT_PUBLIC_SITE_ENV: 'prod',
+    NUXT_MX_HOSTS: 'mx.medwish.test'
+  })
+  t.after(() => prodServer.stop())
+
+  const expectedProdRules = 'User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /dev-api/\n'
+  for (const headers of [
+    { host: 'www.medwish.com' },
+    { host: 'mx.medwish.test' }
+  ]) {
+    const res = await httpRequest(prodServer.port, '/robots.txt', headers)
+    assert.equal(res.status, 200)
+    assert.match(String(res.headers['content-type']), /^text\/plain/)
+    assert.equal(res.body, expectedProdRules)
+    assert.doesNotMatch(res.body, /_nuxt|cart|login|order|Sitemap/i)
+  }
+
+  const spoofedRes = await httpRequest(prodServer.port, '/robots.txt', {
+    host: 'www.medwish.com',
+    'x-forwarded-host': 'mx.medwish.test'
+  })
+  assert.equal(spoofedRes.status, 200)
+  assert.equal(spoofedRes.body, expectedProdRules)
+
+  const unknownRes = await httpRequest(prodServer.port, '/robots.txt', { host: 'unknown.example.com' })
+  assert.equal(unknownRes.status, 200)
+  assert.equal(unknownRes.body, 'User-agent: *\nDisallow: /\n')
+
+  const stagingServer = await startNitroServer({
+    NUXT_PUBLIC_SITE_ENV: 'staging',
+    NUXT_MX_HOSTS: 'mx.medwish.test'
+  })
+  t.after(() => stagingServer.stop())
+
+  for (const headers of [{ host: 'staging.medwish.com' }, { host: 'unknown.example.com' }]) {
+    const res = await httpRequest(stagingServer.port, '/robots.txt', headers)
+    assert.equal(res.status, 200)
+    assert.match(String(res.headers['content-type']), /^text\/plain/)
+    assert.equal(res.body, 'User-agent: *\nDisallow: /\n')
+  }
 })

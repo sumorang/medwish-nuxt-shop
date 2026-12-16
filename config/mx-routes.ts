@@ -60,8 +60,11 @@ export const assertLegacyMxPagesRemoved = (rootDir: string): void => {
  * - 子路由保持相对 path，name 加 'mx-' 前缀，不继承主站 alias
  * - 克隆表内完整 path 与 name 唯一，冲突立即抛错中断构建
  */
+/** 纯测试用途路由（不克隆为 MX 子路径入口） */
+const NON_CLONED_TEST_ROUTES = new Set(['/ssr-test', '/site-only', '/ssr-error-test'])
+
 export const cloneMxRoutes = (routes: NuxtPage[]): NuxtPage[] => {
-  const mainRoutes = routes.filter((route) => route.path !== '/ssr-test' && route.path !== '/site-only')
+  const mainRoutes = routes.filter((route) => !NON_CLONED_TEST_ROUTES.has(route.path))
   const cloned = mainRoutes.map((route) => cloneTopLevelMxRoute(route))
   assertUniqueRoutes(cloned, 'MX cloned routes')
   return cloned
