@@ -21,7 +21,7 @@ Medwish 电商网站 Nuxt SSR 改造项目 - 独立 Nuxt 3 SSR 应用（Phase 1 
 
 ### Node 版本生命周期与当前约定
 - **Node 20 已结束官方支持（EOL）**：Node 20 已不再是受官方维护的 LTS 版本，不应继续作为长期生产运行时的推荐依据。
-- **Node 24 为本次实测验证版本**：Node 24 已进入 Active LTS。M3.3 与 M3.3.1 的 Windows 构建、类型检查、全量测试及 WSL2 `.output` 隔离部署回归均实际使用独立安装的 **Node.js v24.24.0** 验证通过。
+- **Node 24 为本次实测验证版本**：Node 24 已于 2026-10-20 进入 **Maintenance LTS**，仍处于官方支持期（Node 26 已于 2026-10-28 进入 Active LTS，本项目暂不因此升级至 Node 26）。M3.3 与 M3.3.1 的 Windows 构建、类型检查、全量测试及 WSL2 `.output` 隔离部署回归均实际使用独立安装的 **Node.js v24.24.0** 验证通过。
 - **当前仓库配置暂不调整**：`.nvmrc`（`20.20.0`）、`package.json`（`engines.node: >=20.19.0 <21.0.0`）、`pnpm-lock.yaml`、CI 与生产环境 Node 版本本次均不修改。
 - **后续统一评估**：项目正式将 `.nvmrc`、`package.json` `engines`、CI 与生产服务器 Node 版本统一升级至 Node 24（或后续受支持 LTS）的工作，留待单独评估与专项任务处理，避免未经验证的环境切换风险。
 
