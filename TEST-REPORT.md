@@ -57,7 +57,7 @@
 |---|---|---|
 | `pnpm typecheck` | `0` | 通过，0 错误 |
 | `pnpm build` | `0` | 通过（总产物 3.25 MB / gzip 733 kB），`[postbuild] artifact verified` |
-| `pnpm test:site` | `0` | **80 项测试全部通过，0 失败，0 跳过**（较 M3.3 新增 3 个纯函数/客户端上下文单元测试；M33-D1 SSR、SPA、40 路并发回归全部通过；40 路并发三轮峰值均为 40） |
+| `pnpm test:site` | `0` | **80 项测试全部通过，0 失败，0 跳过**（较 M3.3 新增 3 个纯函数/客户端上下文单元测试；M33-D1 SSR、SPA、40 路并发回归全部通过；40 路并发三轮客户端在途请求重叠数量峰值均为 40） |
 
 ## 5. WSL2 Node 24 `.output` 隔离部署验证
 
@@ -86,7 +86,7 @@
 | `tests/helpers/head-fixtures.mjs` | 新增 | 12 类 SEO 标签键、页面类型数量契约（`indexable` / `noindex` / `global-noindex` / `404` / `500`）与统一期望值生成器 `buildExpectedHead()` |
 | `tests/helpers/head-contract.mjs` | 新增 | SSR HTML `<head>` 解析、浏览器快照归一化、12 类标签值/计数/三元组一致性断言、堆栈/服务器路径泄露扫描、MutationObserver 时间线断言 |
 | `tests/helpers/cdp-browser.mjs` | 新增 | 零新增依赖的真实浏览器 CDP 会话封装（复用传递依赖 `ws@8.23.1`）、早期注入 Head 观察器（以 `document` 为根等待 `<head>` 创建）、本地 80 端口 Host 透传代理、`timeOrigin`/`loaderId`/主 Frame 导航与加载计数/HTML 文档请求数防刷新证据采集、CDP `Browser.getVersion` 浏览器版本读取 |
-| `tests/helpers/concurrency-barrier.mjs` | 新增 | Node 24 40 路并发屏障：预建 `net.createConnection` Socket + `agent: null` + `createConnection: () => socket`，校验 `req.agent === null` 与 `req.socket === socket`，40/40 绑定后释放 Gate；扫描线峰值并发与 `max(startTime) < min(endTime)` 共同在飞窗口校验 |
+| `tests/helpers/concurrency-barrier.mjs` | 新增 | Node 24 40 路并发屏障：预建 `net.createConnection` Socket + `agent: null` + `createConnection: () => socket`，校验 `req.agent === null` 与 `req.socket === socket`，40/40 绑定后释放 Gate；扫描线统计客户端在途请求重叠数量峰值、客户端在途重叠窗口与响应头到达重叠窗口（`response` 事件口径） |
 | `tests/helpers/http.mjs` | 修改 | `parseSiteContext` 的 `devalue/unflatten` 补充 `NuxtError` 类型还原器（解析 500 错误页序列化 payload 所需，不改变既有断言） |
 | `tests/seo-spa.test.mjs` | 新增 | 浏览器 SPA SEO 专项：A、B、C1–C6、C4、C5-a、C5-b-1、C5-b-2、C5-c、D、E 及独立缺陷复现 `M33-D1` |
 | `tests/seo-concurrency.test.mjs` | 新增 | 36 路 prod + 4 路 staging 共 40 路真实重叠并发 SSR（连续 3 轮，覆盖 G1–G10 与 X-Robots-Tag）、`F-XFH-1/2` 伪造 Host 头、独立 `M33-D1` 并发补充复现 |
@@ -163,13 +163,15 @@
 
 每轮 40 个 ClientRequest 全部满足 `req.agent === null` 且 `req.socket === socket`（40/40 绑定成功后才释放 Barrier，未提前发送 HTTP 请求），覆盖 G1–G10（36 路 prod：28×200、4×404、4×500；4 路 staging：4×200，均带 `X-Robots-Tag: noindex, nofollow`），逐请求校验 12 类 Head、序列化 `request-site-context` 与请求标识无串站、无路径/堆栈泄露。
 
-| 轮次 | 绑定 Socket 数 | 峰值并发 | `max(startTime) < min(endTime)` 共同在飞窗口 | 首字节共同窗口 | 分发时间差 | 批次总耗时 `batchMs` | 单请求耗时之和 `serialSumMs` | 加速比（批次/串行和） |
+| 轮次 | 绑定 Socket 数 | 客户端在途请求重叠数量峰值 | `max(startTime) < min(endTime)` 客户端在途重叠窗口 | 响应头到达重叠窗口 | 分发时间差 | 批次总耗时 `batchMs` | 单请求耗时之和 `serialSumMs` | 加速比（批次/串行和） |
 |---|---|---|---|---|---|---|---|---|
 | Round 1 | 40 / 40 | **40** | 1.46 ms | 1.21 ms | 2.63 ms | **97.76 ms** | 3181.00 ms | **3.07%** |
 | Round 2 | 40 / 40 | **40** | 1.42 ms | 1.32 ms | 2.25 ms | **84.84 ms** | 2887.99 ms | **2.94%** |
 | Round 3 | 40 / 40 | **40** | 0.32 ms | 0.25 ms | 2.93 ms | **73.37 ms** | 2258.66 ms | **3.25%** |
 
-- 三轮均满足 `peakConcurrency === 40`、`maxStart < minEnd`（40 路响应均在 127.0.0.1:80 本地代理转发的同一批在飞窗口内完成，最快响应与最慢响应重叠）及 `batchMs < 0.5 × serialSumMs`。
+- **指标口径说明**：
+  - `firstByteTime` 实际采集自 Node `ClientRequest` 的 `'response'` 事件回调（收到响应状态行与响应头，尚未读取响应体），因此对应指标准确名称为**响应头到达重叠窗口**（40 路响应头均已到达、且最早一路响应体尚未接收完成的公共时间窗），并非网络层 TCP 首字节（TTFB）到达时间。
+  - `peakConcurrency` 与 `max(startTime) < min(endTime)` 统计的是**客户端在途请求重叠数量与窗口**（请求已发出且响应体尚未接收完成）。三轮均满足客户端在途重叠峰值 `40`、`maxStart < minEnd` 及 `batchMs < 0.5 × serialSumMs`；该数据证明 40 路请求在客户端同批并发在途且响应无串站，**不直接等同于服务端 Nitro SSR 渲染函数的执行并发数**。
 - `F-XFH-1`（`Host: www.medwish.com` + 伪造 `X-Forwarded-Host: mx.medwish.test`）与 `F-XFH-2`（`Host: mx.medwish.test` + 伪造 `X-Forwarded-Host: www.medwish.com`）均按真实 `Host` 输出，伪造头被忽略。
 
 ---

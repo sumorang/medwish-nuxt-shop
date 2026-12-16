@@ -11,7 +11,7 @@ Medwish 电商网站 Nuxt SSR 改造项目 - 独立 Nuxt 3 SSR 应用（Phase 1 
 
 | 项 | 版本 | 说明 |
 |---|---|---|
-| Node.js | **20.20.0**（`.nvmrc` 锁定） | Nuxt 3.21.11 要求 `^20.19.0 \|\| >=22.12.0`，当前环境 20.20.0 满足 |
+| Node.js | `.nvmrc` 锁定 **20.20.0**（已结束官方支持）；M3.3/M3.3.1 实测 **24.24.0** | Nuxt 3.21.11 要求 `^20.19.0 \|\| >=22.12.0`；当前仓库配置暂未调整 |
 | 包管理 | **pnpm 9.15.0**（`packageManager` 锁定） | — |
 | Nuxt | **3.21.11**（精确锁定） | Nuxt 3 最新稳定版 |
 | Vue | 3.5.13 | 随 Nuxt |
@@ -19,12 +19,11 @@ Medwish 电商网站 Nuxt SSR 改造项目 - 独立 Nuxt 3 SSR 应用（Phase 1 
 | Nitro | 2.14.0 | 服务端引擎（随 Nuxt） |
 | 渲染模式 | SSR | 真正的服务端渲染 |
 
-### Node 版本选择说明
-- **选择 Node 20.20.0**：Nuxt 3.21.11 engines 要求 `^20.19.0 || >=22.12.0`，当前开发/构建环境 Node 20.20.0 满足 `^20.19.0`。
-- **不选 Node 22/24/26**：当前环境为 20，且 20 是维护期 LTS，生产稳定；为避免开发/构建/生产环境不一致风险，统一使用 20。
-- **不选 Node 26**：Node 26 目前不是 LTS（Node 偶数版本发布后次年 10 月才转 LTS），不满足生产环境用 LTS 的原则。
-- 版本一致性：`.nvmrc`、`package.json` `engines`、`packageManager` 三处一致，开发/构建/生产统一。
-- **M3.3 验证环境补充**：M3.3 SPA SEO 专项测试期间，Windows 构建、类型检查、全量测试及 WSL2 `.output` 部署回归均在独立安装的 **Node.js v24.24.0** 下实测通过（未覆盖默认 Node 20.20.0，未修改 `.nvmrc` / `package.json` / `pnpm-lock.yaml`）。项目后续是否将 `.nvmrc`、CI 与 Linux 生产环境统一升级至 Node 24，待 M3.3 审查后单独评估。
+### Node 版本生命周期与当前约定
+- **Node 20 已结束官方支持（EOL）**：Node 20 已不再是受官方维护的 LTS 版本，不应继续作为长期生产运行时的推荐依据。
+- **Node 24 为本次实测验证版本**：Node 24 已进入 Active LTS。M3.3 与 M3.3.1 的 Windows 构建、类型检查、全量测试及 WSL2 `.output` 隔离部署回归均实际使用独立安装的 **Node.js v24.24.0** 验证通过。
+- **当前仓库配置暂不调整**：`.nvmrc`（`20.20.0`）、`package.json`（`engines.node: >=20.19.0 <21.0.0`）、`pnpm-lock.yaml`、CI 与生产环境 Node 版本本次均不修改。
+- **后续统一评估**：项目正式将 `.nvmrc`、`package.json` `engines`、CI 与生产服务器 Node 版本统一升级至 Node 24（或后续受支持 LTS）的工作，留待单独评估与专项任务处理，避免未经验证的环境切换风险。
 
 ---
 
@@ -127,7 +126,7 @@ pnpm build
 #    不需要复制源码、package.json、pnpm-lock.yaml 或 node_modules
 rsync -az --delete .output/ user@server:/opt/medwish-nuxt-shop/.output/
 
-# 3. 在 Linux 服务器上配置运行时环境变量（Node >= 20.19.0 < 21）
+# 3. 在 Linux 服务器上配置运行时环境变量（暂沿用当前 package.json engines：Node >= 20.19.0 < 21；统一升级 Node 24 留待单独评估）
 cd /opt/medwish-nuxt-shop/.output
 export NUXT_API_INTERNAL_BASE=http://43.130.53.83:8080   # 服务端私有：Java 后端地址
 export NUXT_PUBLIC_SITE_ORIGIN=https://www.medwish.com   # 客户端公开：站点正式域名（Canonical Origin）
@@ -151,7 +150,7 @@ PORT=3000 node .output/server/index.mjs
 ```
 
 **部署要点**：
-- **交付范围**：仅需 `.output/`（含 `nitro.json`、`public/`、`server/index.mjs`、`server/chunks/**`）。运行时唯一外部依赖是 **Node.js 20 标准库**（`node:*`）。
+- **交付范围**：仅需 `.output/`（含 `nitro.json`、`public/`、`server/index.mjs`、`server/chunks/**`）。运行时唯一外部依赖是 **Node.js 标准库**（`node:*`，M3.3/M3.3.1 已在 Node v24.24.0 实测通过，当前生产 engines 约束暂未调整）。
 - **完全自包含**：Vite SSR（`environments.ssr.resolve.noExternal = true`）与 Nitro Rollup（`externals.trace: false` + 高优先级函数 matcher `inline`）将所有第三方依赖内联到 `server/chunks/**`，产物中不残留 `file://D:/...` 等构建机绝对路径或外部裸包导入。
 - **Nginx 与 `/dev-api` 约定不变**：生产环境不启用 Vite 开发代理，浏览器请求固定走同源 `/dev-api/*`，由 Nginx `location /dev-api/` 剥离前缀转发至 `NUXT_API_INTERNAL_BASE`（参考 `nginx/staging.conf`）；Nginx 需通过 `proxy_set_header Host $host;` 传递真实 Host 供多站点识别。
 - **多站点运行时环境**：`NUXT_PUBLIC_SITE_ENV`（首选）或兼容别名 `NUXT_SITE_ENV` 在启动 Nitro 进程时读取；服务端启动时即按最终环境对完整 MX Host 白名单执行 `assertDevMxHosts`（dev 环境注入正式 MX Host 会拒绝启动），请求期间保持 `runtimeConfig` 只读，通过 `event.context` → `useState('site-env')` / `useState('mx-allowed-hosts')` 序列化下发客户端，保证服务端响应头（`X-Robots-Tag`）与客户端 SPA 路由切换读取同一环境。构建默认 prod 时，启动 staging 只需在启动命令前设置 `NUXT_PUBLIC_SITE_ENV=staging`，无需重新构建。
@@ -234,5 +233,5 @@ pnpm test:site
 
 - **12 类 Head 统一契约**：`title`、`description`、`robots`、`canonical`、`og:title`、`og:description`、`og:url`、`og:site_name`、`og:locale`、`twitter:card`、`twitter:title`、`twitter:description`，以及标签唯一性、三元组逐字一致与 `og:type`。
 - **真实浏览器 SPA 验证（`tests/seo-spa.test.mjs`）**：通过 CDP 直连本机 Chrome/Edge（无浏览器时直接失败，不静默跳过），以 `performance.timeOrigin`、主 Frame `frameId`/`loaderId`、主 Frame 导航/加载次数及 HTML 文档请求数证明无整页刷新；MutationObserver 观察 Head 变更时序；覆盖主站/MX 切换、同步/异步导航取消、快速连点与延迟 chunk、SPA 404/500（Nuxt `_middleware.global` fatal 错误链与 `app:error` + `payload.error` 内部错误链）、异步 chunk 加载失败、前进后退与 SSR/Hydration 一致性。
-- **40 路并发 SSR（`tests/seo-concurrency.test.mjs`）**：使用 `agent: null` + 预建 `net.createConnection` Socket（断言 `req.socket === socket`），40/40 绑定后才释放 Barrier，36 路 prod + 4 路 staging 连续 3 轮达到峰值并发 40，并覆盖 `X-Forwarded-Host` 伪造与 `X-Robots-Tag` 隔离。
+- **40 路并发 SSR 请求验证（`tests/seo-concurrency.test.mjs`）**：使用 `agent: null` + 预建 `net.createConnection` Socket（断言 `req.socket === socket`），40/40 绑定后才释放 Barrier，36 路 prod + 4 路 staging 连续 3 轮达到**客户端在途请求重叠数量峰值 40**（并记录响应头到达重叠窗口），并覆盖 `X-Forwarded-Host` 伪造与 `X-Robots-Tag` 隔离。注：客户端在途重叠用于证明请求同批并发发出且无串站，不直接等同于 Nitro 服务端 SSR 渲染函数的执行并发数。
 - **MX 独立域名逻辑路径归一化（M3.3.1 已修复）**：`requestContext.logicalPath` 统一按站点物理路由前缀（`routePrefix`）剥离，与入口前缀 `requestBasePath` 解耦；`useSiteSeo` 与 `error.vue` 直接消费该逻辑路径，MX 独立域名访问 `/mx/` 时 `requestBasePath` 保持 `''`、`logicalPath` 归一为 `'/'`，Title 与 Canonical/`og:url` 正确输出 MX 首页契约（单 `/mx` 前缀）。
