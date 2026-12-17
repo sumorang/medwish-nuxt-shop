@@ -11,8 +11,8 @@ Medwish 电商网站 Nuxt SSR 改造项目 - 独立 Nuxt 3 SSR 应用（Phase 1 
 
 | 项 | 版本 | 说明 |
 |---|---|---|
-| Node.js | `.nvmrc` 锁定 **20.20.0**（已结束官方支持）；M3.3/M3.3.1 实测 **24.24.0** | Nuxt 3.21.11 要求 `^20.19.0 \|\| >=22.12.0`；当前仓库配置暂未调整 |
-| 包管理 | **pnpm 9.15.0**（`packageManager` 锁定） | — |
+| Node.js | `.nvmrc` 锁定 **24.24.0**，`engines.node` 要求 `>=24.0.0 <25.0.0` | Nuxt 3.21.11 要求 `^20.19.0 \|\| >=22.12.0`；开发与运行环境统一使用 Node 24 |
+| 包管理 | **pnpm 9.15.0**（`packageManager` 锁定） | 开发与构建统一使用 pnpm 9.15.0 |
 | Nuxt | **3.21.11**（精确锁定） | Nuxt 3 最新稳定版 |
 | Vue | 3.5.13 | 随 Nuxt |
 | Pinia | 3.0.4 + @pinia/nuxt 0.11.3 | SSR 状态管理 |
@@ -20,10 +20,10 @@ Medwish 电商网站 Nuxt SSR 改造项目 - 独立 Nuxt 3 SSR 应用（Phase 1 
 | 渲染模式 | SSR | 真正的服务端渲染 |
 
 ### Node 版本生命周期与当前约定
-- **Node 20 已结束官方支持（EOL）**：Node 20 已不再是受官方维护的 LTS 版本，不应继续作为长期生产运行时的推荐依据。
-- **Node 24 为本次实测验证版本**：Node 24 已于 2026-10-20 进入 **Maintenance LTS**，仍处于官方支持期（Node 26 已于 2026-10-28 进入 Active LTS，本项目暂不因此升级至 Node 26）。M3.3 与 M3.3.1 的 Windows 构建、类型检查、全量测试及 WSL2 `.output` 隔离部署回归均实际使用独立安装的 **Node.js v24.24.0** 验证通过。
-- **当前仓库配置暂不调整**：`.nvmrc`（`20.20.0`）、`package.json`（`engines.node: >=20.19.0 <21.0.0`）、`pnpm-lock.yaml`、CI 与生产环境 Node 版本本次均不修改。
-- **后续统一评估**：项目正式将 `.nvmrc`、`package.json` `engines`、CI 与生产服务器 Node 版本统一升级至 Node 24（或后续受支持 LTS）的工作，留待单独评估与专项任务处理，避免未经验证的环境切换风险。
+- **Node 20 已结束官方支持（EOL）**：Node 20 已不再是受官方维护的 LTS 版本，项目开发与运行环境不再支持 Node 20。
+- **统一使用 Node 24.24.0**：`.nvmrc` 锁定 `24.24.0`，`package.json` 中 `engines.node` 统一为 `>=24.0.0 <25.0.0`。Node 24 已于 2026-10-20 进入 **Maintenance LTS**，仍处于官方支持期；Node 26 虽已进入 Active LTS，但不在 `>=24.0.0 <25.0.0` 允许范围内，本项目暂不切换至 Node 26。
+- **包管理器统一为 pnpm 9.15.0**：以 `package.json` 中 `packageManager: "pnpm@9.15.0"` 为准。
+- **安装依赖前先确认版本**：开发人员须先执行 `node -v` 与 `pnpm -v` 确认版本符合要求（Node `24.24.0` / `>=24.0.0 <25.0.0`，pnpm `9.15.0`），再执行 `pnpm install` 安装依赖。
 
 ---
 
@@ -86,8 +86,10 @@ medwish-nuxt-shop/
 ## 本地启动
 
 ```bash
-# 1. 切换 Node 版本（建议使用 nvm）
-nvm use 20.20.0
+# 1. 切换并确认 Node 与 pnpm 版本（建议使用 nvm，须先确认版本再安装依赖）
+nvm use 24.24.0
+node -v   # 应为 v24.24.0（符合 >=24.0.0 <25.0.0）
+pnpm -v   # 应为 9.15.0
 
 # 2. 安装依赖
 pnpm install
@@ -126,7 +128,7 @@ pnpm build
 #    不需要复制源码、package.json、pnpm-lock.yaml 或 node_modules
 rsync -az --delete .output/ user@server:/opt/medwish-nuxt-shop/.output/
 
-# 3. 在 Linux 服务器上配置运行时环境变量（暂沿用当前 package.json engines：Node >= 20.19.0 < 21；统一升级 Node 24 留待单独评估）
+# 3. 在 Linux 服务器上配置运行时环境变量（运行环境要求 Node >=24.0.0 <25.0.0，统一使用 24.24.0）
 cd /opt/medwish-nuxt-shop/.output
 export NUXT_API_INTERNAL_BASE=http://43.130.53.83:8080   # 服务端私有：Java 后端地址
 export NUXT_PUBLIC_SITE_ORIGIN=https://www.medwish.com   # 客户端公开：站点正式域名（Canonical Origin）
@@ -150,7 +152,7 @@ PORT=3000 node .output/server/index.mjs
 ```
 
 **部署要点**：
-- **交付范围**：仅需 `.output/`（含 `nitro.json`、`public/`、`server/index.mjs`、`server/chunks/**`）。运行时唯一外部依赖是 **Node.js 标准库**（`node:*`，M3.3/M3.3.1 已在 Node v24.24.0 实测通过，当前生产 engines 约束暂未调整）。
+- **交付范围**：仅需 `.output/`（含 `nitro.json`、`public/`、`server/index.mjs`、`server/chunks/**`）。运行时唯一外部依赖是 **Node.js 标准库**（`node:*`），运行环境要求 Node `>=24.0.0 <25.0.0`（统一使用 `24.24.0`，已在 M3.3/M3.3.1/M3.3.2 实测通过）。
 - **完全自包含**：Vite SSR（`environments.ssr.resolve.noExternal = true`）与 Nitro Rollup（`externals.trace: false` + 高优先级函数 matcher `inline`）将所有第三方依赖内联到 `server/chunks/**`，产物中不残留 `file://D:/...` 等构建机绝对路径或外部裸包导入。
 - **Nginx 与 `/dev-api` 约定不变**：生产环境不启用 Vite 开发代理，浏览器请求固定走同源 `/dev-api/*`，由 Nginx `location /dev-api/` 剥离前缀转发至 `NUXT_API_INTERNAL_BASE`（参考 `nginx/staging.conf`）；Nginx 需通过 `proxy_set_header Host $host;` 传递真实 Host 供多站点识别。
 - **多站点运行时环境**：`NUXT_PUBLIC_SITE_ENV`（首选）或兼容别名 `NUXT_SITE_ENV` 在启动 Nitro 进程时读取；服务端启动时即按最终环境对完整 MX Host 白名单执行 `assertDevMxHosts`（dev 环境注入正式 MX Host 会拒绝启动），请求期间保持 `runtimeConfig` 只读，通过 `event.context` → `useState('site-env')` / `useState('mx-allowed-hosts')` 序列化下发客户端，保证服务端响应头（`X-Robots-Tag`）与客户端 SPA 路由切换读取同一环境。构建默认 prod 时，启动 staging 只需在启动命令前设置 `NUXT_PUBLIC_SITE_ENV=staging`，无需重新构建。
