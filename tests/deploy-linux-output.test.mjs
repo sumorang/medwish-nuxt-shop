@@ -8,21 +8,24 @@
  *   node tests/deploy-linux-output.test.mjs
  *
  * 注意：
- * - 本脚本不读取源码目录、不加载 node_modules（包括 tests/helpers/http.mjs 中的 @nuxt/devalue）。
+ * - 本脚本不读取业务源码、不加载 node_modules（包括 tests/helpers/http.mjs 中的 @nuxt/devalue）。
  * - 复用纯函数辅助模块 head-fixtures / head-contract / concurrency-barrier（仅依赖 Node 标准库）。
+ * - Nginx 测试直接读取 M332_STAGING_CONF（默认 ../nginx/staging.conf）生成隔离运行配置，避免手写副本漂移。
  * - Java 后端一律使用本地可观测 Mock（127.0.0.1 动态端口），绝不访问真实后端。
  */
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import {
-  cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, readlinkSync,
-  rmSync, statSync, symlinkSync, writeFileSync, lstatSync
+  cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync,
+  rmSync, statSync, writeFileSync, lstatSync
 } from 'node:fs'
 import http from 'node:http'
+import https from 'node:https'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { assertHeadContract, assertNoStackOrServerPathLeak, parseHeadFromHtml } from './helpers/head-contract.mjs'
 import {
@@ -30,9 +33,12 @@ import {
 } from './helpers/head-fixtures.mjs'
 import { runBoundBatch } from './helpers/concurrency-barrier.mjs'
 
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const NODE_BIN = resolve(process.env.M332_NODE_BIN || process.execPath)
 const NGINX_BIN = process.env.M332_NGINX_BIN || '/usr/sbin/nginx'
+const OPENSSL_BIN = process.env.M332_OPENSSL_BIN || '/usr/bin/openssl'
 const OUTPUT_DIR = resolve(process.env.M332_OUTPUT_DIR || join(process.cwd(), '.output'))
+const STAGING_CONF = resolve(process.env.M332_STAGING_CONF || join(SCRIPT_DIR, '..', 'nginx', 'staging.conf'))
 const REPORT_JSON = process.env.M332_REPORT_JSON ? resolve(process.env.M332_REPORT_JSON) : null
 const EXPECTED_NODE_VERSION = 'v24.24.0'
 const VERIFY_ROOT = mkdtempSync(join(tmpdir(), 'medwish-m332-'))
@@ -46,6 +52,7 @@ const report = {
     arch: process.arch,
     nodeBin: NODE_BIN,
     outputDir: OUTPUT_DIR,
+    stagingConf: STAGING_CONF,
     verifyRoot: VERIFY_ROOT
   },
   cases: {},
@@ -59,6 +66,22 @@ const record = (id, data) => {
   console.log(`[M332-PASS] ${id}: ${data.summary || 'OK'}`)
 }
 
+// node:test 中 await t.test() 失败时不会 reject，而是记录到 runner；
+// 用 runSubtest 显式统计失败数，供收尾用例与 ALL_M332_ASSERTIONS_PASSED 精确核对。
+const subtestStats = { total: 0, failed: 0 }
+const runSubtest = async (parent, name, options, fn) => {
+  if (typeof options === 'function') { fn = options; options = {} }
+  subtestStats.total++
+  return parent.test(name, options, async (ctx) => {
+    try {
+      await fn(ctx)
+    } catch (err) {
+      subtestStats.failed++
+      throw err
+    }
+  })
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const findFreePort = () => new Promise((resolve, reject) => {
@@ -70,13 +93,17 @@ const findFreePort = () => new Promise((resolve, reject) => {
   })
 })
 
-const request = (port, path, headers = {}, { method = 'GET', body = null, follow = false } = {}) => {
+const request = (port, path, headers = {}, { method = 'GET', body = null, follow = false, secure = false } = {}) => {
   return new Promise((resolve, reject) => {
     const payload = body === null ? null : Buffer.from(body)
     const reqHeaders = { connection: 'close', host: headers.host || MAIN_HOST, ...headers }
     if (payload && !reqHeaders['content-length']) reqHeaders['content-length'] = payload.length
-    const req = http.request({
-      host: '127.0.0.1', port, path, method, headers: reqHeaders, timeout: 15000
+    let socketHadError = null
+    let tlsAuthorizedOrHandshaken = false
+    const transport = secure ? https : http
+    const req = transport.request({
+      host: '127.0.0.1', port, path, method, headers: reqHeaders, timeout: 15000,
+      ...(secure ? { rejectUnauthorized: false, servername: headers.host || MAIN_HOST } : {})
     }, (res) => {
       const chunks = []
       res.on('data', (c) => chunks.push(c))
@@ -84,7 +111,7 @@ const request = (port, path, headers = {}, { method = 'GET', body = null, follow
         const text = Buffer.concat(chunks).toString('utf8')
         const location = res.headers.location
         if (follow && location && res.statusCode >= 300 && res.statusCode < 400) {
-          const nextUrl = new URL(location, `http://127.0.0.1:${port}${path}`)
+          const nextUrl = new URL(location, `${secure ? 'https' : 'http'}://127.0.0.1:${port}${path}`)
           // 按 RFC 7231 / Fetch 规范：301/302 将 POST 转为 GET 并丢弃 body；307/308 保留方法和 body
           const switchToGet = (res.statusCode === 301 || res.statusCode === 302) && method === 'POST'
           const nextMethod = switchToGet ? 'GET' : method
@@ -94,8 +121,8 @@ const request = (port, path, headers = {}, { method = 'GET', body = null, follow
             nextHeaders.host = nextUrl.host
           }
           try {
-            const next = await request(nextUrl.port || port, nextUrl.pathname + nextUrl.search, nextHeaders, {
-              method: nextMethod, body: nextBody, follow: true
+            const next = await request(Number(nextUrl.port) || (nextUrl.protocol === 'https:' ? 443 : port), nextUrl.pathname + nextUrl.search, nextHeaders, {
+              method: nextMethod, body: nextBody, follow: true, secure: nextUrl.protocol === 'https:'
             })
             resolve({
               ...next,
@@ -116,11 +143,28 @@ const request = (port, path, headers = {}, { method = 'GET', body = null, follow
         }
       })
     })
+    req.on('socket', (sock) => {
+      if (secure) sock.once('secureConnect', () => { tlsAuthorizedOrHandshaken = true })
+      sock.on('error', (err) => { socketHadError = err })
+    })
     req.on('timeout', () => req.destroy(new Error(`Timeout: ${method} ${path}`)))
     req.on('error', (err) => {
-      // Nginx `return 444` 直接断开连接不返回响应头，Node http 表现为 ECONNRESET
-      if (err.code === 'ECONNRESET' && method === 'GET') {
-        resolve({ status: 444, headers: {}, body: '', redirectChain: [], finalMethod: method, bodyPreserved: false, connectionReset: true })
+      // 仅当连接已建立（HTTP socket 收到对端 RST，或 HTTPS 已完成 TLS 握手后被对端直接关闭/RST）
+      // 才归类为疑似 Nginx `return 444`；调用方必须再核对 Nginx 存活状态、对照请求与 error_log，
+      // 不得仅凭 ECONNRESET 判定 444。
+      const isTcpReset = err.code === 'ECONNRESET' && method === 'GET'
+        && (socketHadError?.code === 'ECONNRESET' || (secure && tlsAuthorizedOrHandshaken))
+      if (isTcpReset) {
+        resolve({
+          status: 444,
+          headers: {},
+          body: '',
+          redirectChain: [],
+          finalMethod: method,
+          bodyPreserved: false,
+          connectionReset: true,
+          socketErrorCode: socketHadError?.code || err.code
+        })
         return
       }
       reject(err)
@@ -192,18 +236,14 @@ const assertIsolated = (res, opts) => {
     console.error(`[DEBUG-STATUS] ${label}: expected=${expected.statusCode} actual=${res.status} opts=${JSON.stringify(opts)} expectedHead=${JSON.stringify(expected)}`)
   }
   assert.equal(res.status, expected.statusCode, `${label} status`)
-  const expectedRobotsTag = opts.nginxNoindex
-    ? 'noindex, nofollow'
-    : expected.pageType === 'global-noindex'
+  // staging.conf 的 location / 与 /mx/ 均显式定义 add_header X-Robots-Tag "noindex, nofollow" always，
+  // 覆盖 server 级 add_header；仅 location /_nuxt/ 只定义 Cache-Control 而不含 X-Robots-Tag。
+  const expectedRobotsTag = opts.nginxLocationOverridesAddHeader
+    ? undefined
+    : opts.nginxNoindex || expected.pageType === 'global-noindex'
       ? 'noindex, nofollow'
       : undefined
-  if (opts.nginxLocationOverridesAddHeader) {
-    // 实测记录：location /_nuxt/ 内定义了 add_header Cache-Control "public, immutable"，
-    // 按 Nginx add_header 继承规则会覆盖 server 级 add_header X-Robots-Tag
-    assert.equal(res.headers['x-robots-tag'], undefined, `${label} location add_header overrides server X-Robots-Tag`)
-  } else {
-    assert.equal(res.headers['x-robots-tag'], expectedRobotsTag, `${label} X-Robots-Tag`)
-  }
+  assert.equal(res.headers['x-robots-tag'], expectedRobotsTag, `${label} X-Robots-Tag`)
   const snap = parseHeadFromHtml(res.body)
   try {
     assertHeadContract(snap, expected, label)
@@ -361,6 +401,114 @@ const findJsAsset = () => {
   throw new Error('No built JS asset found in .output/public/_nuxt')
 }
 
+const extractBalancedBlock = (source, startIdx) => {
+  const openIdx = source.indexOf('{', startIdx)
+  assert.ok(openIdx >= 0, 'Expected "{" in block')
+  let depth = 0
+  for (let i = openIdx; i < source.length; i++) {
+    if (source[i] === '{') depth++
+    else if (source[i] === '}') {
+      depth--
+      if (depth === 0) return source.slice(startIdx, i + 1)
+    }
+  }
+  throw new Error('Unbalanced braces in staging.conf block')
+}
+
+/**
+ * 直接从真实 nginx/staging.conf 提取 upstream 与 443 server 模板生成隔离配置，
+ * 仅替换端口、upstream 目标、证书、临时目录及 /system/ 本地保护，不手抄 location 头部指令。
+ */
+const buildIsolatedNginxConf = ({ source: rawSource, nginxPort, mxNginxPort, nitroPort, mockPort, certPath, keyPath }) => {
+  const source = rawSource.replace(/\r\n/g, '\n')
+  const mainServerStart = source.indexOf('server {\n    listen 443 ssl http2;')
+  assert.ok(mainServerStart >= 0, 'Must find staging 443 server block in staging.conf')
+  const mainServer = extractBalancedBlock(source, mainServerStart)
+
+  const requiredHeaders = [
+    'proxy_set_header Host              $host;',
+    'proxy_set_header X-Real-IP         $remote_addr;',
+    'proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;',
+    'proxy_set_header X-Forwarded-Proto $scheme;',
+    'proxy_set_header User-Agent        $http_user_agent;'
+  ]
+  const locationChecks = {}
+  for (const locHeader of ['location /mx/ {', 'location / {']) {
+    const locIdx = mainServer.indexOf(locHeader)
+    assert.ok(locIdx >= 0, `staging.conf must contain ${locHeader}`)
+    const locBlock = extractBalancedBlock(mainServer, locIdx)
+    for (const directive of requiredHeaders) {
+      assert.ok(locBlock.includes(directive), `${locHeader} must explicitly declare "${directive}" to preserve server-level inheritance`)
+    }
+    locationChecks[locHeader.replace(/\s*\{$/, '')] = {
+      declaresAllProxyHeaders: true,
+      directives: requiredHeaders
+    }
+  }
+
+  const adaptServer = (rawBlock, listenLines, serverNames) => rawBlock
+    .replace(/location \^~ \/system\/ \{[\s\S]*?\n    \}/, 'location ^~ /system/ {\n        return 403;\n    }')
+    .replace(/listen 443 ssl http2;/, listenLines)
+    .replace(/server_name staging\.medwish\.com;/, `server_name ${serverNames};`)
+    .replace(/ssl_certificate\s+[^;]+;/, `ssl_certificate ${certPath};`)
+    .replace(/ssl_certificate_key\s+[^;]+;/, `ssl_certificate_key ${keyPath};`)
+    .replace(/allow 203\.0\.113\.0\/24;/, 'allow 127.0.0.1;')
+    .replace(/auth_basic "Staging Restricted";/, 'auth_basic off;')
+    .replace(/upstream nuxt_ssr_staging/g, 'upstream nuxt_ssr_m332')
+    .replace(/http:\/\/nuxt_ssr_staging/g, 'http://nuxt_ssr_m332')
+    .replace(/http:\/\/java_api_staging/g, 'http://java_api_m332')
+    .replace(/server 43\.130\.53\.83:8080;/, `server 127.0.0.1:${mockPort};`)
+    .replace(/alias \/var\/www\/admin-system-staging\/;/, `alias ${nginxPrefix}system-stub/;`)
+    .replace('    access_log off;', '')
+
+  const mainAdapted = adaptServer(
+    mainServer,
+    `listen 127.0.0.1:${nginxPort} ssl;`,
+    'staging.medwish.com www.medwish.com'
+  )
+  const mxAdapted = adaptServer(
+    mainServer,
+    `listen 127.0.0.1:${mxNginxPort} ssl;`,
+    'mx.medwish.test'
+  )
+
+  return `worker_processes 1;
+pid run/nginx.pid;
+error_log logs/error.log warn;
+events { worker_connections 256; }
+http {
+  access_log logs/access.log;
+  client_body_temp_path temp/client_body;
+  proxy_temp_path temp/proxy;
+  fastcgi_temp_path temp/fastcgi;
+  uwsgi_temp_path temp/uwsgi;
+  scgi_temp_path temp/scgi;
+
+  upstream nuxt_ssr_m332 {
+    server 127.0.0.1:${nitroPort};
+    keepalive 16;
+  }
+  upstream java_api_m332 {
+    server 127.0.0.1:${mockPort};
+    keepalive 4;
+  }
+
+  server {
+    listen 127.0.0.1:${nginxPort} ssl default_server;
+    listen 127.0.0.1:${mxNginxPort} ssl default_server;
+    ssl_certificate ${certPath};
+    ssl_certificate_key ${keyPath};
+    server_name _;
+    return 444;
+  }
+
+${mainAdapted}
+
+${mxAdapted}
+}
+`
+}
+
 test('M3.3.2 阶段 A：Linux .output 独立部署、生命周期与隔离 Nginx 验收', { timeout: 180000 }, async (t) => {
   t.after(async () => {
     if (prod) await stopNitro(prod).catch(() => {})
@@ -375,7 +523,7 @@ test('M3.3.2 阶段 A：Linux .output 独立部署、生命周期与隔离 Nginx
     rmSync(VERIFY_ROOT, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
   })
 
-  await t.test('M332-N01 + M332-L01：运行时版本/进程路径核验与干净目录自包含检查', async () => {
+  await runSubtest(t, 'M332-N01 + M332-L01：运行时版本/进程路径核验与干净目录自包含检查', async () => {
     assert.equal(process.version, EXPECTED_NODE_VERSION)
     const binVer = spawnSync(NODE_BIN, ['-v'], { encoding: 'utf8' }).stdout.trim()
     assert.equal(binVer, EXPECTED_NODE_VERSION)
@@ -408,7 +556,7 @@ test('M3.3.2 阶段 A：Linux .output 独立部署、生命周期与隔离 Nginx
     })
   })
 
-  await t.test('M332-S01～S05：主站、MX 子路径、MX 独立 Host、404/500、Staging noindex、静态资源与公共路由', async () => {
+  await runSubtest(t, 'M332-S01～S05：主站、MX 子路径、MX 独立 Host、404/500、Staging noindex、静态资源与公共路由', async () => {
     const port = prod.port
     const s01a = await request(port, '/', { host: MAIN_HOST })
     const r1 = assertIsolated(s01a, { host: MAIN_HOST, path: '/', siteCode: 'main', routeKind: 'home' })
@@ -514,7 +662,7 @@ test('M3.3.2 阶段 A：Linux .output 独立部署、生命周期与隔离 Nginx
     record('M332-S05', { summary: `静态资源 ${jsPath}、robots.txt、/api/health 全部通过`, asset: jsPath })
   })
 
-  await t.test('M332-S06：40 路真实重叠混合并发与站点隔离（连续 3 轮）', async (st) => {
+  await runSubtest(t, 'M332-S06：40 路真实重叠混合并发与站点隔离（连续 3 轮）', async (st) => {
     assert.ok(prod && staging, 'M332-S01~S05 前置进程必须就绪')
     for (let round = 1; round <= 3; round++) {
       const cases = []
@@ -573,7 +721,7 @@ test('M3.3.2 阶段 A：Linux .output 独立部署、生命周期与隔离 Nginx
     record('M332-S06', { summary: '40 路（36 prod + 4 staging）连续 3 轮真实重叠并发 0 串站、0 Head 污染', rounds: report.concurrency })
   })
 
-  await t.test('M332-P01：产物外部依赖扫描（无构建机路径、无非 node: 裸包导入）', async () => {
+  await runSubtest(t, 'M332-P01：产物外部依赖扫描（无构建机路径、无非 node: 裸包导入）', async () => {
     const BUILD_PATH_RE = /file:\/\/[A-Za-z]:\/|[A-Za-z]:[\\/](?:git|Users|workspaces|projects)[\\/]|\/mnt\/[a-z]\/[^\s"'`]*medwish-nuxt-shop/i
     const stripComments = (code) => code
       .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
@@ -598,7 +746,7 @@ test('M3.3.2 阶段 A：Linux .output 独立部署、生命周期与隔离 Nginx
     record('M332-P01', { summary: `扫描 ${files.length} 个服务端代码文件、${importCount} 个导入：0 构建机路径、0 外部裸包依赖` })
   })
 
-  await t.test('M332-P02 + M332-P03：SIGTERM 优雅退出、端口释放、同端口重启与运行时环境切换', async () => {
+  await runSubtest(t, 'M332-P02 + M332-P03：SIGTERM 优雅退出、端口释放、同端口重启与运行时环境切换', async () => {
     const port = prod.port
     const stopResult = await stopNitro(prod)
     assert.ok(stopResult.exitCode === 0 || stopResult.signal === 'SIGTERM')
@@ -627,12 +775,23 @@ test('M3.3.2 阶段 A：Linux .output 独立部署、生命周期与隔离 Nginx
     record('M332-P03', { summary: `同端口 ${port} 切换 prod↔staging 无需 rebuild，连续 3 次启停无 EADDRINUSE，无残留进程`, cycles, finalStop })
   })
 
-  await t.test('M332-X01～X04：隔离 Nginx 反向代理、/dev-api 301 矩阵、X-Forwarded-Host 观测与 502 故障演练', async (st) => {
+  await runSubtest(t, 'M332-X01～X04：隔离 Nginx 反向代理、/dev-api 301 矩阵、X-Forwarded-Host 观测与 502 故障演练', async (st) => {
     nginxPrefix = mkdtempSync(join(VERIFY_ROOT, 'nginx-'))
-    const { mkdirSync } = await import('node:fs')
     for (const sub of ['conf', 'logs', 'temp/client_body', 'temp/proxy', 'temp/fastcgi', 'temp/uwsgi', 'temp/scgi', 'run']) {
       mkdirSync(join(nginxPrefix, sub), { recursive: true })
     }
+    const certDir = join(nginxPrefix, 'certs')
+    const systemStub = join(nginxPrefix, 'system-stub')
+    mkdirSync(certDir, { recursive: true })
+    mkdirSync(systemStub, { recursive: true })
+    writeFileSync(join(systemStub, 'index.html'), '<html>admin-stub</html>')
+    const certPath = join(certDir, 'staging.pem')
+    const keyPath = join(certDir, 'staging.key')
+    const certRes = spawnSync(OPENSSL_BIN, [
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+      '-keyout', keyPath, '-out', certPath, '-subj', '/CN=staging.medwish.com'
+    ], { encoding: 'utf8' })
+    assert.equal(certRes.status, 0, `openssl self-signed cert failed: ${certRes.stderr}`)
 
     nginxPort = await findFreePort()
     mxNginxPort = await findFreePort()
@@ -640,180 +799,179 @@ test('M3.3.2 阶段 A：Linux .output 独立部署、生命周期与隔离 Nginx
     prod = await startNitro({ port: nitroPort, siteEnv: 'prod', extraEnv: { NUXT_SEO_TEST_ROUTES_ENABLED: 'true' } })
     await startMockApi()
 
-    const nginxConf = `
-worker_processes 1;
-pid run/nginx.pid;
-error_log logs/error.log warn;
-events { worker_connections 256; }
-http {
-  access_log logs/access.log;
-  client_body_temp_path temp/client_body;
-  proxy_temp_path temp/proxy;
-  fastcgi_temp_path temp/fastcgi;
-  uwsgi_temp_path temp/uwsgi;
-  scgi_temp_path temp/scgi;
-
-  upstream nuxt_ssr_m332 {
-    server 127.0.0.1:${nitroPort};
-    keepalive 16;
-  }
-  upstream java_api_m332 {
-    server 127.0.0.1:${mockPort};
-    keepalive 4;
-  }
-
-  server {
-    listen 127.0.0.1:${nginxPort} default_server;
-    server_name _;
-    return 444;
-  }
-
-  server {
-    listen 127.0.0.1:${nginxPort};
-    listen 127.0.0.1:${mxNginxPort};
-    server_name staging.medwish.com mx.medwish.test www.medwish.com;
-
-    add_header X-Robots-Tag "noindex, nofollow" always;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header User-Agent $http_user_agent;
-
-    location ^~ /system/ {
-      return 403;
-    }
-
-    location /dev-api/ {
-      proxy_pass http://java_api_m332/;
-      proxy_http_version 1.1;
-      proxy_set_header Connection "";
-      proxy_set_header Host $proxy_host;
-      proxy_set_header X-Real-IP $remote_addr;
-      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-      proxy_set_header X-Forwarded-Proto $scheme;
-      proxy_set_header User-Agent $http_user_agent;
-      client_max_body_size 50m;
-    }
-
-    location /_nuxt/ {
-      proxy_pass http://nuxt_ssr_m332;
-      expires 30d;
-      add_header Cache-Control "public, immutable";
-    }
-
-    location ~ ^/(favicon\\.ico|manifest\\.json|icons/|robots\\.txt|sitemap\\.xml) {
-      proxy_pass http://nuxt_ssr_m332;
-    }
-
-    location /mx/ {
-      proxy_pass http://nuxt_ssr_m332;
-      proxy_http_version 1.1;
-      proxy_set_header Connection "";
-      proxy_set_header Host $host;
-    }
-
-    location / {
-      proxy_pass http://nuxt_ssr_m332;
-      proxy_http_version 1.1;
-      proxy_set_header Connection "";
-      proxy_set_header Host $host;
-      add_header Cache-Control "no-cache";
-    }
-  }
-}
-`
+    const stagingSource = readFileSync(STAGING_CONF, 'utf8')
+    const stagingLine = (needle) => stagingSource.split('\n').findIndex((l) => l.includes(needle)) + 1
+    const nginxConf = buildIsolatedNginxConf({
+      source: stagingSource, nginxPort, mxNginxPort, nitroPort, mockPort, certPath, keyPath
+    })
     writeFileSync(join(nginxPrefix, 'conf', 'nginx.conf'), nginxConf)
     const testRes = spawnSync(NGINX_BIN, ['-t', '-p', nginxPrefix, '-c', 'conf/nginx.conf'], { encoding: 'utf8' })
     assert.equal(testRes.status, 0, `nginx -t failed: ${testRes.stderr}`)
     report.nginx.syntaxCheck = testRes.stderr.trim()
+    report.nginx.sourceTemplate = {
+      path: STAGING_CONF,
+      mxLocationLine: stagingLine('location /mx/ {'),
+      mainLocationLine: stagingLine('location / {'),
+      mode: 'extracted-from-staging.conf (ports/upstreams/cert/temp paths adapted; local 127.0.0.1 allowed with auth_basic off; MX server block cloned from staging server)'
+    }
 
     const startRes = spawnSync(NGINX_BIN, ['-p', nginxPrefix, '-c', 'conf/nginx.conf'], { encoding: 'utf8' })
     assert.equal(startRes.status, 0, `nginx start failed: ${startRes.stderr}`)
     await sleep(300)
-    record('M332-X01', { summary: '隔离 Nginx nginx -t 通过并以非 root 前缀启动', output: testRes.stderr.trim() })
+    record('M332-X01', {
+      summary: '从真实 nginx/staging.conf 提取 server 模板生成隔离配置，nginx -t 通过并以非 root 前缀启动',
+      output: testRes.stderr.trim(),
+      sourceTemplate: report.nginx.sourceTemplate
+    })
 
-    // NGX-HOST-01：原样复刻 staging.conf 的 location / 与 /mx/（仅有 proxy_set_header Connection ""，无 Host $host）
-    // 证明 Nginx 会停止继承 server 级 proxy_set_header，将 upstream 名作为 Host 传给 Nitro，导致主站被误判 fallback + noindex
-    const fixedConf = nginxConf
-    const verbatimConf = nginxConf
-      .replace('      proxy_set_header Host $host;\n    }\n\n    location / {', '    }\n\n    location / {')
-      .replace('      proxy_set_header Connection "";\n      proxy_set_header Host $host;\n      add_header Cache-Control "no-cache";', '      proxy_set_header Connection "";\n      add_header Cache-Control "no-cache";')
-    writeFileSync(join(nginxPrefix, 'conf', 'nginx.conf'), verbatimConf)
-    const reload1 = spawnSync(NGINX_BIN, ['-p', nginxPrefix, '-c', 'conf/nginx.conf', '-s', 'reload'], { encoding: 'utf8' })
-    assert.equal(reload1.status, 0)
-    await sleep(300)
-    const verbatimMain = await request(nginxPort, '/', { host: MAIN_HOST })
-    const verbatimCtx = extractContext(verbatimMain.body)
-    assert.equal(verbatimCtx.matchedBy, 'fallback')
-    assert.equal(verbatimCtx.isTrustedHost, false)
-    assert.equal(verbatimCtx.requestHost, 'nuxt_ssr_m332')
-    assert.equal(parseHeadFromHtml(verbatimMain.body).robots, 'noindex, nofollow')
-    assert.equal(parseHeadFromHtml(verbatimMain.body).canonical, null)
+    // NGX-HOST-01 回归防护：负面对照证明若 location / 缺少显式 proxy_set_header，则 server 级头不再继承；
+    // 随后恢复真实 staging.conf 模板，验证修复后的 location / 与 /mx/ 完整透传 Host 与 forwarded headers。
+    const brokenConf = nginxConf.replace(
+      /(location \/ \{\n(?:.*\n)*?)\s*proxy_set_header Host\s+\$host;\n/,
+      '$1'
+    )
+    assert.notEqual(brokenConf, nginxConf, 'Negative control must strip Host $host from location /')
+    writeFileSync(join(nginxPrefix, 'conf', 'nginx.conf'), brokenConf)
+    const reloadBroken = spawnSync(NGINX_BIN, ['-p', nginxPrefix, '-c', 'conf/nginx.conf', '-s', 'reload'], { encoding: 'utf8' })
+    assert.equal(reloadBroken.status, 0, reloadBroken.stderr)
+    await sleep(600)
+    let brokenMain = await request(nginxPort, '/', { host: MAIN_HOST }, { secure: true })
+    for (let i = 0; i < 5 && brokenMain.status !== 200; i++) {
+      await sleep(200)
+      brokenMain = await request(nginxPort, '/', { host: MAIN_HOST }, { secure: true })
+    }
+    const brokenCtx = extractContext(brokenMain.body)
+    assert.ok(brokenCtx, `Negative control must return SSR HTML, got status=${brokenMain.status} body=${brokenMain.body.slice(0, 200)}`)
+    assert.equal(brokenCtx.matchedBy, 'fallback')
+    assert.equal(brokenCtx.isTrustedHost, false)
+    assert.equal(brokenCtx.requestHost, 'nuxt_ssr_m332')
+    assert.equal(parseHeadFromHtml(brokenMain.body).robots, 'noindex, nofollow')
+    assert.equal(parseHeadFromHtml(brokenMain.body).canonical, null)
     report.nginx['NGX-HOST-01'] = {
       id: 'NGX-HOST-01',
+      status: 'fixed-and-verified',
       severity: 'P1',
-      summary: 'staging.conf 原样 location / 与 /mx/ 中 proxy_set_header Connection "" 阻断 server 级 Host $host 继承，Nitro 收到 Host=nuxt_ssr_m332，主站被误判 fallback 并输出 noindex, nofollow、丢失 Canonical',
-      actualRequestHost: verbatimCtx.requestHost,
-      matchedBy: verbatimCtx.matchedBy,
-      isTrustedHost: verbatimCtx.isTrustedHost,
-      robotsMeta: parseHeadFromHtml(verbatimMain.body).robots,
-      canonical: parseHeadFromHtml(verbatimMain.body).canonical
+      summary: '修复前 staging.conf 的 location / 与 /mx/ 因局部 proxy_set_header Connection "" 阻断 server 级 Host $host 继承；现已在真实 staging.conf 中补齐全部代理头，并经隔离 Nginx 实测验证',
+      stagingConfLines: {
+        mx: report.nginx.sourceTemplate.mxLocationLine,
+        main: report.nginx.sourceTemplate.mainLocationLine
+      },
+      negativeControlWithoutHostHeader: {
+        actualRequestHost: brokenCtx.requestHost,
+        matchedBy: brokenCtx.matchedBy,
+        isTrustedHost: brokenCtx.isTrustedHost,
+        robotsMeta: parseHeadFromHtml(brokenMain.body).robots,
+        canonical: parseHeadFromHtml(brokenMain.body).canonical
+      }
     }
-    // 恢复为显式补齐 Host $host 的隔离验证配置并热加载
-    writeFileSync(join(nginxPrefix, 'conf', 'nginx.conf'), fixedConf)
-    const reload2 = spawnSync(NGINX_BIN, ['-p', nginxPrefix, '-c', 'conf/nginx.conf', '-s', 'reload'], { encoding: 'utf8' })
-    assert.equal(reload2.status, 0)
-    await sleep(300)
+    writeFileSync(join(nginxPrefix, 'conf', 'nginx.conf'), nginxConf)
+    const reloadFixed = spawnSync(NGINX_BIN, ['-p', nginxPrefix, '-c', 'conf/nginx.conf', '-s', 'reload'], { encoding: 'utf8' })
+    assert.equal(reloadFixed.status, 0, reloadFixed.stderr)
+    await sleep(600)
 
-    // X02：主站、MX 子路径、MX 独立 Host、静态资源、API Mock
-    // 注：staging.conf 原样复刻会在 location / 与 /mx/ 因 proxy_set_header Connection "" 丢失 Host $host，
-    // 已在 NGX-HOST-01 单独复现取证；此处隔离配置显式补齐 proxy_set_header Host $host 后验证完整 SSR/SEO。
-    // 另外 staging.conf 的 location / 内部有 add_header Cache-Control "no-cache"，按 Nginx add_header 继承规则会覆盖 server 级 X-Robots-Tag；
-    // 而 location /mx/ 内部无 add_header，正常继承 server 级 X-Robots-Tag。
-    const nxMain = await request(nginxPort, '/', { host: MAIN_HOST })
-    assertIsolated(nxMain, { host: MAIN_HOST, path: '/', siteCode: 'main', routeKind: 'home', nginxLocationOverridesAddHeader: true })
+    // X02：基于真实 staging.conf 模板验证主站、MX 子路径、MX 独立 Host（HTTPS）、静态资源与 API Mock
+    const extractDevice = (html) => {
+      const m = html.match(/<script[^>]*id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/)
+      return m ? unflattenPayload(JSON.parse(m[1]))?.state?.['$sdevice'] ?? null : null
+    }
+    const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+    const DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
-    const nxMxPath = await request(nginxPort, '/mx/', { host: MAIN_HOST })
+    const nxMain = await request(nginxPort, '/', { host: MAIN_HOST }, { secure: true })
+    const nxMainInfo = assertIsolated(nxMain, { host: MAIN_HOST, path: '/', siteCode: 'main', routeKind: 'home', nginxNoindex: true })
+    assert.equal(nxMain.headers['cache-control'], 'no-cache')
+    assert.equal(nxMainInfo.ctx.requestHost, MAIN_HOST)
+
+    const nxMxPath = await request(nginxPort, '/mx/', { host: MAIN_HOST }, { secure: true })
     const nxMxPathInfo = assertIsolated(nxMxPath, { host: MAIN_HOST, path: '/mx/', siteCode: 'mx', routeKind: 'home', nginxNoindex: true })
+    assert.equal(nxMxPath.headers['cache-control'], undefined, 'location /mx/ does not define Cache-Control')
     assert.equal(nxMxPathInfo.ctx.requestBasePath, '/mx')
+    assert.equal(nxMxPathInfo.ctx.requestHost, MAIN_HOST)
 
-    const nxMxHost = await request(mxNginxPort, '/', { host: MX_HOST })
-    const nxMxHostInfo = assertIsolated(nxMxHost, { host: MX_HOST, path: '/', siteCode: 'mx', routeKind: 'home', nginxLocationOverridesAddHeader: true })
+    const nxMxHost = await request(mxNginxPort, '/', { host: MX_HOST, 'user-agent': DESKTOP_UA }, { secure: true })
+    const nxMxHostInfo = assertIsolated(nxMxHost, { host: MX_HOST, path: '/', siteCode: 'mx', routeKind: 'home', nginxNoindex: true })
     assert.equal(nxMxHostInfo.ctx.matchedBy, 'mx-host')
+    assert.equal(nxMxHostInfo.ctx.requestHost, MX_HOST)
+    assert.equal(nxMxHostInfo.ctx.requestBasePath, '')
 
-    const nxMxRedirect = await request(nginxPort, '/mx?utm_source=ngx', { host: MAIN_HOST })
+    // UA 设备识别输入验证：SSR HTML 与序列化 payload 中的 device 必须与客户端 UA 一致
+    const uaMobile = await request(nginxPort, '/ssr-test', { host: MAIN_HOST, 'user-agent': MOBILE_UA }, { secure: true })
+    assert.equal(uaMobile.status, 200)
+    assert.match(uaMobile.body, /badge-mobile badge">mobile</)
+    assert.deepEqual(extractDevice(uaMobile.body), { type: 'mobile', estimatedWidth: 375, source: 'ua' })
+    const uaDesktop = await request(mxNginxPort, '/ssr-test', { host: MX_HOST, 'user-agent': DESKTOP_UA }, { secure: true })
+    assert.equal(uaDesktop.status, 200)
+    assert.match(uaDesktop.body, /badge-pc badge">pc</)
+    assert.deepEqual(extractDevice(uaDesktop.body), { type: 'pc', estimatedWidth: 1920, source: 'ua' })
+    const mxSsrDevice = extractDevice(uaDesktop.body)
+
+    const nxMxRedirect = await request(nginxPort, '/mx?utm_source=ngx', { host: MAIN_HOST }, { secure: true })
     // Nginx location /mx/ 前缀匹配 /mx 时，在反代至 Nitro 前直接返回 301 补尾斜杠（区别于直连 Nitro 的 308）
     assert.equal(nxMxRedirect.status, 301)
-    assert.equal(nxMxRedirect.headers.location, `http://${MAIN_HOST}:${nginxPort}/mx/?utm_source=ngx`)
+    assert.equal(nxMxRedirect.headers.location, `https://${MAIN_HOST}:${nginxPort}/mx/?utm_source=ngx`)
 
-    const nxAsset = await request(nginxPort, findJsAsset(), { host: MAIN_HOST })
+    const nxAsset = await request(nginxPort, findJsAsset(), { host: MAIN_HOST }, { secure: true })
     assert.equal(nxAsset.status, 200)
     assert.match(String(nxAsset.headers['cache-control']), /immutable/)
     assert.equal(nxAsset.headers['x-robots-tag'], undefined, 'location /_nuxt/ add_header overrides server X-Robots-Tag')
 
     mockRequests = []
-    const nxApi = await request(nginxPort, '/dev-api/shop/pm/productType/44?x=1', { host: MAIN_HOST, 'user-agent': 'M332-Agent/1.0' })
+    const nxApi = await request(nginxPort, '/dev-api/shop/pm/productType/44?x=1', { host: MAIN_HOST, 'user-agent': 'M332-Agent/1.0' }, { secure: true })
     assert.equal(nxApi.status, 200)
     assert.equal(mockRequests.length, 1)
     assert.equal(mockRequests[0].method, 'GET')
     assert.equal(mockRequests[0].url, '/shop/pm/productType/44?x=1')
     assert.equal(mockRequests[0].headers.host, 'java_api_m332', 'Host $proxy_host -> Nginx upstream name')
     assert.equal(mockRequests[0].headers['user-agent'], 'M332-Agent/1.0')
-    assert.equal(mockRequests[0].headers['x-forwarded-proto'], 'http')
-    assert.ok(mockRequests[0].headers['x-forwarded-for'])
+    assert.equal(mockRequests[0].headers['x-real-ip'], '127.0.0.1')
+    assert.equal(mockRequests[0].headers['x-forwarded-proto'], 'https')
+    assert.equal(mockRequests[0].headers['x-forwarded-for'], '127.0.0.1')
+    const apiUpstreamHttps = {
+      method: mockRequests[0].method,
+      url: mockRequests[0].url,
+      host: mockRequests[0].headers.host,
+      'x-real-ip': mockRequests[0].headers['x-real-ip'],
+      'x-forwarded-for': mockRequests[0].headers['x-forwarded-for'],
+      'x-forwarded-proto': mockRequests[0].headers['x-forwarded-proto'],
+      'user-agent': mockRequests[0].headers['user-agent']
+    }
+
+    // MX 独立 Host 下 /dev-api/ 同样验证 X-Forwarded-Proto 为 https
+    mockRequests = []
+    await request(mxNginxPort, '/dev-api/shop/pm/productType/44', { host: MX_HOST, 'user-agent': DESKTOP_UA }, { secure: true })
+    assert.equal(mockRequests.length, 1)
+    assert.equal(mockRequests[0].headers['x-forwarded-proto'], 'https', 'HTTPS request must forward X-Forwarded-Proto: https')
+    assert.equal(mockRequests[0].headers['x-real-ip'], '127.0.0.1')
+    const apiUpstreamMxHttps = {
+      method: mockRequests[0].method,
+      url: mockRequests[0].url,
+      host: mockRequests[0].headers.host,
+      'x-real-ip': mockRequests[0].headers['x-real-ip'],
+      'x-forwarded-for': mockRequests[0].headers['x-forwarded-for'],
+      'x-forwarded-proto': mockRequests[0].headers['x-forwarded-proto'],
+      'user-agent': mockRequests[0].headers['user-agent']
+    }
+
     record('M332-X02', {
-      summary: '经隔离 Nginx 访问主站、/mx/、MX 独立 Host、/mx 301 补斜杠、静态资源与 /dev-api/<path> Mock 剥离前缀全部通过',
-      apiUpstream: { ...mockRequests[0], headers: { host: mockRequests[0].headers.host, 'x-real-ip': mockRequests[0].headers['x-real-ip'], 'x-forwarded-for': mockRequests[0].headers['x-forwarded-for'], 'x-forwarded-proto': mockRequests[0].headers['x-forwarded-proto'], 'user-agent': mockRequests[0].headers['user-agent'] } }
+      summary: '基于真实 staging.conf 模板：主站、/mx/、MX 独立 Host（HTTPS）、Host 识别、X-Robots-Tag、Cache-Control、UA 设备识别、/dev-api Mock 与 X-Forwarded-Proto(https) 全部通过',
+      mainResponseHeaders: { 'x-robots-tag': nxMain.headers['x-robots-tag'], 'cache-control': nxMain.headers['cache-control'] },
+      mxPathResponseHeaders: { 'x-robots-tag': nxMxPath.headers['x-robots-tag'], 'cache-control': nxMxPath.headers['cache-control'] ?? null },
+      mxHost: { matchedBy: nxMxHostInfo.ctx.matchedBy, requestHost: nxMxHostInfo.ctx.requestHost, ssrTestDevice: mxSsrDevice },
+      deviceCheck: {
+        mobileUa: extractDevice(uaMobile.body),
+        desktopUa: extractDevice(uaDesktop.body)
+      },
+      apiUpstreamHttps,
+      apiUpstreamMxHttps
     })
 
     // X03：NGX-API-01～08
     const runApiCase = async (id, path, opts) => {
       mockRequests = []
-      const res = await request(nginxPort, path, { host: MAIN_HOST, ...(opts.headers || {}) }, opts)
+      const res = await request(nginxPort, path, { host: MAIN_HOST, ...(opts.headers || {}) }, { ...opts, secure: true })
       const entry = {
         id,
-        request: { method: opts.method || 'GET', path, follow: !!opts.follow },
+        request: { method: opts.method || 'GET', path, follow: !!opts.follow, scheme: 'https' },
         status: res.status,
         location: res.headers.location || null,
         redirectChain: res.redirectChain,
@@ -827,7 +985,7 @@ http {
 
     const c01 = await runApiCase('NGX-API-01', '/dev-api', {})
     assert.equal(c01.res.status, 301)
-    assert.equal(c01.res.headers.location, `http://${MAIN_HOST}:${nginxPort}/dev-api/`)
+    assert.equal(c01.res.headers.location, `https://${MAIN_HOST}:${nginxPort}/dev-api/`)
     assert.equal(c01.entry.mockHits.length, 0, '301 issued by Nginx before upstream')
 
     const c02 = await runApiCase('NGX-API-02', '/dev-api', { follow: true })
@@ -851,7 +1009,7 @@ http {
 
     const c06 = await runApiCase('NGX-API-06', '/dev-api?x=1', {})
     assert.equal(c06.res.status, 301)
-    assert.equal(c06.res.headers.location, `http://${MAIN_HOST}:${nginxPort}/dev-api/?x=1`)
+    assert.equal(c06.res.headers.location, `https://${MAIN_HOST}:${nginxPort}/dev-api/?x=1`)
 
     const c07 = await runApiCase('NGX-API-07', '/dev-api', { method: 'POST', body: '{"k":"v"}', follow: true, headers: { 'content-type': 'application/json' } })
     assert.equal(c07.res.status, 200)
@@ -864,11 +1022,11 @@ http {
     assert.equal(c07.entry.mockHits[0].body, '')
 
     // NGX-API-08：伪造 X-Forwarded-Host 到达上游情况（SSR + /dev-api/）
-    const xfhSsr = await request(nginxPort, '/', { host: MAIN_HOST, 'x-forwarded-host': MX_HOST })
+    const xfhSsr = await request(nginxPort, '/', { host: MAIN_HOST, 'x-forwarded-host': MX_HOST }, { secure: true })
     assert.equal(xfhSsr.status, 200)
     assert.equal(extractContext(xfhSsr.body).siteCode, 'main', 'Nuxt must ignore spoofed X-Forwarded-Host')
     mockRequests = []
-    await request(nginxPort, '/dev-api/shop/pm/productType/44', { host: MAIN_HOST, 'x-forwarded-host': MX_HOST })
+    await request(nginxPort, '/dev-api/shop/pm/productType/44', { host: MAIN_HOST, 'x-forwarded-host': MX_HOST }, { secure: true })
     assert.equal(mockRequests.length, 1)
     const forwardedToMock = mockRequests[0].headers['x-forwarded-host'] ?? null
     report.nginx['NGX-API-08'] = {
@@ -882,27 +1040,46 @@ http {
       cases: Object.fromEntries(['NGX-API-01', 'NGX-API-02', 'NGX-API-03', 'NGX-API-04', 'NGX-API-05', 'NGX-API-06', 'NGX-API-07', 'NGX-API-08'].map((k) => [k, report.nginx[k]]))
     })
 
-    // X04：未知 Host 444、Nitro 停止 502、恢复 200
-    const unknown = await request(nginxPort, '/', { host: UNKNOWN_HOST })
+    // X04：未知 Host 444（多证据核验，避免把异常退出误判为 444）、Nitro 停止 502、恢复 200
+    const errorLogPath = join(nginxPrefix, 'logs', 'error.log')
+    const errorLogBefore = existsSync(errorLogPath) ? readFileSync(errorLogPath, 'utf8') : ''
+    const unknown = await request(nginxPort, '/', { host: UNKNOWN_HOST }, { secure: true })
+    assert.equal(unknown.connectionReset, true, 'Unknown host must be closed without HTTP response')
+    assert.equal(unknown.socketErrorCode, 'ECONNRESET')
     assert.equal(unknown.status, 444)
     assert.equal(unknown.body, '')
 
-    const sysRes = await request(nginxPort, '/system/index', { host: MAIN_HOST })
+    // 对照证据 1：同一 Nginx worker 仍存活且正常处理已绑定 Host 的请求
+    const nginxPid = Number(readFileSync(join(nginxPrefix, 'run', 'nginx.pid'), 'utf8').trim())
+    assert.equal(existsSync(`/proc/${nginxPid}`), true, 'Nginx master must still be alive after 444')
+    const stillAlive = await request(nginxPort, '/api/health', { host: MAIN_HOST }, { secure: true })
+    assert.equal(stillAlive.status, 200, 'Same Nginx listener must keep serving known hosts after 444')
+    // 对照证据 2：error.log 未出现 worker 崩溃 / signal / emerg / alert
+    const errorLogAfter = existsSync(errorLogPath) ? readFileSync(errorLogPath, 'utf8') : ''
+    const newErrorLines = errorLogAfter.slice(errorLogBefore.length)
+    assert.doesNotMatch(newErrorLines, /worker process \d+ exited on signal|\[emerg\]|\[alert\]/, 'Nginx worker must not crash on unknown host')
+
+    const sysRes = await request(nginxPort, '/system/index', { host: MAIN_HOST }, { secure: true })
     assert.equal(sysRes.status, 403, '/system/ must not fall through to Nuxt')
 
     const stopped = await stopNitro(prod)
     prod = null
-    const downRes = await request(nginxPort, '/', { host: MAIN_HOST })
+    const downRes = await request(nginxPort, '/', { host: MAIN_HOST }, { secure: true })
     assert.equal(downRes.status, 502)
-    const downMx = await request(nginxPort, '/mx/', { host: MAIN_HOST })
+    const downMx = await request(nginxPort, '/mx/', { host: MAIN_HOST }, { secure: true })
     assert.equal(downMx.status, 502)
 
     prod = await startNitro({ port: nitroPort, siteEnv: 'prod', extraEnv: { NUXT_SEO_TEST_ROUTES_ENABLED: 'true' } })
-    const recovered = await request(nginxPort, '/', { host: MAIN_HOST })
-    assertIsolated(recovered, { host: MAIN_HOST, path: '/', siteCode: 'main', routeKind: 'home', nginxLocationOverridesAddHeader: true })
+    const recovered = await request(nginxPort, '/', { host: MAIN_HOST }, { secure: true })
+    assertIsolated(recovered, { host: MAIN_HOST, path: '/', siteCode: 'main', routeKind: 'home', nginxNoindex: true })
     record('M332-X04', {
-      summary: '未知 Host 返回 444、/system/ 未落入 Nuxt、Nitro 停止时返回 502、同端口恢复后返回 200',
-      unknownHostStatus: unknown.status,
+      summary: '未知 Host 经 TCP RST + Nginx 存活对照 + error.log 无崩溃核验为 444；/system/ 403 未落入 Nuxt；Nitro 停止返回 502、同端口恢复后返回 200',
+      unknownHostEvidence: {
+        socketErrorCode: unknown.socketErrorCode,
+        nginxMasterAlive: true,
+        knownHostControlStatus: stillAlive.status,
+        newErrorLogHasCrash: false
+      },
       systemPathStatus: sysRes.status,
       nitroStop: stopped,
       downStatuses: { '/': downRes.status, '/mx/': downMx.status },
@@ -912,6 +1089,7 @@ http {
     const quitRes = spawnSync(NGINX_BIN, ['-p', nginxPrefix, '-c', 'conf/nginx.conf', '-s', 'quit'], { encoding: 'utf8' })
     assert.equal(quitRes.status, 0)
     await sleep(300)
+    assert.equal(existsSync(`/proc/${nginxPid}`), false, 'Nginx master process must exit cleanly')
     await stopMockApi()
     const finalStop = await stopNitro(prod)
     prod = null
@@ -926,19 +1104,36 @@ http {
   })
 })
 
-test('M3.3.2 阶段 A 收尾：输出结构化实测报告并清理临时目录', (t) => {
+test('M3.3.2 阶段 A 收尾：输出结构化实测报告并清理临时目录', () => {
   report.finishedAt = new Date().toISOString()
   report.cleanup.leftoverNitroProcesses = runningNitroPids()
+  const expectedCaseIds = [
+    'M332-N01', 'M332-L01',
+    'M332-S01', 'M332-S02', 'M332-S03', 'M332-S04', 'M332-S05', 'M332-S06',
+    'M332-P01', 'M332-P02', 'M332-P03',
+    'M332-X01', 'M332-X02', 'M332-X03', 'M332-X04'
+  ]
+  const missingCaseIds = expectedCaseIds.filter((id) => report.cases[id]?.status !== 'passed')
+  const runnerFailed = subtestStats.failed > 0
+  const allPassed = !runnerFailed
+    && missingCaseIds.length === 0
+    && report.cleanup.leftoverNitroProcesses.length === 0
+
   report.summary = {
-    total: Object.keys(report.cases).length,
+    total: expectedCaseIds.length,
+    recorded: Object.keys(report.cases).length,
     passed: Object.values(report.cases).filter((c) => c.status === 'passed').length,
-    failed: Object.values(report.cases).filter((c) => c.status === 'failed').length
+    failed: Object.values(report.cases).filter((c) => c.status === 'failed').length,
+    missingCaseIds,
+    subtests: { ...subtestStats },
+    allPassed
   }
   if (REPORT_JSON) writeFileSync(REPORT_JSON, JSON.stringify(report, null, 2))
-  console.log(`[M332-SUMMARY] ${report.summary.passed}/${report.summary.total} passed`)
-  if (report.summary.failed === 0 && report.cleanup.leftoverNitroProcesses.length === 0) {
-    console.log(`ALL_M332_ASSERTIONS_PASSED`)
+  console.log(`[M332-SUMMARY] cases=${report.summary.passed}/${report.summary.total} subtests=${subtestStats.total - subtestStats.failed}/${subtestStats.total} failed=${subtestStats.failed} missing=${missingCaseIds.length} leftover=${report.cleanup.leftoverNitroProcesses.length}`)
+  if (allPassed) {
+    console.log('ALL_M332_ASSERTIONS_PASSED')
   } else {
-    t.diagnostic(`Failed cases: ${report.summary.failed}, leftover PIDs: ${report.cleanup.leftoverNitroProcesses.length}`)
+    process.exitCode = 1
+    console.error(`[M332-FAIL] Failed subtests: ${subtestStats.failed}, missing/unpassed cases: ${missingCaseIds.join(',') || 'none'}, leftover PIDs: ${report.cleanup.leftoverNitroProcesses.length}`)
   }
 })
