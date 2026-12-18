@@ -1,24 +1,28 @@
 import { useRequestEvent } from '#app'
 
 const EXTERNAL_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/
+const PROTOCOL_RELATIVE_MX_RE = /^\/\/+(?=mx(?:[/?#]|$))/
 
 /**
  * 按站点请求前缀生成站内路径（纯函数，供 SSR / CSR / 单测共用）
  *
  * 规则：
- * 1. 外部 URL（http://、https://、//cdn、mailto:、tel: 等）与纯 hash（#section）原样返回，不添加 /mx
+ * 1. 外部 URL（http://、https://、//cdn、mailto:、tel: 等）与纯 hash（#section）原样返回，不添加 /mx；
+ *    但 //mx、//mx/...（段边界为 mx）视为误写的站内 MX 路径，剥离多余前导斜杠后走站内归一化
  * 2. 空路径或根路径 '/'：主站 / MX 独立域名为 '/'，MX 子路径为 '/mx/'
  * 3. query-only 输入（如 '?id=8'、'?id=8#spec'）：定位到【站点根路径】（'/?id=8' 或 '/mx/?id=8'），
  *    不会保留当前页面路径！若需在当前页面上仅修改 query，请使用 useRoute() + useRouter().replace({ query })
  * 4. 站内路径自动补齐当前入口前缀（MX 子路径为 /mx），已带 /mx 或 /mx/... 段前缀时不重复添加（/mxshop 不算）
- * 5. 完整保留 query 与 hash；非根路径去除末尾多余斜杠
+ * 5. 完整保留 query 与 hash；MX 根前缀统一为 '/mx/'，其余非根路径去除末尾多余斜杠
  */
 export const resolveSitePath = (requestBasePath: '' | '/mx', input: string): string => {
-  const raw = (input || '').trim()
-  if (!raw) {
+  const trimmed = (input || '').trim()
+  if (!trimmed) {
     return requestBasePath ? `${requestBasePath}/` : '/'
   }
-  if (raw.startsWith('#') || raw.startsWith('//') || EXTERNAL_SCHEME_RE.test(raw)) {
+  const isMxDoubleSlash = PROTOCOL_RELATIVE_MX_RE.test(trimmed)
+  const raw = isMxDoubleSlash ? trimmed.replace(PROTOCOL_RELATIVE_MX_RE, '/') : trimmed
+  if (raw.startsWith('#') || (!isMxDoubleSlash && raw.startsWith('//')) || EXTERNAL_SCHEME_RE.test(raw)) {
     return raw
   }
 
@@ -39,8 +43,8 @@ export const resolveSitePath = (requestBasePath: '' | '/mx', input: string): str
     return `${base || ''}/${suffix}`
   }
   normalized = normalized.replace(/\/+$/, '')
-  if (base && normalized === base) {
-    return `${base}/${suffix}`
+  if (normalized === '/mx') {
+    return `/mx/${suffix}`
   }
   const alreadyPrefixed = normalized === '/mx' || normalized.startsWith('/mx/')
   const fullPath = base && !alreadyPrefixed ? `${base}${normalized}` : normalized
