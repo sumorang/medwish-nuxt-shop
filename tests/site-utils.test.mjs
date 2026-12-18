@@ -11,6 +11,7 @@ const {
   normalizeHost,
   parseMxHosts,
   assertDevMxHosts,
+  assertMxHostConfig,
   normalizeSiteEnvironment,
   pickCanonicalSearch,
   resolvePageSeoTitle,
@@ -53,6 +54,87 @@ test('parseMxHosts + assertDevMxHosts: dev 环境拒绝非本地域名，staging
   assert.doesNotThrow(() => assertDevMxHosts(['mx.medwish.test', 'mx.localhost', 'localhost'], 'dev'))
   assert.doesNotThrow(() => assertDevMxHosts(['mx.medwish.com'], 'staging'))
   assert.doesNotThrow(() => assertDevMxHosts(['mx.medwish.com'], 'prod'))
+})
+
+test('M3.4.1 assertMxHostConfig: 全环境拒绝 MX Host 与主站白名单冲突及非法配置，放行独立域名', () => {
+  for (const environment of ['dev', 'staging', 'prod']) {
+    // dev 环境先触发本地域名限制，staging/prod 触发主站冲突，均拒绝启动
+    const envMainHost = { dev: 'localhost', staging: 'staging.medwish.com', prod: 'www.medwish.com' }[environment]
+    assert.throws(
+      () => assertMxHostConfig({ environment, mxAllowedHosts: [envMainHost] }),
+      /NUXT_MX_HOSTS/
+    )
+    // 即使 staging 环境误配 prod 主站域名，同样拒绝启动（跨环境主站域名保护）
+    assert.throws(
+      () => assertMxHostConfig({ environment, mxAllowedHosts: ['www.medwish.com'] }),
+      /NUXT_MX_HOSTS/
+    )
+    assert.throws(
+      () => assertMxHostConfig({ environment, mxAllowedHosts: ['medwish.com'] }),
+      /NUXT_MX_HOSTS/
+    )
+    // 规范化后冲突（大小写、端口、尾部点）
+    assert.throws(
+      () => assertMxHostConfig({ environment, mxAllowedHosts: ['WWW.Medwish.COM:443'] }),
+      /NUXT_MX_HOSTS/
+    )
+    // 通配符与主站域名重叠
+    assert.throws(
+      () => assertMxHostConfig({ environment, mxAllowedHosts: ['*.medwish.com'] }),
+      /NUXT_MX_HOSTS/
+    )
+    // 空配置合法（未启用 MX 独立域名，仅使用主站 /mx 子路径）
+    assert.doesNotThrow(() => assertMxHostConfig({ environment, mxAllowedHosts: [] }))
+    assert.throws(
+      () => assertMxHostConfig({ environment, mxAllowedHosts: ['https://mx.medwish.com'] }),
+      /Invalid NUXT_MX_HOSTS/
+    )
+    // 合法 MX 独立域名不冲突
+    assert.doesNotThrow(() =>
+      assertMxHostConfig({ environment: environment === 'dev' ? 'dev' : environment, mxAllowedHosts: environment === 'dev' ? ['mx.localhost'] : ['mx.medwish.com', 'mexico.medwish.mx'] })
+    )
+  }
+  // dev 环境仍拒绝非本地域名
+  assert.throws(
+    () => assertMxHostConfig({ environment: 'dev', mxAllowedHosts: ['mx.medwish.com'] }),
+    /only allows localhost/
+  )
+})
+
+test('M3.4.1 resolveSiteContext: 主站 Host、MX 子路径、MX 独立域名与未知 Host /mx 识别边界', () => {
+  const base = { environment: 'prod', canonicalOrigin: 'https://www.medwish.com', extraMxHosts: ['mx.medwish.com'] }
+
+  // 1. 正常主站 Host
+  const main = resolveSiteContext({ ...base, host: 'www.medwish.com', url: '/product-solution' })
+  assert.equal(main.siteCode, 'main')
+  assert.equal(main.matchedBy, 'main-host')
+  assert.equal(main.requestBasePath, '')
+  assert.equal(main.isTrustedHost, true)
+  assert.equal(main.canonicalUrl, 'https://www.medwish.com/product-solution')
+
+  // 2. 合法 MX 子路径（主站 Host + /mx/*）
+  const mxSubPath = resolveSiteContext({ ...base, host: 'www.medwish.com', url: '/mx/product-solution' })
+  assert.equal(mxSubPath.siteCode, 'mx')
+  assert.equal(mxSubPath.matchedBy, 'mx-path')
+  assert.equal(mxSubPath.requestBasePath, '/mx')
+  assert.equal(mxSubPath.logicalPath, '/product-solution')
+  assert.equal(mxSubPath.isTrustedHost, true)
+  assert.equal(mxSubPath.canonicalUrl, 'https://www.medwish.com/mx/product-solution')
+
+  // 3. 合法 MX 独立域名（含 /mx 物理路径时仍按 MX 独立域名处理）
+  const mxDomain = resolveSiteContext({ ...base, host: 'mx.medwish.com', url: '/product-solution' })
+  assert.equal(mxDomain.siteCode, 'mx')
+  assert.equal(mxDomain.matchedBy, 'mx-host')
+  assert.equal(mxDomain.requestBasePath, '')
+  assert.equal(mxDomain.isTrustedHost, true)
+  assert.equal(mxDomain.canonicalUrl, 'https://www.medwish.com/mx/product-solution')
+
+  // 4. 未知 Host 请求 /mx：标记为不可信 Host，robots 为 noindex（Canonical 输出由 useSiteSeo 按 isTrustedHost 抑制）
+  const unknownMx = resolveSiteContext({ ...base, host: 'unknown.example.com', url: '/mx/product-solution' })
+  assert.equal(unknownMx.siteCode, 'mx')
+  assert.equal(unknownMx.matchedBy, 'mx-path')
+  assert.equal(unknownMx.isTrustedHost, false)
+  assert.equal(unknownMx.robotsDirective, 'noindex, nofollow')
 })
 
 test('normalizeSiteEnvironment: 合法值原样返回，空值按 NODE_ENV 回退，非法值抛错', () => {

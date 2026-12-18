@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { extractSiteState, httpRequest, startNitroServer } from './helpers/http.mjs'
+import { extractSiteState, extractTestId as extractTestIdFromHtml, httpRequest, startNitroServer } from './helpers/http.mjs'
 import {
   assertHeadContract,
   assertHeadTimeline,
@@ -581,6 +581,11 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
       assert.deepEqual(hydrated, ssrSnap, 'C5-c SSR and hydrated 12-key head must match')
       const timeline = await browser.evalInPage(`window.__headTimeline`)
       assertHeadTimeline(timeline, expected, 'C5-c-timeline')
+      await assertNoVueWarnings('C5-c-500-hydrated')
+      const ssrErrorContext = extractTestIdFromHtml(raw.body, 'error-site-context')
+      const hydratedErrorContext = await browser.evalInPage(`document.querySelector('[data-testid="error-site-context"]')?.textContent ?? ''`)
+      assert.ok(ssrErrorContext, 'C5-c SSR HTML must contain error-site-context')
+      assert.equal(hydratedErrorContext.trim(), ssrErrorContext.trim(), 'C5-c hydrated 500 error-site-context must equal SSR output')
     })
 
     // =========================================================================
@@ -674,7 +679,6 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
         { url: 'http://mx.medwish.test/site-only', host: 'mx.medwish.test', path: '/site-only', siteCode: 'mx', routeKind: 'site-only', status: 200 },
         { url: 'http://mx.medwish.test/non-exist-mx', host: 'mx.medwish.test', path: '/non-exist-mx', siteCode: 'mx', routeKind: '404', status: 404 }
       ]
-      const eKnownBodyMismatches = []
       for (const entry of entries) {
         const ssr = await httpRequest(server.port, entry.path, { host: entry.host })
         assert.equal(ssr.status, entry.status, `E ${entry.url} SSR status`)
@@ -688,15 +692,25 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
         const hydrated = await assertBrowserHead(browser, expected, `E-hydrated ${entry.path}`)
         assert.deepEqual(hydrated, ssrSnap, `E ${entry.host}${entry.path} hydrated head must deep-equal SSR head`)
 
-        const warnings = await browser.evalInPage(`window.__vueWarnings`)
-        const headRelated = warnings.filter((w) => /<head|<title|canonical|og:|twitter:|robots|useSiteSeo/i.test(w))
-        assert.deepEqual(headRelated, [], `E ${entry.url} must not produce any Head/SEO hydration warnings`)
-        if (warnings.length > 0) {
-          // /ssr-test 的 requestSiteContext 服务端 JSON 与客户端占位文本不同、404 错误页存在 M2 既有 body hydration mismatch（非 M3.3 引入）
-          eKnownBodyMismatches.push({ url: entry.url, warnings })
+        // M3.4.1 起业务页面与 404/500 错误页出现任何 Vue Hydration mismatch 均直接失败；
+        // /ssr-test 为 M2 调试页，其 appStore 随机 instanceId 属既有调试状态（不在本次 error.vue 修复范围），仅断言无 Head/SEO 警告。
+        if (entry.path === '/ssr-test') {
+          const warnings = await browser.evalInPage(`window.__vueWarnings`)
+          const headRelated = warnings.filter((w) => /<head|<title|canonical|og:|twitter:|robots|useSiteSeo/i.test(w))
+          assert.deepEqual(headRelated, [], `E ${entry.url} must not produce any Head/SEO hydration warnings`)
+        } else {
+          await assertNoVueWarnings(`E-hydrated ${entry.url}`)
+        }
+        if (entry.status === 404) {
+          const ssrErrorContext = extractTestIdFromHtml(ssr.body, 'error-site-context')
+          const hydratedErrorContext = await browser.evalInPage(`document.querySelector('[data-testid="error-site-context"]')?.textContent ?? ''`)
+          assert.ok(ssrErrorContext, `E ${entry.url} SSR HTML must contain error-site-context`)
+          assert.equal(hydratedErrorContext.trim(), ssrErrorContext.trim(), `E ${entry.url} hydrated error-site-context must equal SSR output`)
+          const parsedContext = JSON.parse(ssrErrorContext)
+          assert.equal(parsedContext.siteCode, entry.siteCode, `E ${entry.url} error-site-context siteCode`)
         }
       }
-      t.diagnostic(`E Head/SEO hydration warnings = 0; known M2 body hydration notes: ${JSON.stringify(eKnownBodyMismatches)}`)
+      t.diagnostic('E Head/SEO hydration warnings = 0; body hydration warnings = 0 (including 404 error pages)')
     })
   })
 })

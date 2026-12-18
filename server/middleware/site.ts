@@ -1,7 +1,7 @@
 import { getRequestHeader, getRequestURL, sendRedirect, setHeader } from 'h3'
 import { useRuntimeConfig } from 'nitropack/runtime'
 import {
-  assertDevMxHosts,
+  assertMxHostConfig,
   isNuxtInternalPath,
   normalizeSiteEnvironment,
   parseMxHosts,
@@ -13,7 +13,7 @@ import type { SiteEnvironment } from '~/types'
  * Nitro 进程启动时解析一次运行时配置（useRuntimeConfig() 在模块初始化时已完成 applyEnv 并深冻结）：
  * - NUXT_PUBLIC_SITE_ENV 优先；兼容别名 NUXT_SITE_ENV 仅在启动时显式设置时生效，不覆盖首选变量
  * - 完整 MX Host 白名单合并 runtimeConfig.public.mxAllowedHosts（Nitro 会将启动环境变量赋入）与所有 MX 环境变量别名
- * - 统一依据最终 siteEnv 执行 assertDevMxHosts：dev 环境注入正式 MX 域名时直接抛错，进程启动失败（fail-fast）
+ * - 统一依据最终 siteEnv 执行 assertMxHostConfig：dev 注入正式 MX 域名，或 staging/prod 中 MX Host 与主站白名单冲突时直接抛错，进程启动失败（fail-fast）
  */
 const STARTUP_CONFIG = useRuntimeConfig()
 const STARTUP_SITE_ENV: SiteEnvironment = normalizeSiteEnvironment(
@@ -27,7 +27,10 @@ const STARTUP_MX_HOSTS: string[] = [
     ...parseMxHosts(process.env.NUXT_MX_ALLOWED_HOSTS)
   ])
 ]
-assertDevMxHosts(STARTUP_MX_HOSTS, STARTUP_SITE_ENV)
+assertMxHostConfig({
+  environment: STARTUP_SITE_ENV,
+  mxAllowedHosts: STARTUP_MX_HOSTS
+})
 
 /**
  * 站点识别中间件（服务端，每请求独立执行）

@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import type { ProxyOptions } from 'vite'
 import type { SiteEnvironment } from './types'
 import { DEFAULT_CANONICAL_ORIGIN } from './config/sites'
-import { assertDevMxHosts, normalizeSiteEnvironment, parseMxHosts } from './utils/site'
+import { assertMxHostConfig, normalizeSiteEnvironment, parseMxHosts } from './utils/site'
 import { assertLegacyMxPagesRemoved, assertResolvedMxRoutes, cloneMxRoutes } from './config/mx-routes'
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)))
@@ -29,7 +29,7 @@ const mxAllowedHosts = parseMxHosts(
   || process.env.NUXT_MX_HOSTS
   || process.env.NUXT_MX_ALLOWED_HOSTS
 )
-assertDevMxHosts(mxAllowedHosts, siteEnv)
+assertMxHostConfig({ environment: siteEnv, mxAllowedHosts })
 
 if (publicApiBase !== API_PROXY_PREFIX) {
   throw new Error(`[nuxt.config] public.apiBase must be "${API_PROXY_PREFIX}", got "${publicApiBase}"`)

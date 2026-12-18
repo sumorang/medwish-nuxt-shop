@@ -193,15 +193,22 @@ export const normalizeSiteEnvironment = (
  * 解析 NUXT_MX_HOSTS / NUXT_MX_ALLOWED_HOSTS 环境变量
  * 兼容 JSON 数组字符串（如 ["mx.example.com"]）与逗号分隔字符串；统一小写、去端口与尾部点。
  */
+const parseMxHostItem = (item: unknown): string => {
+  if (typeof item !== 'string') {
+    throw new Error(`[site] Invalid NUXT_MX_HOSTS entry (expected string): ${String(item)}`)
+  }
+  if (/:\/\/|[/\\]/.test(item)) {
+    throw new Error(`[site] Invalid NUXT_MX_HOSTS entry (must be a hostname, not a URL): ${item}`)
+  }
+  return normalizeHost(item)
+}
+
 export const parseMxHosts = (raw: string | readonly unknown[] | undefined | null): string[] => {
   if (!raw) return []
   if (Array.isArray(raw)) {
     const hosts = new Set<string>()
     for (const item of raw) {
-      if (typeof item !== 'string') {
-        throw new Error(`[site] Invalid NUXT_MX_HOSTS entry (expected string): ${String(item)}`)
-      }
-      const host = normalizeHost(item)
+      const host = parseMxHostItem(item)
       if (host) hosts.add(host)
     }
     return [...hosts]
@@ -224,31 +231,69 @@ export const parseMxHosts = (raw: string | readonly unknown[] | undefined | null
   }
   const hosts = new Set<string>()
   for (const item of items) {
-    if (typeof item !== 'string') {
-      throw new Error(`[site] Invalid NUXT_MX_HOSTS entry (expected string): ${String(item)}`)
-    }
-    const host = normalizeHost(item)
+    const host = parseMxHostItem(item)
     if (host) hosts.add(host)
   }
   return [...hosts]
 }
 
+const normalizeWildcardPattern = (host: string): RegExp => {
+  const escaped = host.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^.]+')
+  return new RegExp(`^${escaped}$`, 'i')
+}
+
+const hostsOverlap = (normalizedMx: string, mainHost: string): boolean => {
+  const normalizedMain = normalizeHost(mainHost)
+  if (normalizedMx === normalizedMain) return true
+  if (normalizedMx.includes('*') && normalizeWildcardPattern(normalizedMx).test(normalizedMain)) return true
+  if (normalizedMain.includes('*') && normalizeWildcardPattern(normalizedMain).test(normalizedMx)) return true
+  return false
+}
+
+const isDevLocalMxHost = (normalizedHost: string): boolean =>
+  normalizedHost === 'localhost'
+  || normalizedHost.endsWith('.localhost')
+  || normalizedHost.endsWith('.test')
+
+/**
+ * 全环境（dev / staging / prod）校验 MX Host 配置：
+ * - 允许为空（表示未启用 MX 独立域名，仅使用主站 /mx 子路径）；
+ * - 非空时校验格式合法（拒绝 URL、非法字符，并规范化大小写/端口/尾部点）；
+ * - dev 环境仅允许 localhost / *.localhost / *.test；
+ * - 任何环境下 MX Host 均不得与主站白名单重叠（含精确匹配与通配符），防止配置错误静默劫持主站。
+ */
+export const assertMxHostConfig = (options: {
+  environment: SiteEnvironment
+  mainAllowedHosts?: readonly string[]
+  mxAllowedHosts: readonly string[]
+}): void => {
+  const { environment, mxAllowedHosts } = options
+  if (mxAllowedHosts.length === 0) return
+  const normalizedHosts = parseMxHosts(mxAllowedHosts)
+  if (environment === 'dev') {
+    const invalid = normalizedHosts.filter((host) => !isDevLocalMxHost(host))
+    if (invalid.length > 0) {
+      throw new Error(
+        `[site] NUXT_MX_HOSTS in dev environment only allows localhost, *.localhost or *.test hosts, got: ${invalid.join(', ')}`
+      )
+    }
+  }
+  const mainHosts = options.mainAllowedHosts
+    ?? Object.values(DEFAULT_SITE_DEFINITIONS.main.allowedHosts).flat()
+  const conflicts = normalizedHosts.filter((mxHost) =>
+    mainHosts.some((mainHost) => hostsOverlap(mxHost, mainHost))
+  )
+  if (conflicts.length > 0) {
+    throw new Error(
+      `[site] NUXT_MX_HOSTS conflicts with main site allowed hosts in ${environment} environment: ${conflicts.join(', ')}`
+    )
+  }
+}
+
 /** 校验 dev 环境追加的 MX Host 白名单仅允许本地测试域名（localhost / *.localhost / *.test） */
 export const assertDevMxHosts = (hosts: readonly string[], environment: SiteEnvironment): void => {
   if (environment !== 'dev') return
-  const invalid = hosts.filter((host) => {
-    const normalized = normalizeHost(host)
-    return !(
-      normalized === 'localhost'
-      || normalized.endsWith('.localhost')
-      || normalized.endsWith('.test')
-    )
-  })
-  if (invalid.length > 0) {
-    throw new Error(
-      `[site] NUXT_MX_HOSTS in dev environment only allows localhost, *.localhost or *.test hosts, got: ${invalid.join(', ')}`
-    )
-  }
+  assertMxHostConfig({ environment, mainAllowedHosts: [], mxAllowedHosts: hosts })
 }
 
 /**

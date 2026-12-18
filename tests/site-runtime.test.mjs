@@ -268,4 +268,73 @@ test('M2.5.2.1 运行时 dev MX Host 白名单校验：启动 Nitro 时按最终
       /NUXT_MX_HOSTS in dev environment only allows localhost/
     )
   })
+
+  await t.test('M3.4.1 staging 环境 NUXT_MX_HOSTS 与主站 Host 冲突：拒绝启动（fail-fast）', async () => {
+    for (const conflictHost of ['staging.medwish.com', 'www.medwish.com', 'WWW.Medwish.COM:443']) {
+      const normalizedConflict = conflictHost.toLowerCase().replace(/:\d+$/, '')
+      const { code, logs } = await expectNitroStartupFailure(
+        { NUXT_PUBLIC_SITE_ENV: 'staging', NUXT_MX_HOSTS: conflictHost },
+        /NUXT_MX_HOSTS conflicts with main site allowed hosts in staging environment/
+      )
+      assert.notEqual(code, 0, `staging conflict ${conflictHost} must exit non-zero`)
+      assert.ok(logs.includes(normalizedConflict), `startup error log must include conflicting host ${normalizedConflict}`)
+    }
+  })
+
+  await t.test('M3.4.1 prod 环境 NUXT_MX_HOSTS 与主站 Host 冲突：拒绝启动（fail-fast）', async () => {
+    for (const conflictHost of ['www.medwish.com', 'medwish.com', '*.medwish.com']) {
+      const { code } = await expectNitroStartupFailure(
+        { NUXT_PUBLIC_SITE_ENV: 'prod', NUXT_MX_HOSTS: conflictHost },
+        /NUXT_MX_HOSTS conflicts with main site allowed hosts in prod environment/
+      )
+      assert.notEqual(code, 0, `prod conflict ${conflictHost} must exit non-zero`)
+    }
+  })
+
+  await t.test('M3.4.1 NUXT_MX_HOSTS 配置非法格式时拒绝启动（fail-fast）', async () => {
+    for (const environment of ['staging', 'prod']) {
+      await expectNitroStartupFailure(
+        { NUXT_PUBLIC_SITE_ENV: environment, NUXT_MX_HOSTS: 'https://mx.medwish.com' },
+        /Invalid NUXT_MX_HOSTS/
+      )
+    }
+  })
+
+  await t.test('M3.4.1 正常主站 Host、合法 MX 子路径、合法 MX 独立域名与未知 Host /mx 请求行为', async (st) => {
+    const server = await startNitroServer({ NUXT_PUBLIC_SITE_ENV: 'prod', NUXT_MX_HOSTS: 'mx.medwish.com' })
+    st.after(async () => server.stop())
+
+    // 正常主站 Host
+    const mainRes = await httpRequest(server.port, '/site-only', { host: 'www.medwish.com' })
+    assert.equal(mainRes.status, 200)
+    assert.equal(mainRes.headers['x-robots-tag'], undefined)
+    assert.equal(extractSiteState(mainRes.body).siteCode, 'main')
+
+    // 合法 MX 子路径
+    const mxPathRes = await httpRequest(server.port, '/mx/', { host: 'www.medwish.com' })
+    assert.equal(mxPathRes.status, 200)
+    assert.equal(mxPathRes.headers['x-robots-tag'], undefined)
+    const mxPathState = extractSiteState(mxPathRes.body)
+    assert.equal(mxPathState.siteCode, 'mx')
+    assert.equal(mxPathState.requestBasePath, '/mx')
+    assert.equal(mxPathState.logicalPath, '/')
+
+    // 合法 MX 独立域名
+    const mxDomainRes = await httpRequest(server.port, '/', { host: 'mx.medwish.com' })
+    assert.equal(mxDomainRes.status, 200)
+    assert.equal(mxDomainRes.headers['x-robots-tag'], undefined)
+    const mxDomainState = extractSiteState(mxDomainRes.body)
+    assert.equal(mxDomainState.siteCode, 'mx')
+    assert.equal(mxDomainState.matchedBy, 'mx-host')
+    assert.equal(mxDomainState.requestBasePath, '')
+
+    // 未知 Host 请求 /mx：不串站、不输出 Canonical、强制 noindex
+    const unknownMxRes = await httpRequest(server.port, '/mx/', { host: 'evil.example.com' })
+    assert.equal(unknownMxRes.status, 200)
+    assert.equal(unknownMxRes.headers['x-robots-tag'], 'noindex, nofollow')
+    assert.doesNotMatch(unknownMxRes.body, /<link rel="canonical"/)
+    const unknownMxState = extractSiteState(unknownMxRes.body)
+    assert.equal(unknownMxState.siteCode, 'mx')
+    assert.equal(unknownMxState.isTrustedHost, false)
+  })
 })

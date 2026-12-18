@@ -113,21 +113,23 @@ definePageMeta({
 })
 
 const route = useRoute()
-const { site } = useSite()
+const { site, requestContext } = useSite()
 const { sitePath } = useSitePath()
-const requestSiteContext = import.meta.server ? useRequestEvent()?.context?.site : undefined
-const siteContextText = requestSiteContext
-  ? JSON.stringify({
-      siteId: requestSiteContext.siteId,
-      siteCode: requestSiteContext.siteCode,
-      matchedBy: requestSiteContext.matchedBy,
-      requestBasePath: requestSiteContext.requestBasePath,
-      logicalPath: requestSiteContext.logicalPath,
-      isTrustedHost: requestSiteContext.isTrustedHost,
-      canonicalUrl: requestSiteContext.canonicalUrl,
-      robotsDirective: requestSiteContext.robotsDirective ?? null
-    })
-  : '（SSR 阶段输出）'
+const siteContextText = computed(() => {
+  const context = requestContext.value
+  return context
+    ? JSON.stringify({
+        siteId: context.siteId,
+        siteCode: context.siteCode,
+        matchedBy: context.matchedBy,
+        requestBasePath: context.requestBasePath,
+        logicalPath: context.logicalPath,
+        isTrustedHost: context.isTrustedHost,
+        canonicalUrl: context.canonicalUrl,
+        robotsDirective: context.robotsDirective ?? null
+      })
+    : JSON.stringify({ siteCode: 'unknown' })
+})
 const { device, realWidth, isPc, initialType, changedAfterMount } = useDevice()
 const appStore = useAppStore()
 

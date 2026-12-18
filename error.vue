@@ -81,18 +81,21 @@ useSeoMeta({
   twitterDescription: errorDescription
 })
 
-const requestSiteContext = import.meta.server ? useRequestEvent()?.context?.site : undefined
-const siteContextText = requestSiteContext
-  ? JSON.stringify({
-      siteId: requestSiteContext.siteId,
-      siteCode: requestSiteContext.siteCode,
-      matchedBy: requestSiteContext.matchedBy,
-      requestBasePath: requestSiteContext.requestBasePath,
-      logicalPath: requestSiteContext.logicalPath,
-      isTrustedHost: requestSiteContext.isTrustedHost,
-      canonicalUrl: requestSiteContext.canonicalUrl,
-      robotsDirective: requestSiteContext.robotsDirective ?? null,
-      legacyBasePath: site.value.basePath
-    })
-  : '（SSR 阶段输出）'
+// 基于请求级 useState('request-site-context') 派生，SSR 与客户端水合首帧读取同一份序列化数据
+const siteContextText = computed(() => {
+  const context = requestContext.value
+  return context
+    ? JSON.stringify({
+        siteId: context.siteId,
+        siteCode: context.siteCode,
+        matchedBy: context.matchedBy,
+        requestBasePath: context.requestBasePath,
+        logicalPath: context.logicalPath,
+        isTrustedHost: context.isTrustedHost,
+        canonicalUrl: context.canonicalUrl,
+        robotsDirective: context.robotsDirective ?? null,
+        legacyBasePath: site.value.basePath
+      })
+    : JSON.stringify({ siteCode: 'unknown' })
+})
 </script>
