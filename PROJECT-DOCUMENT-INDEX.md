@@ -1,8 +1,8 @@
 # Medwish Nuxt Shop 项目文档索引
 
 > **用途**：帮助开发人员快速判断“当前应该看哪份文件、哪份仅作历史参考、哪些文档当前仓库并未收录”。
-> **索引基线**：`6b2933bc38db0e3f5a37c8748992353920dee829`（M3.4-0.1 修订前 HEAD，本地分支 `hub-develop` 跟踪 `github/develop`）。
-> **收录范围**：经 `git ls-files "*.md"` 与磁盘双重核对，当前仓库**实际存在 20 份 Markdown 文档**（含本索引）。
+> **索引基线**：`7b65fdcbdfb905ce0ad26f7e4e1f05c0a79a270d`（M3.4-0.1.1 修订前 HEAD，本地分支 `hub-develop` 跟踪 `github/develop`）。
+> **收录范围**：经 `git ls-files "*.md"` 与磁盘双重核对，当前 Git 已跟踪 **21 份 Markdown 文档（含本索引自身）**。此外，工作区存在 1 份未跟踪文件 `M3.4-0.1-INDEPENDENT-REVIEW-REPORT.md`（Kimi 3 独立审查报告，见 §3 说明），若计入工作区共 22 份；本索引按 Git 已跟踪的 21 份分类列出。
 > **维护规则**：历史文档不删除、不重命名、不移动；已被替代或处于候选状态的文档**不得作为新任务的实施依据**。
 
 ---
@@ -41,6 +41,10 @@
 | [README.md](./README.md) | **现行项目工程说明**：Node 24.24.0 / pnpm 9.15.0、脚本、目录结构、多站点与 SEO 开发规范 | 更新至 `4cfa5fa` | **必须引用**：本地环境与日常开发入口 |
 | [TEST-REPORT.md](./TEST-REPORT.md) | **现行自动化测试说明**：`tests/run-all.mjs` 套件结构与历史执行记录 | 更新至 `50775e9`（注：Stage B 最新 `test:site` 为 **80/80**，以 Stage B 报告为准） | **必须引用**：新增测试须登记并接入 `run-all.mjs` |
 
+| [PROJECT-DOCUMENT-INDEX.md](./PROJECT-DOCUMENT-INDEX.md) | **项目文档总索引（本文件）**：维护 21 份文档的分类、效力与 Commit 基准 | 随 M3.4-0.1.1 更新 | **导航入口**：不确定看哪份文件时先查本索引 |
+
+> **21 份已跟踪文档分类合计**：§1（含本索引）6 份 + §2（2 份）+ §3（3 份）+ §4（1 份）+ §5（8 份）+ §6 候选稿（1 份）= **21 份**。
+
 ---
 
 ## 2. 已完成阶段方案（已实施，供理解架构与边界）
@@ -60,7 +64,7 @@
 | [M3.3.2-STAGE-B-ACCEPTANCE-REPORT.md](./M3.3.2-STAGE-B-ACCEPTANCE-REPORT.md) | Windows 干净目录 Node 24 契约验证（`4cfa5fa`、`60502d2`） | `.nvmrc`/`engines`/`packageManager` 统一；`typecheck`、`build`、`test:site` **80/80** 通过；Node 20/26 拒绝安装 | **非** Linux/Nginx/Chromium 14/14 部署验收；未变更生产服务器 |
 | [M3.3.2-STAGE-B-INDEPENDENT-RETEST-REPORT.md](./M3.3.2-STAGE-B-INDEPENDENT-RETEST-REPORT.md) | Kimi 3 独立黑盒复测（入库 `e447646`） | **PASS WITH LIMITATIONS**：`typecheck`/`build`/`test:site` 80/80 通过；Node 20 拒绝通过 | Node 26 拒绝测试**未执行**；未做 WSL2/生产回归；未访问真实后端；发现 `.npmrc` 未持久化 `engine-strict=true` |
 
-> **外部未入库报告说明**：Kimi 3 对 M3.4-0 总计划的独立复核意见目前仅存在于评审对话/附件渠道，**尚未作为文件提交至 Git 仓库**，不得虚构为已入库正式文件。
+> **Kimi 3 对 M3.4-0.1 的独立审查报告归档状态**：`M3.4-0.1-INDEPENDENT-REVIEW-REPORT.md`（审查 Commit `7b65fdc`，总体结论 **PASS WITH LIMITATIONS**，提出 I-01/I-02 及 11 项 P2 细节）已随本次任务提供至**本地工作区**，但截至本次提交前在 Git 中处于 **Untracked（未跟踪）** 状态。按任务边界要求，本阶段不修改、不覆盖该报告，也不擅自将其纳入本次提交；索引将其列为“本地已提供、GitHub 待归档”的审查依据，不虚构为已入库正式文件。
 
 ---
 
@@ -68,7 +72,7 @@
 
 | 文档 | 当前状态 | 内容范围 | 生效条件 |
 |---|---|---|---|
-| [M3.4-BUSINESS-MIGRATION-PLAN.md](./M3.4-BUSINESS-MIGRATION-PLAN.md) | **M3.4-0.1 修订版，待 ChatGPT 审查、Kimi 3 复核、负责人批准** | 旧商城审计复核、F3 `//mx/` 根因与修复规则、`PRIVATE_FIRST_SEGMENTS` 分类、登录态待确认链路、统一 P0/P1/P2 风险、首批 B1（公共布局 + 11 静态页）方案、TBD-01~11 | 经 ChatGPT 审查 + Kimi 3 独立复核 + 项目负责人书面批准后，方可启动 B1 |
+| [M3.4-BUSINESS-MIGRATION-PLAN.md](./M3.4-BUSINESS-MIGRATION-PLAN.md) | **M3.4-0.1.1 修订版，待 ChatGPT 审查、Kimi 3 复核确认、负责人批准** | 已按 `M3.4-0.1-INDEPENDENT-REVIEW-REPORT.md` 修正 `PRIVATE_FIRST_SEGMENTS` 17 项实际规则与覆盖分类（I-01）、`sitePath`/`mx-routes`/旧静态页文件名等 11 项细节；含 F3 `//mx/` 修复规则、登录态待确认链路、统一 P0/P1/P2 风险、首批 B1（公共布局 + 11 静态页）方案、TBD-01~11 | 经 ChatGPT 审查 + Kimi 3 复核确认 + 项目负责人书面批准后，方可启动前置任务或 B1 |
 
 ---
 
@@ -93,7 +97,8 @@
 |---|---|---|---|
 | [M3.3-SPA-SEO-TEST-PLAN-FINAL-APPROVED-CANDIDATE.md](./M3.3-SPA-SEO-TEST-PLAN-FINAL-APPROVED-CANDIDATE.md) | 历史批准候选稿 | 自称“最终批准候选稿”（基线 `477dc28`），实际 M3.3 已按修订方案在 `c7328e2` 落地 | **仅存档**，不再作为新测试任务依据 |
 | Stage C 生产切换 | 待执行任务（无独立文档） | 未获执行批准，未编制独立 Cutover 文件 | 引用 `M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md`；执行前须单独编制 Cutover 清单并获负责人批准 |
-| M3.4-0.2（F3 `//mx/` 修复）、`vue-tsc`、M3.4-B1 | 待批准任务 | 方案已写入 `M3.4-BUSINESS-MIGRATION-PLAN.md` | 等待 ChatGPT 审查、Kimi 3 复核及负责人批准 |
+| M3.4-0.2（F3 `//mx/` 修复）、`vue-tsc`（独立任务）、M3.4-B1 | 待批准任务 | 方案已写入 `M3.4-BUSINESS-MIGRATION-PLAN.md`；Kimi 3 建议 F3 与 `vue-tsc` 拆分，`vue-tsc` 先建存量错误基线 | 等待 ChatGPT 审查、Kimi 3 复核确认及负责人批准 |
+| `M3.4-0.1-INDEPENDENT-REVIEW-REPORT.md` | 待归档审查报告 | 本地工作区已提供（Untracked），本阶段按边界不修改、不提交 | 由项目负责人决定是否单独提交归档 |
 | TBD-01 ~ TBD-11 | 待确认事项 | 集中于 `M3.4-BUSINESS-MIGRATION-PLAN.md` §8 | 由负责人协调后端/ChatGPT 逐项闭环 |
 
 ---
