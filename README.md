@@ -7,6 +7,17 @@ Medwish 电商网站 Nuxt SSR 改造项目 - 独立 Nuxt 3 SSR 应用（Phase 1 
 
 ---
 
+## 项目文档入口
+
+开始任何新任务前，请先阅读 [PROJECT-DOCUMENT-INDEX.md](./PROJECT-DOCUMENT-INDEX.md)（项目文档总索引，含全部 25 份 Markdown 的效力、阶段与引用规则）。常用文档：
+
+- SEO 唯一现行批准方案：[M3-SEO-IMPLEMENTATION-PLAN-FINAL-APPROVED.md](./docs/architecture/seo/M3-SEO-IMPLEMENTATION-PLAN-FINAL-APPROVED.md)
+- M3.4 业务迁移计划（B1 尚未获准启动）：[M3.4-BUSINESS-MIGRATION-PLAN.md](./docs/plans/business-migration/M3.4-BUSINESS-MIGRATION-PLAN.md)
+- 自动化测试与历史实测记录：[TEST-REPORT.md](./docs/testing/TEST-REPORT.md)
+- 部署验收方案：[M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md](./docs/plans/deployment/M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md)
+
+---
+
 ## 技术栈与版本
 
 | 项 | 版本 | 说明 |
