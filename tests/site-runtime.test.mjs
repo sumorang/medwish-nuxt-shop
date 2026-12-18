@@ -282,12 +282,24 @@ test('M2.5.2.1 运行时 dev MX Host 白名单校验：启动 Nitro 时按最终
   })
 
   await t.test('M3.4.1 prod 环境 NUXT_MX_HOSTS 与主站 Host 冲突：拒绝启动（fail-fast）', async () => {
-    for (const conflictHost of ['www.medwish.com', 'medwish.com', '*.medwish.com']) {
+    for (const conflictHost of ['www.medwish.com', 'medwish.com']) {
       const { code } = await expectNitroStartupFailure(
         { NUXT_PUBLIC_SITE_ENV: 'prod', NUXT_MX_HOSTS: conflictHost },
         /NUXT_MX_HOSTS conflicts with main site allowed hosts in prod environment/
       )
       assert.notEqual(code, 0, `prod conflict ${conflictHost} must exit non-zero`)
+    }
+  })
+
+  await t.test('M3.4.2 任意环境配置通配符 MX Host：构建/启动阶段明确拒绝（fail-fast，不再静默失效）', async () => {
+    for (const environment of ['staging', 'prod']) {
+      for (const wildcardHost of ['*', '*.medwish.com', '*medwish.com', '*.mx.medwish.com']) {
+        const { code } = await expectNitroStartupFailure(
+          { NUXT_PUBLIC_SITE_ENV: environment, NUXT_MX_HOSTS: wildcardHost },
+          /wildcards are not supported/
+        )
+        assert.notEqual(code, 0, `${environment} wildcard ${wildcardHost} must exit non-zero`)
+      }
     }
   })
 
@@ -319,14 +331,16 @@ test('M2.5.2.1 运行时 dev MX Host 白名单校验：启动 Nitro 时按最终
     assert.equal(mxPathState.requestBasePath, '/mx')
     assert.equal(mxPathState.logicalPath, '/')
 
-    // 合法 MX 独立域名
-    const mxDomainRes = await httpRequest(server.port, '/', { host: 'mx.medwish.com' })
-    assert.equal(mxDomainRes.status, 200)
-    assert.equal(mxDomainRes.headers['x-robots-tag'], undefined)
-    const mxDomainState = extractSiteState(mxDomainRes.body)
-    assert.equal(mxDomainState.siteCode, 'mx')
-    assert.equal(mxDomainState.matchedBy, 'mx-host')
-    assert.equal(mxDomainState.requestBasePath, '')
+    // 合法 MX 独立域名（请求带大写/端口/尾点时，经 normalizeHost 后仍精确命中）
+    for (const mxRequestHost of ['mx.medwish.com', 'MX.MEDWISH.COM:443', 'mx.medwish.com.']) {
+      const mxDomainRes = await httpRequest(server.port, '/', { host: mxRequestHost })
+      assert.equal(mxDomainRes.status, 200)
+      assert.equal(mxDomainRes.headers['x-robots-tag'], undefined)
+      const mxDomainState = extractSiteState(mxDomainRes.body)
+      assert.equal(mxDomainState.siteCode, 'mx')
+      assert.equal(mxDomainState.matchedBy, 'mx-host')
+      assert.equal(mxDomainState.requestBasePath, '')
+    }
 
     // 未知 Host 请求 /mx：不串站、不输出 Canonical、强制 noindex
     const unknownMxRes = await httpRequest(server.port, '/mx/', { host: 'evil.example.com' })

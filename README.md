@@ -166,7 +166,7 @@ PORT=3000 node .output/server/index.mjs
 - **交付范围**：仅需 `.output/`（含 `nitro.json`、`public/`、`server/index.mjs`、`server/chunks/**`）。运行时唯一外部依赖是 **Node.js 标准库**（`node:*`），运行环境要求 Node `>=24.0.0 <25.0.0`（统一使用 `24.24.0`，已在 M3.3/M3.3.1/M3.3.2 实测通过）。
 - **完全自包含**：Vite SSR（`environments.ssr.resolve.noExternal = true`）与 Nitro Rollup（`externals.trace: false` + 高优先级函数 matcher `inline`）将所有第三方依赖内联到 `server/chunks/**`，产物中不残留 `file://D:/...` 等构建机绝对路径或外部裸包导入。
 - **Nginx 与 `/dev-api` 约定不变**：生产环境不启用 Vite 开发代理，浏览器请求固定走同源 `/dev-api/*`，由 Nginx `location /dev-api/` 剥离前缀转发至 `NUXT_API_INTERNAL_BASE`（参考 `nginx/staging.conf`）；Nginx 需通过 `proxy_set_header Host $host;` 传递真实 Host 供多站点识别。
-- **多站点运行时环境**：`NUXT_PUBLIC_SITE_ENV`（首选）或兼容别名 `NUXT_SITE_ENV` 在启动 Nitro 进程时读取；服务端启动时即按最终环境对完整 MX Host 白名单执行 `assertMxHostConfig`（dev 环境注入正式 MX Host，或 dev/staging/prod 任意环境下 MX Host 与主站白名单重复/通配符冲突时均拒绝启动），请求期间保持 `runtimeConfig` 只读，通过 `event.context` → `useState('site-env')` / `useState('mx-allowed-hosts')` 序列化下发客户端，保证服务端响应头（`X-Robots-Tag`）与客户端 SPA 路由切换读取同一环境。构建默认 prod 时，启动 staging 只需在启动命令前设置 `NUXT_PUBLIC_SITE_ENV=staging`，无需重新构建。
+- **多站点运行时环境**：`NUXT_PUBLIC_SITE_ENV`（首选）或兼容别名 `NUXT_SITE_ENV` 在启动 Nitro 进程时读取；服务端启动时即按最终环境对完整 MX Host 白名单执行 `assertMxHostConfig`（`NUXT_MX_HOSTS` 仅支持精确 Host，禁止通配符 `*` 与 URL 格式；dev 环境注入正式 MX Host，或 dev/staging/prod 任意环境下 MX Host 与主站白名单规范化后重复时均拒绝启动），请求期间保持 `runtimeConfig` 只读，通过 `event.context` → `useState('site-env')` / `useState('mx-allowed-hosts')` 序列化下发客户端，保证服务端响应头（`X-Robots-Tag`）与客户端 SPA 路由切换读取同一环境。构建默认 prod 时，启动 staging 只需在启动命令前设置 `NUXT_PUBLIC_SITE_ENV=staging`，无需重新构建。
 
 ---
 
@@ -192,7 +192,7 @@ PORT=3000 node .output/server/index.mjs
 | `NUXT_PUBLIC_API_TIMEOUT` | `30000` | 客户端公开 | 默认请求超时时间（毫秒），可在单次请求 `options.timeout` 覆盖 |
 | `NUXT_PUBLIC_SITE_ORIGIN` | `https://www.medwish.com` | 客户端公开 | 站点正式域名（Canonical 等用途） |
 | `NUXT_PUBLIC_SITE_ENV` | `dev`（dev）/ `prod`（build） | 客户端公开 | **首选**站点环境变量（`prod` / `staging` / `dev`），启动 Nitro 时读取并同步至客户端；兼容别名 `NUXT_SITE_ENV`（同时设置时 `NUXT_PUBLIC_SITE_ENV` 优先） |
-| `NUXT_PUBLIC_MX_ALLOWED_HOSTS` / `NUXT_MX_HOSTS` | 空 | 客户端公开 | MX 独立域名白名单，启动 Nitro 时读取，SSR 经 `useState('mx-allowed-hosts')` 下发客户端 |
+| `NUXT_PUBLIC_MX_ALLOWED_HOSTS` / `NUXT_MX_HOSTS` | 空 | 客户端公开 | MX 独立域名精确 Host 白名单（禁止通配符与 URL），启动 Nitro 时读取，SSR 经 `useState('mx-allowed-hosts')` 下发客户端 |
 
 ### API 请求流程（SSR / CSR 一致）
 - **SSR（Nuxt Node 服务端）**：

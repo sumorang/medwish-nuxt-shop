@@ -200,6 +200,9 @@ const parseMxHostItem = (item: unknown): string => {
   if (/:\/\/|[/\\]/.test(item)) {
     throw new Error(`[site] Invalid NUXT_MX_HOSTS entry (must be a hostname, not a URL): ${item}`)
   }
+  if (item.includes('*')) {
+    throw new Error(`[site] Invalid NUXT_MX_HOSTS entry (wildcards are not supported, use an exact hostname): ${item}`)
+  }
   return normalizeHost(item)
 }
 
@@ -237,18 +240,8 @@ export const parseMxHosts = (raw: string | readonly unknown[] | undefined | null
   return [...hosts]
 }
 
-const normalizeWildcardPattern = (host: string): RegExp => {
-  const escaped = host.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^.]+')
-  return new RegExp(`^${escaped}$`, 'i')
-}
-
-const hostsOverlap = (normalizedMx: string, mainHost: string): boolean => {
-  const normalizedMain = normalizeHost(mainHost)
-  if (normalizedMx === normalizedMain) return true
-  if (normalizedMx.includes('*') && normalizeWildcardPattern(normalizedMx).test(normalizedMain)) return true
-  if (normalizedMain.includes('*') && normalizeWildcardPattern(normalizedMain).test(normalizedMx)) return true
-  return false
-}
+const hostsOverlap = (normalizedMx: string, mainHost: string): boolean =>
+  normalizedMx === normalizeHost(mainHost)
 
 const isDevLocalMxHost = (normalizedHost: string): boolean =>
   normalizedHost === 'localhost'
@@ -258,9 +251,9 @@ const isDevLocalMxHost = (normalizedHost: string): boolean =>
 /**
  * 全环境（dev / staging / prod）校验 MX Host 配置：
  * - 允许为空（表示未启用 MX 独立域名，仅使用主站 /mx 子路径）；
- * - 非空时校验格式合法（拒绝 URL、非法字符，并规范化大小写/端口/尾部点）；
- * - dev 环境仅允许 localhost / *.localhost / *.test；
- * - 任何环境下 MX Host 均不得与主站白名单重叠（含精确匹配与通配符），防止配置错误静默劫持主站。
+ * - 仅支持精确 Host，拒绝通配符（*）与 URL 格式，并统一规范化大小写/端口/尾部点，保证通过校验的配置在运行时必定精确命中；
+ * - dev 环境仅允许 localhost 及其子域名、.test 后缀本地测试域名；
+ * - 任何环境下 MX Host 均不得与主站白名单重复（含规范化后相等），防止配置错误静默劫持主站。
  */
 export const assertMxHostConfig = (options: {
   environment: SiteEnvironment
@@ -274,12 +267,13 @@ export const assertMxHostConfig = (options: {
     const invalid = normalizedHosts.filter((host) => !isDevLocalMxHost(host))
     if (invalid.length > 0) {
       throw new Error(
-        `[site] NUXT_MX_HOSTS in dev environment only allows localhost, *.localhost or *.test hosts, got: ${invalid.join(', ')}`
+        `[site] NUXT_MX_HOSTS in dev environment only allows localhost or .test hosts (e.g. localhost, mx.localhost, mx.medwish.test), got: ${invalid.join(', ')}`
       )
     }
   }
   const mainHosts = options.mainAllowedHosts
-    ?? Object.values(DEFAULT_SITE_DEFINITIONS.main.allowedHosts).flat()
+    ? parseMxHosts(options.mainAllowedHosts)
+    : Object.values(DEFAULT_SITE_DEFINITIONS.main.allowedHosts).flat()
   const conflicts = normalizedHosts.filter((mxHost) =>
     mainHosts.some((mainHost) => hostsOverlap(mxHost, mainHost))
   )

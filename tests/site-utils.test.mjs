@@ -78,11 +78,14 @@ test('M3.4.1 assertMxHostConfig: 全环境拒绝 MX Host 与主站白名单冲�
       () => assertMxHostConfig({ environment, mxAllowedHosts: ['WWW.Medwish.COM:443'] }),
       /NUXT_MX_HOSTS/
     )
-    // 通配符与主站域名重叠
-    assert.throws(
-      () => assertMxHostConfig({ environment, mxAllowedHosts: ['*.medwish.com'] }),
-      /NUXT_MX_HOSTS/
-    )
+    // 通配符配置在格式校验阶段统一拒绝（与运行时不支持通配符匹配保持一致）
+    for (const wildcardHost of ['*', '*.medwish.com', '*medwish.com', '*.mx.medwish.com', '*.medwish.com.']) {
+      assert.throws(
+        () => assertMxHostConfig({ environment, mxAllowedHosts: [wildcardHost] }),
+        /wildcards are not supported/,
+        `${environment} must reject wildcard ${wildcardHost}`
+      )
+    }
     // 空配置合法（未启用 MX 独立域名，仅使用主站 /mx 子路径）
     assert.doesNotThrow(() => assertMxHostConfig({ environment, mxAllowedHosts: [] }))
     assert.throws(
@@ -94,11 +97,41 @@ test('M3.4.1 assertMxHostConfig: 全环境拒绝 MX Host 与主站白名单冲�
       assertMxHostConfig({ environment: environment === 'dev' ? 'dev' : environment, mxAllowedHosts: environment === 'dev' ? ['mx.localhost'] : ['mx.medwish.com', 'mexico.medwish.mx'] })
     )
   }
+  // 主站白名单若被传入通配符（防御性校验），同样拒绝
+  assert.throws(
+    () => assertMxHostConfig({ environment: 'prod', mainAllowedHosts: ['*.medwish.com'], mxAllowedHosts: ['mx.medwish.com'] }),
+    /wildcards are not supported/
+  )
   // dev 环境仍拒绝非本地域名
   assert.throws(
     () => assertMxHostConfig({ environment: 'dev', mxAllowedHosts: ['mx.medwish.com'] }),
     /only allows localhost/
   )
+})
+
+test('M3.4.2 parseMxHosts + resolveSiteContext: 通过校验的精确 MX Host（含大小写/端口/尾点规范化）在运行时必定命中', () => {
+  const rawVariants = [
+    'MX.Medwish.COM:443',
+    'mx.medwish.com.',
+    ' mexico.medwish.mx '
+  ]
+  const parsed = parseMxHosts(rawVariants)
+  assert.deepEqual(parsed, ['mx.medwish.com', 'mexico.medwish.mx'])
+  assert.doesNotThrow(() => assertMxHostConfig({ environment: 'prod', mxAllowedHosts: rawVariants }))
+
+  for (const requestHost of ['mx.medwish.com', 'MX.MEDWISH.COM', 'mx.medwish.com:443', 'mx.medwish.com.', 'mexico.medwish.mx']) {
+    const ctx = resolveSiteContext({
+      environment: 'prod',
+      canonicalOrigin: 'https://www.medwish.com',
+      extraMxHosts: parsed,
+      host: requestHost,
+      url: '/'
+    })
+    assert.equal(ctx.siteCode, 'mx', `${requestHost} must resolve to mx`)
+    assert.equal(ctx.matchedBy, 'mx-host', `${requestHost} must match by mx-host`)
+    assert.equal(ctx.requestBasePath, '')
+    assert.equal(ctx.isTrustedHost, true)
+  }
 })
 
 test('M3.4.1 resolveSiteContext: 主站 Host、MX 子路径、MX 独立域名与未知 Host /mx 识别边界', () => {
