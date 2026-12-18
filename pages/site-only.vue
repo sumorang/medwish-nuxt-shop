@@ -20,6 +20,8 @@
 </template>
 
 <script setup lang="ts">
+import type { SiteConfig } from '~/types'
+
 definePageMeta({
   seo: {
     title: '仅 useSite 测试页',
@@ -28,6 +30,7 @@ definePageMeta({
 })
 
 const { site, siteEnv, requestContext, mxAllowedHosts } = useSite()
+const legacySite = useState<SiteConfig>('site', () => site.value)
 
 const siteOnlyState = computed(() => JSON.stringify({
   siteId: site.value.siteId,
@@ -38,7 +41,7 @@ const siteOnlyState = computed(() => JSON.stringify({
   matchedBy: requestContext.value?.matchedBy ?? null,
   siteEnv: siteEnv.value,
   mxAllowedHosts: mxAllowedHosts.value,
-  legacySite: useState('site', () => null).value
+  legacySite: legacySite.value
 }))
 
 const basePath = computed(() => requestContext.value?.requestBasePath ?? '')

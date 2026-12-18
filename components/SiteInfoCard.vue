@@ -59,6 +59,8 @@
 </template>
 
 <script setup lang="ts">
+import type { RequestSiteContext } from '~/types'
+
 defineProps<{ title: string }>()
 
 const route = useRoute()
@@ -67,7 +69,7 @@ const { site, siteEnv, isMx } = useSite()
 const { sitePath } = useSitePath()
 const { device } = useDevice()
 
-const requestContext = useState('request-site-context', () => null)
+const requestContext = useState<RequestSiteContext | null>('request-site-context', () => null)
 const siteStateText = computed(() => JSON.stringify({
   siteId: site.value.siteId,
   siteCode: site.value.siteCode,

@@ -11,7 +11,7 @@
       </div>
       <div class="info-row">
         <span class="label">请求路径</span>
-        <span class="value">{{ error?.url || route.path }}</span>
+        <span class="value">{{ route.path }}</span>
       </div>
       <div class="info-row">
         <span class="label">当前站点上下文</span>
