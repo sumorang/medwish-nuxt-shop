@@ -72,7 +72,11 @@ export const useSiteSeo = () => {
     },
     link: computed(() => canOutputCanonical.value && requestContext.value?.canonicalUrl
       ? [{ key: 'canonical', rel: 'canonical', href: requestContext.value.canonicalUrl }]
-      : [])
+      : []),
+    meta: computed(() => {
+      const keywords = pageMeta.value.seo?.keywords?.trim()
+      return keywords ? [{ key: 'keywords', name: 'keywords', content: keywords }] : []
+    })
   })
 
   useSeoMeta({

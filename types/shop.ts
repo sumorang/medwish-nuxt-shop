@@ -87,3 +87,13 @@ export interface GoogleTranslateController {
 
 export type SupportedCurrency = CurrencyCode
 export type { SiteCode }
+
+export type CommonDialogType = 'privacy' | 'terms'
+
+export interface StaticPageJsonLdInput {
+  /** JSON-LD WebPage.name 与 keywords（与旧站 metaName / keyWords 逐字一致） */
+  name: string
+  description: string
+  /** 可选 WebPage.url 覆盖；默认取 requestContext.canonicalUrl（SPA 未同步时回退当前逻辑路径规范 URL） */
+  url?: string
+}

@@ -80,13 +80,22 @@ export function buildSearchTarget(
 }
 
 /**
- * B1.1 已迁移业务路由注册表（逻辑路径）：
- * 仅包含当前 Nuxt 实际已注册并迁移的商城页面（首页 / 与 /index）。
- * 11 个公共静态页面将随 B1.2 / B1.3 / B1.4 逐批验收后追加到此表，绝不提前放行。
+ * 已迁移业务路由注册表（逻辑路径）：
+ * 仅包含当前 Nuxt 实际已注册并迁移的商城页面。
+ * B1.1：首页 / 与 /index；
+ * B1.2：7 个纯文本政策页（保留 pntellectual 原始拼写）；
+ * 其余静态页与业务页随 B1.3 / B1.4 及后续批次验收后逐批追加，绝不提前放行。
  */
 export const MIGRATED_SHOP_LOGICAL_PATHS: readonly string[] = Object.freeze([
   '/',
   '/index',
+  '/privacy-policy',
+  '/terms-and-conditions',
+  '/shipping-policy',
+  '/return-and-refund-policy',
+  '/transaction-rules',
+  '/pntellectual-property-policy',
+  '/logistics-terms',
 ])
 
 export function isMigratedShopLogicalPath(logicalPath: string): boolean {

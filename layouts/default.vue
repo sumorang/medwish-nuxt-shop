@@ -49,6 +49,7 @@ watch(currentSiteCode, (nextSite) => {
     <LayoutMobileFloatActions v-else :scroll-top-offset="shopMeta.scrollTopOffset" />
 
     <ClientOnly>
+      <LayoutCommonDialogHost />
       <LayoutDeferredFeatureHost />
     </ClientOnly>
   </div>

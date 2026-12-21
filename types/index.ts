@@ -43,6 +43,8 @@ export interface PageSeoMeta {
   noindex?: boolean
   ogType?: 'website' | 'article'
   ogImage?: string
+  /** 旧站 vue-meta keywords；仅输出单条 meta[name="keywords"]，不影响全局 Title/Description/Canonical/OG 唯一入口 */
+  keywords?: string
 }
 
 /** 静态站点定义（唯一数据源，不含任何请求级数据） */

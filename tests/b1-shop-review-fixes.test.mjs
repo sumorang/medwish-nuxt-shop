@@ -227,7 +227,6 @@ test('B1.1 审查修正 2：PC Contact Us 工具栏与 Footer 未迁移入口防
     for (const [testId, path] of [
       ['footer-about-medwish', '/about-medwish'],
       ['footer-contact-us', '/contact-us'],
-      ['footer-privacy-policy', '/privacy-policy'],
     ]) {
       const tagInfo = await browser.evalInPage(`(() => {
         const el = document.querySelector('[data-testid="${testId}"]');

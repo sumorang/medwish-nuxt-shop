@@ -28,7 +28,8 @@ export const buildTsModules = async () => {
     ['config/shop-links.ts', 'shop-links.mjs'],
     ['utils/rem.ts', 'rem.mjs'],
     ['utils/shop-navigation.ts', 'shop-navigation.mjs'],
-    ['utils/shop-deferred.ts', 'shop-deferred.mjs']
+    ['utils/shop-deferred.ts', 'shop-deferred.mjs'],
+    ['config/static-pages-seo.ts', 'static-pages-seo.mjs']
   ]) {
     const result = await build({
       ...shared,
@@ -85,5 +86,21 @@ export const buildTsModules = async () => {
     }]
   })
   writeFileSync(join(outDir, 'app-store.mjs'), storeResult.outputFiles[0].text, 'utf8')
+
+  const dialogStoreResult = await build({
+    ...shared,
+    entryPoints: [resolve(rootDir, 'stores/dialog.ts')],
+    external: ['pinia'],
+    plugins: [{
+      name: 'resolve-tilde-alias',
+      setup(builder) {
+        builder.onResolve({ filter: /^~\// }, async (args) => {
+          const resolved = await builder.resolve(args.path.slice(2), { kind: 'import-statement', resolveDir: rootDir })
+          return { path: resolved.path }
+        })
+      }
+    }]
+  })
+  writeFileSync(join(outDir, 'dialog-store.mjs'), dialogStoreResult.outputFiles[0].text, 'utf8')
   return outDir
 }
