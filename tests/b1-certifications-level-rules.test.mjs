@@ -273,6 +273,193 @@ test('B1.3 Level Rules 内容对照：Hero/1~5 星门槛/表格行列/积分获�
   assert.equal(STATIC_PAGE_DESCRIPTIONS['/level-rules'], 'Join the Medwish.com City Partner (CP) Program. We connect global B2B medical equipment buyers with local agents in over 100 countries to facilitate seamless localized procurement, installation, and after-sales technical support.')
 })
 
+test('B1.3 Level Rules 全量旧站类名覆盖核对：每个 UnoCSS 原子类均有 scoped CSS 等价物或源码依据', (t) => {
+  const legacyRaw = readFileSync(resolve(LEGACY_DIR, 'levelRules.vue'), 'utf8')
+  const nuxtRaw = readFileSync(resolve(rootDir, 'pages/level-rules.vue'), 'utf8')
+  const nuxtCss = nuxtRaw.slice(nuxtRaw.indexOf('<style scoped>') + '<style scoped>'.length, nuxtRaw.lastIndexOf('</style>'))
+  const nuxtMain = extractLevelRulesMain(nuxtRaw)
+
+  // 旧站模板中出现的全部唯一 class
+  const legacyTpl = extractTemplate(legacyRaw)
+  const allLegacyClasses = new Set()
+  for (const m of legacyTpl.matchAll(/class="([^"]+)"/g)) {
+    for (const cls of m[1].trim().split(/\s+/)) allLegacyClasses.add(cls)
+  }
+  assert.ok(allLegacyClasses.size >= 80, `穷举旧站全部类名（实际 ${allLegacyClasses.size} 个）`)
+
+  // 已核实旧站无样式效果的类（附原始源码依据，不添加无意义 CSS）：
+  // - font-line-1：font.scss 仅有 .font-line-1-0 { line-height: 1 }，无 .font-line-1；UnoCSS 无 font-line-* 规则
+  // - font-line-1.3：font.scss 仅有 .font-line-1-3 { line-height: 1.3 }，无 .font-line-1.3；UnoCSS 不匹配点号类名
+  // - icon-bg：仅在 views/index.vue 与 dailyCheckIn/index.vue 的 scoped 样式中局部定义，对 levelRules.vue 无效
+  const NO_EFFECT_LEGACY_CLASSES = new Map([
+    ['font-line-1', '旧站无 .font-line-1 定义，实际命中 ruoyi.scss h3 { line-height: 1.1 }'],
+    ['font-line-1.3', '旧站无 .font-line-1.3 定义，实际继承 body { line-height: 1.5 }'],
+    ['icon-bg', '旧站仅其他页面 scoped 局部定义，levelRules.vue 无此类样式'],
+  ])
+
+  // 每个旧站类名在 Nuxt 模板或 scoped CSS 中的对应证据（禁止只抽查少数类）
+  const SELECTOR_EVIDENCE = {
+    'level-rules': '.level-rules',
+    'level-top': '.level-top',
+    'icon-shop': '.icon-shop-diadema::before',
+    'icon-shop-diadema': '.icon-shop-diadema::before',
+    'font-size-36': '.level-top h3',
+    'font-weight-bold': '.level-top h3',
+    'font-size-18': '.level-top p',
+    container: '.container',
+    'mx-auto': '.container',
+    'px-4': '.container',
+    'py-12': '.container',
+    'section-spacing': '.section-card',
+    'scroll-mt-24': '.section-card',
+    'bg-white': '.section-card',
+    'rounded-xl': '.section-card',
+    'shadow-card': '.section-card',
+    'p-6': '.section-card',
+    'md:p-8': '@media (min-width: 768px)',
+    'mb-8': '.mb-8',
+    transform: '.section-card',
+    'transition-custom': '.section-card',
+    'text-2xl': '.section-title',
+    'md:text-3xl': '@media (min-width: 768px)',
+    'font-bold': '.section-title',
+    'text-neutral-800': '.section-title',
+    'mb-6': '.section-title',
+    flex: '.section-title',
+    'items-center': '.section-title',
+    'inline-block': '.section-icon-wrap',
+    'w-10': '.section-icon-wrap',
+    'h-10': '.section-icon-wrap',
+    'rounded-full': '.section-icon-wrap',
+    'bg-primary/10': '.section-icon-wrap',
+    'justify-center': '.section-icon-wrap',
+    'mr-3': '.section-icon-wrap',
+    fa: '.fa',
+    'fa-star': '.fa-star::before',
+    'text-primary': '.text-primary',
+    'text-xl': '.text-xl',
+    'font-semibold': '.sub-title',
+    'mb-4': '.mb-4',
+    'fa-table': '.fa-table::before',
+    'mr-2': '.mr-2',
+    'overflow-x-auto': '.table-scroll',
+    'w-full': '.tier-table',
+    'min-w-[640px]': '.tier-table',
+    'bg-neutral-100': '.bg-neutral-100',
+    'py-4': '.tier-cell',
+    'px-6': '.tier-cell',
+    'text-left': '.tier-cell',
+    'text-neutral-700': '.level-rules p',
+    'border-b': '.tier-head',
+    'border-neutral-200': '.tier-head',
+    'hover:bg-neutral-50': '.tier-row:hover',
+    'transition-colors': '.tier-row',
+    'font-medium': '.font-medium',
+    'space-y-1': '.benefit-list li + li',
+    'items-start': '.benefit-list li',
+    'fa-check': '.fa-check::before',
+    'fa-coins': '.fa-coins::before',
+    'fa-calendar': '.fa-calendar::before',
+    'text-secondary': '.text-secondary',
+    'mt-1': '.benefit-list .fa-check',
+    'mt-8': '.mt-8',
+    'fa-exchange': '.fa-exchange::before',
+    grid: '.rule-grid',
+    'md:grid-cols-3': '.rule-grid-3',
+    'gap-4': '.gap-4',
+    'bg-blue-50': '.promo-card-blue',
+    'p-4': '.promo-card',
+    'rounded-lg': '.promo-card',
+    'border-l-4': '.promo-card',
+    'border-primary': '.promo-card-blue',
+    'text-amber-700': '.text-amber-700',
+    'bg-yellow-50': '.promo-card-yellow',
+    'border-amber-500': '.promo-card-yellow',
+    'text-red-700': '.text-red-700',
+    'fa-arrow-up': '.fa-arrow-up::before',
+    'fa-arrow-down': '.fa-arrow-down::before',
+    'fa-refresh': '.fa-refresh::before',
+    'bg-red-50': '.promo-card-red',
+    'border-red-500': '.promo-card-red',
+    'text-lg': '.protection-title',
+    'mt-6': '.protection-title',
+    'mb-2': '.protection-title',
+    'fa-shield': '.fa-shield::before',
+    'md:grid-cols-2': '.rule-grid-2',
+    'gap-6': '.gap-6',
+    'bg-neutral-50': '.info-card',
+    'p-5': '.info-card',
+    'scale-hover': '.scale-hover',
+    'w-12': '.circle-icon',
+    'h-12': '.circle-icon',
+    'bg-blue-100': '.bg-blue-100',
+    'mr-4': '.circle-icon',
+    'fa-shopping-cart': '.fa-shopping-cart::before',
+    'fa-shopping-bag': '.fa-shopping-bag::before',
+    'text-blue-600': '.text-blue-600',
+    'text-purple-600': '.text-purple-600',
+    'bg-purple-100': '.bg-purple-100',
+    'fa-user-plus': '.fa-user-plus::before',
+    'text-red-600': '.text-red-600',
+    'bg-red-100': '.bg-red-100',
+    'fa-birthday-cake': '.fa-birthday-cake::before',
+    'text-green-600': '.text-green-600',
+    'bg-green-100': '.bg-green-100',
+    'fa-calendar-check': '.fa-calendar-check::before',
+    'text-amber-600': '.text-amber-600',
+    'bg-amber-100': '.bg-amber-100',
+    'fa-user-circle': '.fa-user-circle::before',
+    'text-teal-600': '.text-teal-600',
+    'bg-teal-100': '.bg-teal-100',
+    'fa-comment': '.fa-comment::before',
+    'fa-exchange-alt': '.fa-exchange-alt::before',
+    'border': '.redeem-card',
+    'border-blue-100': '.border-blue-100',
+    'text-4xl': '.redeem-icon',
+    'mb-3': '.redeem-title',
+    'mt-4': '.redeem-footer',
+    'pt-4': '.redeem-footer',
+    'border-t': '.redeem-footer',
+    'text-sm': '.text-sm',
+    'fa-info-circle': '.fa-info-circle::before',
+    'mr-1': '.mr-1',
+    'bg-purple-50': '.redeem-card-purple',
+    'border-purple-100': '.border-purple-100',
+    'fa-gift': '.fa-gift::before',
+    'bg-green-50': '.redeem-card-green',
+    'border-green-100': '.border-green-100',
+    'fa-money-bill-wave': '.fa-money-bill-wave::before',
+    'fa-clock': '.fa-clock::before',
+    'fa-bell': '.fa-bell::before',
+    'fa-hourglass-half': '.fa-hourglass-half::before',
+    'flex-shrink-0': '.flex-shrink-0',
+    'font-size-22': '.font-size-22',
+    'fa-calendar-times': '.fa-calendar-times::before',
+    'fa-envelope': '.fa-envelope::before',
+    'fa-search': '.fa-search::before',
+    'fa-history': '.fa-history::before',
+    'space-y-6': '.term-item + .term-item',
+    'pl-4': '.term-item',
+    'fa-file-text': '.fa-file-text::before',
+  }
+
+  const missing = []
+  for (const cls of [...allLegacyClasses].sort()) {
+    if (NO_EFFECT_LEGACY_CLASSES.has(cls)) continue
+    const evidence = SELECTOR_EVIDENCE[cls]
+    if (!evidence) {
+      missing.push(`${cls}（未登记映射）`)
+      continue
+    }
+    const checkTarget = evidence.startsWith('@media') ? nuxtCss : nuxtCss.includes(evidence) ? nuxtCss : nuxtMain
+    if (!checkTarget.includes(evidence)) {
+      missing.push(`${cls} -> ${evidence}`)
+    }
+  }
+  assert.deepEqual(missing, [], `全部 ${allLegacyClasses.size} 个旧站类名均有 scoped CSS 对应物或源码依据`)
+  t.diagnostic(`已穷举核对 ${allLegacyClasses.size} 个旧站类名（含 ${NO_EFFECT_LEGACY_CLASSES.size} 个经源码核实无效果的类）`)
+})
+
 test('B1.3 路由克隆与白名单边界：Main/MX 复用同一页面源码，无 pages/mx 副本，白名单精确追加两项', async () => {
   const outDir = await buildTsModules()
   const { cloneMxRoutes, assertResolvedMxRoutes } = await import(
@@ -416,6 +603,12 @@ test('B1.3 真实浏览器 PC/H5/750px：html-fixation 生命周期、SPA 清理
       const ruleGrid2 = document.querySelector('#acquisition .rule-grid-2');
       const container = document.querySelector('.level-rules .container');
       const heroH3 = document.querySelector('.level-top h3');
+      const heroP = document.querySelector('.level-top p');
+      const heroIcon = document.querySelector('.level-top i');
+      const h3Style = heroH3 ? getComputedStyle(heroH3) : null;
+      const pStyle = heroP ? getComputedStyle(heroP) : null;
+      const iconStyle = heroIcon ? getComputedStyle(heroIcon) : null;
+      const certH1 = document.querySelector('.page-header h1');
       return {
         path: location.pathname,
         htmlClass: html.className,
@@ -428,10 +621,41 @@ test('B1.3 真实浏览器 PC/H5/750px：html-fixation 生命周期、SPA 清理
         ruleColumns: ruleGrid2 ? getComputedStyle(ruleGrid2).gridTemplateColumns.split(' ').length : null,
         containerMaxWidth: container ? getComputedStyle(container).maxWidth : null,
         containerPaddingTop: container ? getComputedStyle(container).paddingTop : null,
-        heroH3FontSize: heroH3 ? getComputedStyle(heroH3).fontSize : null,
+        heroH3FontSize: h3Style ? h3Style.fontSize : null,
+        heroH3LineHeight: h3Style ? h3Style.lineHeight : null,
+        heroH3MarginTop: h3Style ? h3Style.marginTop : null,
+        heroH3MarginBottom: h3Style ? h3Style.marginBottom : null,
+        heroPFontSize: pStyle ? pStyle.fontSize : null,
+        heroPLineHeight: pStyle ? pStyle.lineHeight : null,
+        heroIconFontSize: iconStyle ? iconStyle.fontSize : null,
+        heroIconColor: iconStyle ? iconStyle.color : null,
+        heroIconRight: iconStyle ? iconStyle.right : null,
+        heroIconTransform: iconStyle ? iconStyle.transform : null,
+        certH1LineHeight: certH1 ? getComputedStyle(certH1).lineHeight : null,
         fixtureClass: document.querySelector('.html-fixation')?.className ?? null,
       };
     })()`)
+
+    const assertHeroMetrics = (s, expected, label) => {
+      assert.equal(s.heroH3FontSize, expected.h3Font, `${label} Hero 标题字号`)
+      assert.equal(s.heroH3LineHeight, expected.h3Line, `${label} Hero 标题计算 line-height（旧站 ruoyi.scss h3=1.1）`)
+      assert.equal(s.heroH3MarginTop, expected.h3MarginTop, `${label} Hero 标题 margin-top（旧站 vant reset 为 0）`)
+      assert.equal(s.heroH3MarginBottom, expected.h3MarginBottom, `${label} Hero 标题 margin-bottom`)
+      assert.equal(s.heroPFontSize, expected.pFont, `${label} Hero 副标题字号`)
+      assert.equal(s.heroPLineHeight, expected.pLine, `${label} Hero 副标题计算 line-height（旧站 font-line-1.3 无定义，继承 1.5）`)
+      assert.equal(s.heroIconFontSize, expected.iconSize, `${label} Hero diadema 水印图标尺寸`)
+      assert.equal(s.heroIconColor, 'rgba(255, 255, 255, 0.1)', `${label} Hero diadema 图标透明度（旧站 icon-bg 局部无定义下的实际效果）`)
+      assert.equal(s.heroIconRight, expected.iconRight, `${label} Hero diadema 图标 right 偏移`)
+      assert.ok(s.heroIconTransform.includes('matrix('), `${label} Hero diadema 图标 translateX(-50%) 生效`)
+    }
+
+    const assertNoLevelRulesLeak = (s, label) => {
+      assert.equal(s.htmlClass.includes('html-fixation'), false, `${label} 无 html-fixation 残留`)
+      assert.equal(s.heroH3LineHeight, null, `${label} 无 .level-top 标题样式残留`)
+      assert.equal(s.heroPLineHeight, null, `${label} 无 .level-top 副标题样式残留`)
+      assert.equal(s.heroIconFontSize, null, `${label} 无 diadema 图标样式残留`)
+      assert.notEqual(s.certH1LineHeight, '39.6px', `${label} Certifications H1 行高不受 Level Rules 污染`)
+    }
 
     const setViewport = async (width, height, mobile) => {
       await browser.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile })
@@ -446,6 +670,7 @@ test('B1.3 真实浏览器 PC/H5/750px：html-fixation 生命周期、SPA 清理
     assert.equal(state.htmlFontSize, '100px', '1920px 下 rem 根字号为 100px')
     assert.equal(state.htmlClass.includes('html-fixation'), false, 'Certifications 不启用 html-fixation')
     assert.equal(state.certColumns, 2, 'PC Certifications 认证卡片为 2 列')
+    assertNoLevelRulesLeak(state, 'PC 1920 Certifications')
     assert.ok(state.scrollWidth <= 1920, 'PC Certifications 无横向滚动')
     assertHeadTimeline(await browser.evalInPage('window.__headTimeline'), expectedIndexableHead('main', '/certifications', 'Certifications | Medwish', STATIC_PAGE_DESCRIPTIONS['/certifications']), 'PC /certifications')
 
@@ -468,6 +693,10 @@ test('B1.3 真实浏览器 PC/H5/750px：html-fixation 生命周期、SPA 清理
     assert.equal(state.ruleColumns, 2, 'PC Level Rules 积分获取卡片 2 列')
     assert.equal(state.containerMaxWidth, '1536px', '1920px 下 UnoCSS container 展开为 1536px')
     assert.equal(state.heroH3FontSize, '36px')
+    assertHeroMetrics(state, {
+      h3Font: '36px', h3Line: '39.6px', h3MarginTop: '0px', h3MarginBottom: '16px',
+      pFont: '18px', pLine: '27px', iconSize: '180px', iconRight: '-120px',
+    }, 'PC 1920 Level Rules')
     assert.ok(state.scrollWidth <= 1920, 'PC Level Rules 无横向滚动')
     assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('main', '/level-rules', 'Membership and Points Rules | Medwish', STATIC_PAGE_DESCRIPTIONS['/level-rules']), 'SPA Main /level-rules')
 
@@ -477,6 +706,10 @@ test('B1.3 真实浏览器 PC/H5/750px：html-fixation 生命周期、SPA 清理
     state = await readLayout()
     assert.equal(state.htmlFontSize, '16px', 'resize 到 H5 后 html-fixation 仍锁定 16px，不被 rem 改为 50px')
     assert.equal(state.heroH3FontSize, '19.2px', '750px 以下 h3 = 1.2rem (19.2px)')
+    assertHeroMetrics(state, {
+      h3Font: '19.2px', h3Line: '21.12px', h3MarginTop: '0px', h3MarginBottom: '12.8px',
+      pFont: '9.6px', pLine: '14.4px', iconSize: '100px', iconRight: '-60px',
+    }, 'H5 375 Level Rules')
     assert.equal(state.ruleColumns, 1, 'H5 下积分获取卡片单列')
     assert.equal(state.containerPaddingTop, '16px', 'H5 下 container padding-top = 1rem')
     assert.ok(state.scrollWidth <= 375, `H5 Level Rules 无横向滚动 (scrollWidth=${state.scrollWidth})`)
@@ -489,7 +722,7 @@ test('B1.3 真实浏览器 PC/H5/750px：html-fixation 生命周期、SPA 清理
     assert.equal(state.htmlFontSize, '50px', '离开 Level Rules 后恢复 375px 对应 rem 根字号 50px')
     assert.equal(state.htmlClass.includes('html-fixation'), false, '离开后无 html-fixation 残留')
     assert.equal(state.certColumns, 1, '600px 以下 Certifications 认证卡片单列')
-    assert.equal(state.heroH3FontSize, null)
+    assertNoLevelRulesLeak(state, 'H5 375 SPA 离开后 Certifications')
     assert.ok(state.scrollWidth <= 375, 'H5 Certifications 无横向滚动')
     await assertNoVueErrors('PC/H5 SPA 进入与离开 Level Rules')
 
@@ -499,6 +732,10 @@ test('B1.3 真实浏览器 PC/H5/750px：html-fixation 生命周期、SPA 清理
     await browser.waitOrThrow(() => browser.evalInPage(`Boolean(document.querySelector('[data-testid="static-page-level-rules"]') && window.innerWidth === 751)`))
     state = await readLayout()
     assert.equal(state.heroH3FontSize, '36px', '751px 使用 PC 字号 36px')
+    assertHeroMetrics(state, {
+      h3Font: '36px', h3Line: '39.6px', h3MarginTop: '0px', h3MarginBottom: '16px',
+      pFont: '18px', pLine: '27px', iconSize: '180px', iconRight: '-120px',
+    }, 'PC 751 Level Rules')
     assert.equal(state.containerPaddingTop, '48px', '751px 使用 py-12 (3rem=48px)')
     assert.ok(state.scrollWidth <= 751, '751px 无横向滚动')
 
@@ -506,6 +743,10 @@ test('B1.3 真实浏览器 PC/H5/750px：html-fixation 生命周期、SPA 清理
     await browser.waitOrThrow(() => browser.evalInPage(`getComputedStyle(document.querySelector('.level-top h3')).fontSize === '19.2px'`))
     state = await readLayout()
     assert.equal(state.heroH3FontSize, '19.2px', '750px 命中 max-width: 750px (1.2rem=19.2px)')
+    assertHeroMetrics(state, {
+      h3Font: '19.2px', h3Line: '21.12px', h3MarginTop: '0px', h3MarginBottom: '12.8px',
+      pFont: '9.6px', pLine: '14.4px', iconSize: '100px', iconRight: '-60px',
+    }, 'H5 750 Level Rules')
     assert.equal(state.containerPaddingTop, '16px', '750px container padding-top 1rem')
     assert.equal(state.htmlFontSize, '16px')
     assert.ok(state.scrollWidth <= 750, '750px 无横向滚动')
@@ -516,6 +757,10 @@ test('B1.3 真实浏览器 PC/H5/750px：html-fixation 生命周期、SPA 清理
     await browser.waitOrThrow(() => browser.evalInPage(`Boolean(document.querySelector('[data-testid="static-page-level-rules"]') && document.querySelector('.mobile-nav-bar'))`), 'H5 MX /mx/level-rules 加载')
     state = await readLayout()
     assert.equal(state.htmlFontSize, '16px')
+    assertHeroMetrics(state, {
+      h3Font: '19.2px', h3Line: '21.12px', h3MarginTop: '0px', h3MarginBottom: '12.8px',
+      pFont: '9.6px', pLine: '14.4px', iconSize: '100px', iconRight: '-60px',
+    }, 'H5 MX 375 Level Rules')
     assert.ok(state.scrollWidth <= 375, 'H5 MX Level Rules 无横向滚动')
     assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('mx', '/mx/level-rules', 'Membership and Points Rules | Medwish Mexico', STATIC_PAGE_DESCRIPTIONS['/level-rules']), 'H5 MX /mx/level-rules')
 
@@ -530,6 +775,7 @@ test('B1.3 真实浏览器 PC/H5/750px：html-fixation 生命周期、SPA 清理
     await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/certifications' && !document.documentElement.classList.contains('html-fixation')`))
     state = await readLayout()
     assert.equal(state.htmlFontSize, '50px', 'H5 MX -> Main SPA 切换后恢复 Main rem 根字号 50px')
+    assertNoLevelRulesLeak(state, 'H5 MX -> Main SPA 切换后 Certifications')
     assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('main', '/certifications', 'Certifications | Medwish', STATIC_PAGE_DESCRIPTIONS['/certifications']), 'H5 SPA MX -> Main /certifications')
     await assertNoVueErrors('H5 750px 边界与 Main/MX 刷新切换')
   })

@@ -605,6 +605,10 @@ useStaticPageJsonLd({
 }
 .level-top h3 {
   font-size: 36px;
+  /* 旧站 font-line-1 未定义（font.scss 为 .font-line-1-0），实际命中 ruoyi.scss 全局 h3 { line-height: 1.1 } */
+  line-height: 1.1;
+  /* 旧站 vant/lib/index.css 全局重置 h1~h6 margin: 0，与 Nuxt main.css 一致 */
+  margin-top: 0;
   font-weight: bold;
   text-shadow: rgba(0, 0, 0, 0.6) 0px 2px 4px;
   margin-bottom: 16px;
