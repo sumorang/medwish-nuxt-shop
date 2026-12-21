@@ -95,7 +95,7 @@ test('B1.1 分类 URL 构建与旧站 useProductPageturns 规则一致', () => {
   assert.equal(buildSearchTarget('   ', '/mx', 'mx'), null)
 })
 
-test('B1.2 路由可用性守卫：放行首页与 7 个已迁移政策页，其余 4 个静态页与业务页全部拦截', () => {
+test('B1.3 路由可用性守卫：放行首页、7 个政策页与 Certifications / Level Rules，其余静态页与业务页全部拦截', () => {
   assert.deepEqual(MIGRATED_SHOP_LOGICAL_PATHS, [
     '/',
     '/index',
@@ -106,6 +106,8 @@ test('B1.2 路由可用性守卫：放行首页与 7 个已迁移政策页，其
     '/transaction-rules',
     '/pntellectual-property-policy',
     '/logistics-terms',
+    '/certifications',
+    '/level-rules',
   ])
   assert.ok(Object.isFrozen(MIGRATED_SHOP_LOGICAL_PATHS))
 
@@ -144,17 +146,29 @@ test('B1.2 路由可用性守卫：放行首页与 7 个已迁移政策页，其
     assert.equal(isMigratedShopLogicalPath(`${path}.html`), false, `${path}.html 不应放行`)
   }
 
+  const migratedB13 = ['/certifications', '/level-rules']
+  for (const path of migratedB13) {
+    assert.equal(isMigratedShopLogicalPath(path), true, `${path} 应已在 B1.3 放行`)
+    assert.equal(mainMatch(path), true, `Main 应放行 ${path}`)
+    assert.equal(mainMatch(`${path}?from=footer#top`), true, `Main 带 query/hash 应放行 ${path}`)
+    assert.equal(mxSubMatch(`/mx${path}`), true, `MX 应放行 /mx${path}`)
+    assert.equal(mxDomainMatch(`/mx${path}`), true, `MX 独立域名规范化路径应放行 /mx${path}`)
+    assert.equal(mxDomainMatch(path), false, `MX 独立域名逻辑路径 ${path} 未带 /mx 前缀时不放行`)
+    assert.equal(isMigratedShopLogicalPath(`${path}/extra`), false, `${path}/extra 不应放行`)
+    assert.equal(isMigratedShopLogicalPath(`${path}.html`), false, `${path}.html 不应放行`)
+  }
+
   const unmigrated = [
-    // B1.3 待迁移 4 个静态页
+    // B1.4 待迁移 2 个静态页
     '/about-medwish',
-    '/certifications',
     '/contact-us',
-    '/level-rules',
     // 业务页 / 登录 / 购物车 / 订单等
     '/financing-services',
     '/profiles-add',
+    '/grade',
     '/product',
     '/product-detail/123',
+    '/search',
     '/login',
     '/register',
     '/cart',
@@ -165,7 +179,7 @@ test('B1.2 路由可用性守卫：放行首页与 7 个已迁移政策页，其
     '/non-exist-page-test',
   ]
   for (const path of unmigrated) {
-    assert.equal(isMigratedShopLogicalPath(path), false, `${path} 不应在 B1.2 放行`)
+    assert.equal(isMigratedShopLogicalPath(path), false, `${path} 不应在 B1.3 放行`)
     assert.equal(mainMatch(path), false, `Main 不应放行 ${path}`)
     assert.equal(mxSubMatch(`/mx${path}`), false, `MX 不应放行 /mx${path}`)
     assert.equal(mxDomainMatch(`/mx${path}`), false, `MX 独立域名不应放行 /mx${path}`)

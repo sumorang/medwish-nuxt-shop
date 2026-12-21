@@ -1,1 +1,2 @@
 tests/fixtures/legacy-shop-static/** -text
+assets/fonts/** -text

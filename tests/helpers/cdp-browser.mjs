@@ -224,7 +224,7 @@ const EARLY_INJECT_SOURCE = `(() => {
 /**
  * 启动 Headless Chrome/Edge CDP 会话，并跟踪主 Frame frameId / loaderId 与文档加载事件
  */
-export const launchBrowserSession = async (chromePath, extraMapHosts = []) => {
+export const launchBrowserSession = async (chromePath, extraMapHosts = [], extraChromeArgs = []) => {
   const cdpPort = 19722 + Math.floor(Math.random() * 800)
   const userDataDir = mkdtempSync(join(tmpdir(), 'medwish-chrome-m33-'))
   const mapRules = [
@@ -242,6 +242,7 @@ export const launchBrowserSession = async (chromePath, extraMapHosts = []) => {
     `--host-resolver-rules=${mapRules.join(', ')}`,
     `--remote-debugging-port=${cdpPort}`,
     `--user-data-dir=${userDataDir}`,
+    ...extraChromeArgs,
     'about:blank'
   ], { stdio: 'ignore' })
 

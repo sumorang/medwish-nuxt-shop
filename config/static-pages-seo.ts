@@ -17,6 +17,11 @@ export const STATIC_PAGE_DESCRIPTIONS = Object.freeze({
     'Read the official transaction rules and trading guidelines of Medwish.com. Learn about secure B2B medical equipment sourcing, payment verification, shipping terms, and dispute resolution policies.',
   '/pntellectual-property-policy': DEFAULT_HOME_DESCRIPTION,
   '/logistics-terms': DEFAULT_HOME_DESCRIPTION,
+  '/certifications':
+    'View the international product medical industry certificates and customs clearance certifications supported by Medwish.com, including CE, ISO, FDA, KFDA, PMDA, and ANVISA.',
+  // 旧站 levelRules.vue 原样保留的 Description（误用 City Partner 文案，已批准逐字保留不改写）
+  '/level-rules':
+    'Join the Medwish.com City Partner (CP) Program. We connect global B2B medical equipment buyers with local agents in over 100 countries to facilitate seamless localized procurement, installation, and after-sales technical support.',
 })
 
 export type StaticPolicyLogicalPath = keyof typeof STATIC_PAGE_DESCRIPTIONS
@@ -33,4 +38,6 @@ export const STATIC_PAGE_JSONLD_NAMES: Readonly<Record<StaticPolicyLogicalPath, 
     '/transaction-rules': 'Transaction Rules',
     '/pntellectual-property-policy': 'Intellectual Property Policy',
     '/logistics-terms': 'Logistics Terms',
+    '/certifications': 'Certifications',
+    '/level-rules': 'Membership and Points Rules',
   })
