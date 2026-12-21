@@ -504,7 +504,7 @@ test('B1.3 路由克隆与白名单边界：Main/MX 复用同一页面源码，�
     ...cloned,
   ])
 
-  assert.deepEqual([...MIGRATED_SHOP_LOGICAL_PATHS].slice(-2), ['/certifications', '/level-rules'])
+  assert.deepEqual([...MIGRATED_SHOP_LOGICAL_PATHS].slice(9, 11), ['/certifications', '/level-rules'])
 })
 
 test('B1.3 生产 SSR：Main/MX 子路径与 MX 独立域名返回 200，正文直出，SEO/Canonical/OG/JSON-LD 唯一准确', async (t) => {
@@ -574,7 +574,7 @@ test('B1.3 生产 SSR：Main/MX 子路径与 MX 独立域名返回 200，正文�
   }
 
   // 白名单边界：未迁移路由不渲染伪造业务页
-  for (const path of ['/about-medwish', '/contact-us', '/product', '/cart', '/login']) {
+  for (const path of ['/financing-services', '/product', '/cart', '/login']) {
     const res = await httpRequest(server.port, path, { host: 'www.medwish.com', 'x-forwarded-host': 'www.medwish.com', 'user-agent': pcUa })
     assert.equal(res.status, 404, `未迁移 ${path} 不进入业务页`)
   }

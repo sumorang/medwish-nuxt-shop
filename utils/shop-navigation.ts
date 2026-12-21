@@ -99,6 +99,8 @@ export const MIGRATED_SHOP_LOGICAL_PATHS: readonly string[] = Object.freeze([
   '/logistics-terms',
   '/certifications',
   '/level-rules',
+  '/about-medwish',
+  '/contact-us',
 ])
 
 export function isMigratedShopLogicalPath(logicalPath: string): boolean {

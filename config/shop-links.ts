@@ -4,6 +4,8 @@ export const SHOP_LINKS = Object.freeze({
   phonePrimary: 'tel:+862013073336659',
   phoneSecondary: 'tel:008651256382825',
   skype: 'skype:vivianqian1991?chat',
+  contactSkypeId: 'vivianqian1991',
+  address: 'Aoyang International Building,Yangshe Town,Zhangjiagang,Jiangsu Province',
   facebook: 'https://www.facebook.com/globalb2bmedical/',
   instagram: 'https://www.instagram.com/medwishchina/',
   x: 'https://x.com/Medwish_com',

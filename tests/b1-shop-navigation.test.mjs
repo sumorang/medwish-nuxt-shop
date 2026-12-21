@@ -95,7 +95,7 @@ test('B1.1 分类 URL 构建与旧站 useProductPageturns 规则一致', () => {
   assert.equal(buildSearchTarget('   ', '/mx', 'mx'), null)
 })
 
-test('B1.3 路由可用性守卫：放行首页、7 个政策页与 Certifications / Level Rules，其余静态页与业务页全部拦截', () => {
+test('B1.4 路由可用性守卫：放行首页、7 个政策页、Certifications / Level Rules 与 About / Contact Us，其余静态页与业务页全部拦截', () => {
   assert.deepEqual(MIGRATED_SHOP_LOGICAL_PATHS, [
     '/',
     '/index',
@@ -108,6 +108,8 @@ test('B1.3 路由可用性守卫：放行首页、7 个政策页与 Certificatio
     '/logistics-terms',
     '/certifications',
     '/level-rules',
+    '/about-medwish',
+    '/contact-us',
   ])
   assert.ok(Object.isFrozen(MIGRATED_SHOP_LOGICAL_PATHS))
 
@@ -158,11 +160,20 @@ test('B1.3 路由可用性守卫：放行首页、7 个政策页与 Certificatio
     assert.equal(isMigratedShopLogicalPath(`${path}.html`), false, `${path}.html 不应放行`)
   }
 
+  const migratedB14 = ['/about-medwish', '/contact-us']
+  for (const path of migratedB14) {
+    assert.equal(isMigratedShopLogicalPath(path), true, `${path} 应已在 B1.4 放行`)
+    assert.equal(mainMatch(path), true, `Main 应放行 ${path}`)
+    assert.equal(mainMatch(`${path}?from=footer#top`), true, `Main 带 query/hash 应放行 ${path}`)
+    assert.equal(mxSubMatch(`/mx${path}`), true, `MX 应放行 /mx${path}`)
+    assert.equal(mxDomainMatch(`/mx${path}`), true, `MX 独立域名规范化路径应放行 /mx${path}`)
+    assert.equal(mxDomainMatch(path), false, `MX 独立域名逻辑路径 ${path} 未带 /mx 前缀时不放行`)
+    assert.equal(isMigratedShopLogicalPath(`${path}/extra`), false, `${path}/extra 不应放行`)
+    assert.equal(isMigratedShopLogicalPath(`${path}.html`), false, `${path}.html 不应放行`)
+  }
+
   const unmigrated = [
-    // B1.4 待迁移 2 个静态页
-    '/about-medwish',
-    '/contact-us',
-    // 业务页 / 登录 / 购物车 / 订单等
+    // B1.5 待迁移 1 个静态页
     '/financing-services',
     '/profiles-add',
     '/grade',

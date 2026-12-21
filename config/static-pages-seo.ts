@@ -22,6 +22,9 @@ export const STATIC_PAGE_DESCRIPTIONS = Object.freeze({
   // 旧站 levelRules.vue 原样保留的 Description（误用 City Partner 文案，已批准逐字保留不改写）
   '/level-rules':
     'Join the Medwish.com City Partner (CP) Program. We connect global B2B medical equipment buyers with local agents in over 100 countries to facilitate seamless localized procurement, installation, and after-sales technical support.',
+  // 旧站 about.vue 未配置独立 meta description（使用全局 defaultDescription），contactUs.vue 同理
+  '/about-medwish': DEFAULT_HOME_DESCRIPTION,
+  '/contact-us': DEFAULT_HOME_DESCRIPTION,
 })
 
 export type StaticPolicyLogicalPath = keyof typeof STATIC_PAGE_DESCRIPTIONS
@@ -40,4 +43,6 @@ export const STATIC_PAGE_JSONLD_NAMES: Readonly<Record<StaticPolicyLogicalPath, 
     '/logistics-terms': 'Logistics Terms',
     '/certifications': 'Certifications',
     '/level-rules': 'Membership and Points Rules',
+    '/about-medwish': 'About Medwish.com',
+    '/contact-us': 'Contact Us',
   })

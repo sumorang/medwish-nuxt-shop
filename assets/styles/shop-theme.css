@@ -72,6 +72,11 @@ img {
   font-size: 16px !important;
 }
 
+/* About / Contact Us (B1.4) 固定 px 静态页作用域，避免 H5 rem 根字号放大旧站固定 px */
+.about-contact-static {
+  font-size: 16px !important;
+}
+
 /* Google Translate 隐藏官方横幅与气泡（脚本于 B1.5 接入） */
 #google_translate_element {
   position: absolute;

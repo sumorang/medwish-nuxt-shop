@@ -623,31 +623,42 @@ test('B1.2 真实浏览器 PC/H5：独立页与 embedded 弹窗双模式、SPA �
       assert.equal(footerStates[p.slug]?.tag, 'A', `Footer ${p.slug} 已迁移输出 <a>`)
       assert.equal(footerStates[p.slug]?.href, `/${p.slug}`, `Footer ${p.slug} href 正确`)
     }
-    assert.equal(footerStates['about-medwish']?.tag, 'BUTTON', 'About 仍未迁移为 button')
-    assert.equal(footerStates['contact-us']?.tag, 'BUTTON', 'Contact Us 仍未迁移为 button')
+    assert.equal(footerStates['about-medwish']?.tag, 'A', 'About 已在 B1.4 迁移为 <a>')
+    assert.equal(footerStates['about-medwish']?.href, '/about-medwish')
+    assert.equal(footerStates['contact-us']?.tag, 'A', 'Contact Us 已在 B1.4 迁移为 <a>')
+    assert.equal(footerStates['contact-us']?.href, '/contact-us')
 
-    // Contact Us 悬浮工具栏仍走 shop:deferred，不开窗、不改路由
+    // Contact Us 悬浮工具栏已迁移：仍是 <button> 调用 openSiteEntry({ newWindow: true })，不再派发 shop:deferred、不显示轻提示
+    const toolbarTag = await browser.evalInPage(`document.querySelector('[data-testid="toolbar-contact"]').tagName`)
+    assert.equal(toolbarTag, 'BUTTON', 'Contact Us 悬浮工具栏保持 button 触发新窗口打开')
+    await browser.evalInPage(`window.__openCalls = []`)
     const toolbarResult = await browser.evalInPage(`(async () => {
       const before = location.pathname + location.search;
       const app = ${getNuxtAppExpr};
       const payloads = [];
       const fn = (p) => payloads.push(p);
       app.hooks.hook('shop:deferred', fn);
+      window.__openCalls = [];
+      const origOpen = window.open;
+      window.open = (...args) => { window.__openCalls.push(args); return null; };
       document.querySelector('[data-testid="toolbar-contact"]').click();
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, 150));
+      window.open = origOpen;
       app.hooks.removeHook('shop:deferred', fn);
       return {
         before,
         after: location.pathname + location.search,
         payloads,
-        openCalls: (window.__openCalls || []).length,
+        openCalls: window.__openCalls,
         toasts: document.querySelectorAll('[data-testid="shop-deferred-toast"]').length,
       };
     })()`)
-    assert.equal(toolbarResult.after, toolbarResult.before, 'Contact Us 不改变路由')
-    assert.equal(toolbarResult.openCalls, 0, 'Contact Us 不打开新窗口')
-    assert.equal(toolbarResult.payloads.length, 1, 'Contact Us 仅派发一次 shop:deferred')
-    assert.equal(toolbarResult.toasts, 1, 'Contact Us 仅显示唯一轻提示')
+    assert.equal(toolbarResult.after, toolbarResult.before, 'Contact Us 工具栏不改变当前路由')
+    assert.ok(Array.isArray(toolbarResult.openCalls), `Contact Us 工具栏 openCalls 结构: ${JSON.stringify(toolbarResult.openCalls)}`)
+    assert.equal(toolbarResult.openCalls.length, 1, 'Contact Us 工具栏打开已迁移新窗口')
+    assert.deepEqual(toolbarResult.openCalls[0], ['/contact-us', '_blank', 'noopener,noreferrer'])
+    assert.equal(toolbarResult.payloads.length, 0, 'Contact Us 已迁移不再派发 shop:deferred')
+    assert.equal(toolbarResult.toasts, 0, 'Contact Us 已迁移不再显示轻提示')
 
     // 桌面端逐页浏览器访问 7 个页面，验证正文、样式与零 Hydration 告警
     for (const p of POLICY_PAGES) {

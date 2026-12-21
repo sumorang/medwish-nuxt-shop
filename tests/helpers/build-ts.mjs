@@ -48,6 +48,24 @@ export const buildTsModules = async () => {
     writeFileSync(join(outDir, outName), result.outputFiles[0].text, 'utf8')
   }
 
+  // Contact Us 表单校验/载荷构造函数（纯函数，桩掉 Nuxt/Vue 自动导入即可直接单测）
+  const contactResult = await build({
+    ...shared,
+    entryPoints: [resolve(rootDir, 'composables/useStaticContact.ts')],
+    plugins: [{
+      name: 'stub-nuxt-contact',
+      setup(builder) {
+        builder.onResolve({ filter: /^#app$/ }, () => ({ path: 'nuxt-app-stub', namespace: 'stub' }))
+        builder.onResolve({ filter: /^vue$/ }, () => ({ path: 'vue-stub', namespace: 'stub' }))
+        builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+          contents: 'export const useNuxtApp = () => ({}); export const ref = (v) => ({ value: v });',
+          loader: 'js'
+        }))
+      }
+    }]
+  })
+  writeFileSync(join(outDir, 'static-contact.mjs'), contactResult.outputFiles[0].text, 'utf8')
+
   // resolveSitePath 在 composables/useSitePath.ts 中：将 #app 替换为轻量桩，避免测试环境加载完整 Nuxt 运行时
   const sitePathResult = await build({
     ...shared,

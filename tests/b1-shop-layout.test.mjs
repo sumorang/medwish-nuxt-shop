@@ -135,24 +135,34 @@ test('B1.1 真实浏览器：PC/H5 响应式布局、未迁移入口轻提示唯
           app.hooks.removeHook('shop:deferred', handler);
           return { ok: false, reason: 'element not found' };
         }
+        const tag = el.tagName;
+        const href = el.getAttribute('href');
         el.click();
         await new Promise((r) => setTimeout(r, 120));
         app.hooks.removeHook('shop:deferred', handler);
         const toasts = Array.from(document.querySelectorAll('[data-testid="shop-deferred-toast"]'));
         return {
           ok: true,
+          tag,
+          href,
           beforePath,
-          afterPath: app.route?.fullPath,
+          afterPath: app.router?.currentRoute?.value?.fullPath ?? app.route?.fullPath,
           payloads,
           toastCount: toasts.length,
           toastText: toasts.map((t) => t.textContent.trim()),
         };
       })()`)
       assert.equal(result.ok, true, `[${label}] ${result.reason ?? ''}`)
-      assert.equal(result.afterPath, result.beforePath, `[${label}] 未迁移入口不得改变路由或跳 404`)
-      assert.equal(result.payloads.length, 1, `[${label}] notifyDeferred 只派发一次 shop:deferred`)
-      assert.equal(result.toastCount, 1, `[${label}] LayoutDeferredFeatureHost 只渲染唯一轻提示`)
-      assert.deepEqual(result.toastText, ['This feature will be available soon.'])
+      if (result.tag === 'BUTTON') {
+        assert.equal(result.afterPath, result.beforePath, `[${label}] 未迁移入口不得改变路由或跳 404`)
+        assert.equal(result.payloads.length, 1, `[${label}] notifyDeferred 只派发一次 shop:deferred`)
+        assert.equal(result.toastCount, 1, `[${label}] LayoutDeferredFeatureHost 只渲染唯一轻提示`)
+        assert.deepEqual(result.toastText, ['This feature will be available soon.'])
+      } else {
+        assert.equal(result.tag, 'A', `[${label}] 已迁移入口必须为 <a>`)
+        assert.notEqual(result.afterPath, result.beforePath, `[${label}] 已迁移入口 SPA 导航到目标路由`)
+        assert.deepEqual(result.payloads, [], `[${label}] 已迁移入口不派发 shop:deferred`)
+      }
       return result
     }
 
@@ -214,11 +224,22 @@ test('B1.1 真实浏览器：PC/H5 响应式布局、未迁移入口轻提示唯
     assert.equal(loginCaptured.payloads[0].feature, 'auth')
     assert.equal(loginCaptured.payloads[0].siteCode, 'main')
 
-    // Footer 未迁移静态页点击（About Medwish.com）
+    // Footer 未迁移静态页点击（Financing）：保持 Deferred 轻提示，不改变路由
+    const footerFinancing = await clickAndCaptureDeferred('[data-testid="footer-financing"]', 'PC Footer Financing')
+    assert.equal(footerFinancing.tag, 'BUTTON')
+    assert.equal(footerFinancing.payloads[0].feature, 'financing')
+    assert.equal(footerFinancing.payloads[0].path, '/financing-services')
+    assert.equal(footerFinancing.payloads[0].siteCode, 'main')
+
+    // Footer 已迁移静态页点击（About Medwish.com）：B1.4 后渲染为真实 NuxtLink 并 SPA 导航
     const footerAbout = await clickAndCaptureDeferred('[data-testid="footer-about-medwish"]', 'PC Footer About')
-    assert.equal(footerAbout.payloads[0].feature, 'article')
-    assert.equal(footerAbout.payloads[0].path, '/about-medwish')
-    assert.equal(footerAbout.payloads[0].siteCode, 'main')
+    assert.equal(footerAbout.tag, 'A')
+    assert.equal(footerAbout.href, '/about-medwish')
+    assert.equal(footerAbout.afterPath, '/about-medwish')
+    assert.deepEqual(footerAbout.payloads, [])
+    await browser.waitOrThrow(() => browser.evalInPage(`Boolean(document.querySelector('[data-testid="static-page-about-medwish"]'))`), 'PC Footer About 页面渲染')
+    await browser.evalInPage(`${getNuxtAppExpr}.router.push('/')`)
+    await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/'`))
 
     // 2. MX 子路径 PC：默认币种 MXN，Footer 链接带 /mx 前缀
     await browser.navigate('http://www.medwish.com/mx/')
@@ -229,11 +250,8 @@ test('B1.1 真实浏览器：PC/H5 响应式布局、未迁移入口轻提示唯
       aboutHref: document.querySelector('[data-testid="footer-about-medwish"]')?.getAttribute('href') ?? null,
     })`))
     assert.equal(mxPc.storeCurrency, 'MXN', 'MX PC 默认币种 MXN')
-    assert.equal(mxPc.aboutTag, 'BUTTON', 'MX Footer 未迁移静态页同样为非导航按钮')
-    assert.equal(mxPc.aboutHref, null, 'MX Footer 未迁移静态页不输出 href，杜绝中键绕过守卫跳 404')
-    const mxFooterDeferred = await clickAndCaptureDeferred('[data-testid="footer-about-medwish"]', 'MX Footer About')
-    assert.equal(mxFooterDeferred.payloads[0].siteCode, 'mx')
-    assert.equal(mxFooterDeferred.payloads[0].path, '/about-medwish', 'Hook payload 使用逻辑路径')
+    assert.equal(mxPc.aboutTag, 'A', 'MX Footer 已迁移静态页渲染为 NuxtLink')
+    assert.equal(mxPc.aboutHref, '/mx/about-medwish', 'MX Footer 已迁移静态页使用 /mx 前缀链接')
 
     // 3. H5 端（375px）：Main 与 MX
     await setViewport(375, 812)

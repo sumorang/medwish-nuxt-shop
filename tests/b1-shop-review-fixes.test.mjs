@@ -138,7 +138,7 @@ test('B1.1 审查修正 1：同一页面同一 Pinia 实例内 SPA Main ↔ MX �
   })
 })
 
-test('B1.1 审查修正 2：PC Contact Us 工具栏与 Footer 未迁移入口防 404 / 防新窗口绕过', async (t) => {
+test('B1.1 审查修正 2：PC Contact Us 工具栏与 Footer About/Contact Us 入口按迁移状态正确分流', async (t) => {
   assert.ok(chromePath, 'Requires local Chrome/Edge for toolbar & footer verification')
   const server = await startProdServer()
   t.after(() => server.stop())
@@ -207,14 +207,25 @@ test('B1.1 审查修正 2：PC Contact Us 工具栏与 Footer 未迁移入口防
       }
     }
 
-    // 1. PC 悬浮工具栏 Contact Us：左键点击不开新窗口、不跳路由、只派发一次 Hook
-    await assertSingleDeferredWithoutWindow(
-      `document.querySelector('[data-testid="toolbar-contact"]').click();`,
-      'article',
-      '/contact-us',
-      'Toolbar Contact Us click'
-    )
-    // 中键点击 Contact Us 按钮不打开新窗口、不跳转、不触发 Hook
+    // 1. PC 悬浮工具栏 Contact Us：B1.4 已迁移，左键点击打开 /contact-us 新窗口，不派发 Hook、不改当前路由
+    await browser.evalInPage(`window.__openCalls = []`)
+    const toolbarContactClick = await browser.evalInPage(`(async () => {
+      const before = location.pathname;
+      window.__openCalls = [];
+      const app = ${getNuxtAppExpr};
+      const payloads = [];
+      const handler = (p) => payloads.push(p);
+      app.hooks.hook('shop:deferred', handler);
+      document.querySelector('[data-testid="toolbar-contact"]').click();
+      await new Promise((r) => setTimeout(r, 150));
+      app.hooks.removeHook('shop:deferred', handler);
+      return { before, after: location.pathname, payloads, openCalls: window.__openCalls.splice(0) };
+    })()`)
+    assert.equal(toolbarContactClick.after, toolbarContactClick.before, 'Toolbar Contact Us 当前路由不变')
+    assert.deepEqual(toolbarContactClick.payloads, [], 'Toolbar Contact Us 已迁移不再派发 Hook')
+    assert.equal(toolbarContactClick.openCalls.length, 1, 'Toolbar Contact Us 已迁移打开新标签页')
+    assert.equal(toolbarContactClick.openCalls[0][0], '/contact-us', 'Toolbar Contact Us 打开 /contact-us')
+    // 中键点击 Contact Us 已迁移链接（NuxtLink <a>）也不触发 Deferred Hook
     await assertSingleDeferredWithoutWindow(
       `document.querySelector('[data-testid="toolbar-contact"]').dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));`,
       'article',
@@ -223,7 +234,7 @@ test('B1.1 审查修正 2：PC Contact Us 工具栏与 Footer 未迁移入口防
       0
     )
 
-    // 2. PC Footer 未迁移入口：必须是 button（无 href），中键 / Ctrl+点击 / 普通点击均不打开新窗口、不跳 404
+    // 2. PC Footer About / Contact Us：B1.4 迁移完成后输出真实 <a href>，左键 SPA 进入已迁移页面，不派发 Deferred Hook
     for (const [testId, path] of [
       ['footer-about-medwish', '/about-medwish'],
       ['footer-contact-us', '/contact-us'],
@@ -233,26 +244,23 @@ test('B1.1 审查修正 2：PC Contact Us 工具栏与 Footer 未迁移入口防
         return el ? { tag: el.tagName, href: el.getAttribute('href') } : null;
       })()`)
       assert.ok(tagInfo, `Footer ${testId} 存在`)
-      assert.equal(tagInfo.tag, 'BUTTON', `Footer 未迁移入口 ${testId} 必须为 button 而非 <a href>`)
-      assert.equal(tagInfo.href, null, `Footer 未迁移入口 ${testId} 不得带 href`)
+      assert.equal(tagInfo.tag, 'A', `Footer 已迁移入口 ${testId} 必须为 NuxtLink 渲染的 <a>`)
+      assert.equal(tagInfo.href, path, `Footer 已迁移入口 ${testId} 输出真实站内 href`)
 
-      await assertSingleDeferredWithoutWindow(
-        `document.querySelector('[data-testid="${testId}"]').click();`,
-        'article',
-        path,
-        `Footer ${testId} normal click`
-      )
-      await assertSingleDeferredWithoutWindow(
-        `(() => {
-          const el = document.querySelector('[data-testid="${testId}"]');
-          el.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
-          el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ctrlKey: true, metaKey: true }));
-        })()`,
-        'article',
-        path,
-        `Footer ${testId} middle/ctrl click`,
-        1
-      )
+      const clicked = await browser.evalInPage(`(async () => {
+        const app = ${getNuxtAppExpr};
+        const payloads = [];
+        const handler = (p) => payloads.push(p);
+        app.hooks.hook('shop:deferred', handler);
+        document.querySelector('[data-testid="${testId}"]').click();
+        await new Promise((r) => setTimeout(r, 200));
+        app.hooks.removeHook('shop:deferred', handler);
+        return { afterPath: app.router.currentRoute.value.fullPath, payloads };
+      })()`)
+      assert.equal(clicked.afterPath, path, `Footer ${testId} 左键进入已迁移页面`)
+      assert.deepEqual(clicked.payloads, [], `Footer ${testId} 已迁移后不得再派发 Deferred Hook`)
+      await browser.navigate('http://www.medwish.com/')
+      await browser.waitOrThrow(() => browser.evalInPage(`Boolean(document.querySelector('[data-testid="${testId}"]'))`), `返回首页等待 ${testId}`)
     }
 
     // 3. 对照：社媒真实外链仍为 <a target="_blank">（证明浏览器环境本身支持识别新窗口行为）
