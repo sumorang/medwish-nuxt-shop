@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { isAbsolute, resolve } from 'node:path'
 import { createPinia, setActivePinia } from 'pinia'
 import { buildTsModules } from './helpers/build-ts.mjs'
 import { startNitroServer, httpRequest } from './helpers/http.mjs'
@@ -34,14 +34,29 @@ const getNuxtAppExpr = `(() => {
   return { hooks: nuxtApp.hooks, router, pinia };
 })()`
 
-const LEGACY_DIR = 'D:/git/1medwish/shop/src/views/shop/static'
+const BUNDLED_LEGACY_DIR = resolve(rootDir, 'tests/fixtures/legacy-shop-static')
+
+function resolveLegacyStaticDir() {
+  const override = process.env.LEGACY_SHOP_DIR?.trim()
+  if (!override) return BUNDLED_LEGACY_DIR
+  const candidate = isAbsolute(override) ? override : resolve(rootDir, override)
+  if (existsSync(resolve(candidate, 'privacyPolicy.vue'))) return candidate
+  const nested = resolve(candidate, 'src/views/shop/static')
+  if (existsSync(resolve(nested, 'privacyPolicy.vue'))) return nested
+  return candidate
+}
+
+const LEGACY_DIR = resolveLegacyStaticDir()
+const LEGACY_SOURCE_LABEL = LEGACY_DIR === BUNDLED_LEGACY_DIR
+  ? 'bundled-fixture'
+  : `LEGACY_SHOP_DIR (${LEGACY_DIR})`
 
 const POLICY_PAGES = [
   {
     slug: 'privacy-policy',
     legacyFile: 'privacyPolicy.vue',
-    legacyLines: 340,
-    legacyBytes: 12762,
+    legacyLines: 341,
+    legacyBytes: 13724,
     testId: 'static-page-privacy-policy',
     h1: 'Privacy Policy',
     metaTitle: 'Privacy Policy',
@@ -66,8 +81,8 @@ const POLICY_PAGES = [
   {
     slug: 'terms-and-conditions',
     legacyFile: 'termsConditions.vue',
-    legacyLines: 303,
-    legacyBytes: 11291,
+    legacyLines: 304,
+    legacyBytes: 13146,
     testId: 'static-page-terms-and-conditions',
     h1: 'Terms of Service',
     metaTitle: 'Terms And Conditions',
@@ -91,8 +106,8 @@ const POLICY_PAGES = [
   {
     slug: 'shipping-policy',
     legacyFile: 'shippingPolicy.vue',
-    legacyLines: 345,
-    legacyBytes: 12255,
+    legacyLines: 346,
+    legacyBytes: 14050,
     testId: 'static-page-shipping-policy',
     h1: 'Shipping & Delivery Policy',
     metaTitle: 'Shipping Policy',
@@ -118,8 +133,8 @@ const POLICY_PAGES = [
   {
     slug: 'return-and-refund-policy',
     legacyFile: 'returnAndRefundPolicy.vue',
-    legacyLines: 341,
-    legacyBytes: 12685,
+    legacyLines: 342,
+    legacyBytes: 14607,
     testId: 'static-page-return-and-refund-policy',
     h1: 'Return & Refund Policy',
     metaTitle: 'Return And Refund Policy',
@@ -143,8 +158,8 @@ const POLICY_PAGES = [
   {
     slug: 'transaction-rules',
     legacyFile: 'transactionRules.vue',
-    legacyLines: 352,
-    legacyBytes: 13220,
+    legacyLines: 353,
+    legacyBytes: 14971,
     testId: 'static-page-transaction-rules',
     h1: 'Transaction Rules',
     metaTitle: 'Transaction Rules',
@@ -169,8 +184,8 @@ const POLICY_PAGES = [
   {
     slug: 'pntellectual-property-policy',
     legacyFile: 'pntellectualPropertyPolicy.vue',
-    legacyLines: 202,
-    legacyBytes: 7654,
+    legacyLines: 203,
+    legacyBytes: 9642,
     testId: 'static-page-pntellectual-property-policy',
     h1: 'Intellectual Property Policy',
     metaTitle: 'Intellectual Property Policy',
@@ -194,8 +209,8 @@ const POLICY_PAGES = [
   {
     slug: 'logistics-terms',
     legacyFile: 'logisticsTerms.vue',
-    legacyLines: 258,
-    legacyBytes: 9757,
+    legacyLines: 259,
+    legacyBytes: 12066,
     testId: 'static-page-logistics-terms',
     h1: 'Logistics Terms',
     metaTitle: 'Logistics Terms',
@@ -303,18 +318,30 @@ function expectedIndexableHead(site, path, title, description) {
   }
 }
 
-test('B1.2 静态页内容对照：7 个 Nuxt 页面正文/标题/列表/表格与旧站逐字一致', async () => {
+test('B1.2 静态页内容对照：7 个 Nuxt 页面正文/标题/列表/表格与旧站逐字一致', async (t) => {
   const outDir = await buildTsModules()
   assert.ok(outDir.includes('medwish-tests'))
+  t.diagnostic(`Legacy source: ${LEGACY_SOURCE_LABEL}`)
 
   for (const p of POLICY_PAGES) {
-    const legacyRaw = readFileSync(resolve(LEGACY_DIR, p.legacyFile), 'utf8')
+    const legacyPath = resolve(LEGACY_DIR, p.legacyFile)
+    const legacyBuffer = readFileSync(legacyPath)
+    const legacyRaw = legacyBuffer.toString('utf8')
     const nuxtRaw = readFileSync(resolve(rootDir, 'pages', `${p.slug}.vue`), 'utf8')
 
-    // 行数与字节数指纹（先核对旧站源文件未被改动，再与盘点表对照）
+    // 行数与 UTF-8 字节数指纹断言：源文件或基准快照发生任何非预期改动时立即失败
     const actualLines = legacyRaw.split(/\r?\n/).length
     const actualBytes = Buffer.byteLength(legacyRaw, 'utf8')
-    console.log(`[B1.2 对照] ${p.slug}: legacyLines=${actualLines}, legacyBytes=${actualBytes}`)
+    assert.equal(
+      actualLines,
+      p.legacyLines,
+      `${p.slug} (${p.legacyFile}) 行数指纹不一致（实际 ${actualLines}，期望 ${p.legacyLines}）`
+    )
+    assert.equal(
+      actualBytes,
+      p.legacyBytes,
+      `${p.slug} (${p.legacyFile}) UTF-8 字节数指纹不一致（实际 ${actualBytes}，期望 ${p.legacyBytes}）`
+    )
 
     const legacyTpl = extractBodyInner(legacyRaw)
     const nuxtTpl = extractBodyInner(nuxtRaw)
@@ -339,11 +366,11 @@ test('B1.2 静态页内容对照：7 个 Nuxt 页面正文/标题/列表/表格�
     }
     assert.ok(nuxtTpl.includes('&copy; MedWish. All rights reserved.'), `${p.slug} 保留页脚版权`)
 
-    // 3. 样式与旧站 scoped CSS 逐字一致
+    // 3. 样式与旧站 scoped CSS 逐字一致（仅归一化 CRLF/LF 换行符，其余字符逐字比对）
     const legacyCss = legacyRaw.slice(legacyRaw.indexOf('<style'), legacyRaw.lastIndexOf('</style>'))
-      .replace(/^<style[^>]*>/, '').replace(/\s+$/, '')
+      .replace(/^<style[^>]*>/, '').replace(/\s+$/, '').replace(/\r\n/g, '\n')
     const nuxtCss = nuxtRaw.slice(nuxtRaw.indexOf('<style scoped>') + '<style scoped>'.length, nuxtRaw.lastIndexOf('</style>'))
-      .replace(/\s+$/, '')
+      .replace(/\s+$/, '').replace(/\r\n/g, '\n')
     assert.equal(nuxtCss, legacyCss, `${p.slug} scoped 样式与旧站完全一致`)
   }
 })
