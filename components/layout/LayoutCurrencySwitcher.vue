@@ -56,6 +56,7 @@ function selectCurrency(value: SupportedCurrency) {
       type="button"
       class="dropdown-item"
       :class="{ active: item.value === activeCurrency }"
+      :data-currency="item.value"
       @click="selectCurrency(item.value)"
     >
       {{ item.name }}
@@ -83,6 +84,7 @@ function selectCurrency(value: SupportedCurrency) {
             type="button"
             class="action-sheet-item"
             :class="{ active: item.value === activeCurrency }"
+            :data-currency="item.value"
             @click="selectCurrency(item.value)"
           >
             {{ item.name }}

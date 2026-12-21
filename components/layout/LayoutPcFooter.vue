@@ -13,7 +13,7 @@ withDefaults(
   }
 )
 
-const { navigateOrDefer, goNewsCategory } = useShopNavigation()
+const { navigateOrDefer, goNewsCategory, resolveSiteTarget } = useShopNavigation()
 const { sitePath } = useSitePath()
 const { notifyDeferred } = useShopDeferred()
 
@@ -37,6 +37,10 @@ function goStatic(path: string) {
   void navigateOrDefer({ path }, 'article')
 }
 
+function isMigrated(path: string): boolean {
+  return resolveSiteTarget({ path }).migrated
+}
+
 function notifyDeferredRegister() {
   void notifyDeferred('register', { path: '/profiles-add' })
 }
@@ -50,6 +54,7 @@ function notifyDeferredRegister() {
           <div class="footer-nav-item first">
             <div class="title-box">Medwish.com Project Services</div>
             <a
+              v-if="isMigrated('/financing-services')"
               :href="sitePath('/financing-services')"
               class="link-box"
               data-testid="footer-financing"
@@ -57,6 +62,15 @@ function notifyDeferredRegister() {
             >
               Medwish.com Financing Services
             </a>
+            <button
+              v-else
+              type="button"
+              class="link-box"
+              data-testid="footer-financing"
+              @click="navigateOrDefer({ path: '/financing-services' }, 'financing')"
+            >
+              Medwish.com Financing Services
+            </button>
             <button
               v-for="item in newsCategories"
               :key="item.id"
@@ -76,29 +90,49 @@ function notifyDeferredRegister() {
             >
               Register
             </button>
-            <a
-              v-for="link in buyLinks"
-              :key="link.path"
-              :href="sitePath(link.path)"
-              class="link-box"
-              :data-testid="`footer-${link.path.slice(1)}`"
-              @click.prevent="goStatic(link.path)"
-            >
-              {{ link.label }}
-            </a>
+            <template v-for="link in buyLinks" :key="link.path">
+              <a
+                v-if="isMigrated(link.path)"
+                :href="sitePath(link.path)"
+                class="link-box"
+                :data-testid="`footer-${link.path.slice(1)}`"
+                @click.prevent="goStatic(link.path)"
+              >
+                {{ link.label }}
+              </a>
+              <button
+                v-else
+                type="button"
+                class="link-box"
+                :data-testid="`footer-${link.path.slice(1)}`"
+                @click="goStatic(link.path)"
+              >
+                {{ link.label }}
+              </button>
+            </template>
           </div>
           <div class="footer-nav-item">
             <div class="title-box">Platform Information</div>
-            <a
-              v-for="link in platformLinks"
-              :key="link.path"
-              :href="sitePath(link.path)"
-              class="link-box"
-              :data-testid="`footer-${link.path.slice(1)}`"
-              @click.prevent="goStatic(link.path)"
-            >
-              {{ link.label }}
-            </a>
+            <template v-for="link in platformLinks" :key="link.path">
+              <a
+                v-if="isMigrated(link.path)"
+                :href="sitePath(link.path)"
+                class="link-box"
+                :data-testid="`footer-${link.path.slice(1)}`"
+                @click.prevent="goStatic(link.path)"
+              >
+                {{ link.label }}
+              </a>
+              <button
+                v-else
+                type="button"
+                class="link-box"
+                :data-testid="`footer-${link.path.slice(1)}`"
+                @click="goStatic(link.path)"
+              >
+                {{ link.label }}
+              </button>
+            </template>
           </div>
         </div>
         <div class="submit-box">
@@ -108,6 +142,7 @@ function notifyDeferredRegister() {
               v-for="social in SHOP_SOCIAL_LINKS"
               :key="social.key"
               class="social-btn"
+              data-testid="footer-social"
               :href="social.url"
               target="_blank"
               rel="noopener noreferrer"
@@ -184,8 +219,10 @@ function notifyDeferredRegister() {
   background: transparent;
   color: rgba(0, 0, 0, 0.6);
   font-size: 14px;
+  font-family: inherit;
   line-height: 20px;
   text-align: left;
+  cursor: pointer;
   transition: color 0.15s ease;
 }
 

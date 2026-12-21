@@ -8,7 +8,15 @@ const { shopMeta, showMobileHeader, showMobileNavBar, layoutBgClass, contentStyl
   useShopLayout()
 
 const appStore = useAppStore()
-appStore.ensureCurrencyForSite(site.value.siteCode as SiteCode)
+const currentSiteCode = computed(() => site.value.siteCode as SiteCode)
+
+appStore.ensureCurrencyForSite(currentSiteCode.value)
+
+// SPA 路由切换站点（Main ↔ MX）时重置为目标站点默认币种；
+// 同一站点内部导航时 ensureCurrencyForSite 不会覆盖用户当前会话选择的币种。
+watch(currentSiteCode, (nextSite) => {
+  appStore.ensureCurrencyForSite(nextSite)
+})
 </script>
 
 <template>

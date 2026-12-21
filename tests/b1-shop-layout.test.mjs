@@ -225,10 +225,12 @@ test('B1.1 真实浏览器：PC/H5 响应式布局、未迁移入口轻提示唯
     await browser.waitOrThrow(() => browser.evalInPage(`Boolean(document.querySelector('.footer-box'))`), 'MX PC Footer')
     const mxPc = await browser.evalInPage(serializeTarget(`({
       storeCurrency: ${getNuxtAppExpr}.pinia?.state?.value?.app?.currency ?? null,
+      aboutTag: document.querySelector('[data-testid="footer-about-medwish"]')?.tagName ?? null,
       aboutHref: document.querySelector('[data-testid="footer-about-medwish"]')?.getAttribute('href') ?? null,
     })`))
     assert.equal(mxPc.storeCurrency, 'MXN', 'MX PC 默认币种 MXN')
-    assert.equal(mxPc.aboutHref, '/mx/about-medwish', 'MX Footer 静态页链接使用 /mx 前缀')
+    assert.equal(mxPc.aboutTag, 'BUTTON', 'MX Footer 未迁移静态页同样为非导航按钮')
+    assert.equal(mxPc.aboutHref, null, 'MX Footer 未迁移静态页不输出 href，杜绝中键绕过守卫跳 404')
     const mxFooterDeferred = await clickAndCaptureDeferred('[data-testid="footer-about-medwish"]', 'MX Footer About')
     assert.equal(mxFooterDeferred.payloads[0].siteCode, 'mx')
     assert.equal(mxFooterDeferred.payloads[0].path, '/about-medwish', 'Hook payload 使用逻辑路径')

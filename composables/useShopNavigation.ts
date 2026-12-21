@@ -122,6 +122,29 @@ export function useShopNavigation() {
     window.open(url, '_blank', 'noopener,noreferrer')
   }
 
+  /**
+   * 统一处理“已迁移新窗口打开 / 未迁移轻提示”的站内入口（如 Contact Us）：
+   * - 未迁移：只派发一次 shop:deferred，不调用 window.open，不改变当前路由。
+   * - 已迁移：按 options.newWindow 决定 SPA 导航或新窗口打开站点路径。
+   */
+  async function openSiteEntry(
+    target: ShopRouteTarget,
+    feature: DeferredFeatureKey,
+    options: { newWindow?: boolean } = {}
+  ): Promise<boolean> {
+    const resolved = resolveSiteTarget(target)
+    if (!resolved.migrated) {
+      await notifyDeferred(feature, resolved.logicalTarget)
+      return false
+    }
+    if (options.newWindow) {
+      openExternal(resolved.fullTarget.path)
+    } else {
+      await navigateTo(resolved.fullTarget)
+    }
+    return true
+  }
+
   return {
     site,
     siteCode: currentSiteCode,
@@ -129,6 +152,7 @@ export function useShopNavigation() {
     isMigratedPath,
     resolveSiteTarget,
     navigateOrDefer,
+    openSiteEntry,
     goHome,
     goCategory,
     goAllCategories,

@@ -3,8 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { SHOP_LINKS } from '~/config/shop-links'
 import { trackWhatsAppClick } from '~/utils/track'
 
-const { navigateOrDefer, openExternal } = useShopNavigation()
-const { sitePath } = useSitePath()
+const { navigateOrDefer, openExternal, openSiteEntry } = useShopNavigation()
 const { notifyDeferred } = useShopDeferred()
 
 const pcTopShow = ref(true)
@@ -16,8 +15,8 @@ function scrollToTop() {
 }
 
 function openContactUs() {
-  if (import.meta.server) return
-  window.open(sitePath('/contact-us'), '_blank', 'noopener,noreferrer')
+  // 未迁移时仅触发统一 shop:deferred，不打开新窗口；迁移进入白名单后恢复新窗口打开
+  void openSiteEntry({ path: '/contact-us' }, 'article', { newWindow: true })
 }
 
 function openWhatsApp() {
@@ -93,6 +92,7 @@ function handleItem(key: (typeof items)[number]['key']) {
         :key="item.key"
         type="button"
         class="top-fixed-item"
+        :data-testid="`toolbar-${item.key}`"
         :disabled="item.key === 'document' && downloading"
         @click="handleItem(item.key)"
       >
