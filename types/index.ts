@@ -134,5 +134,6 @@ declare module 'vue-router' {
   interface RouteMeta {
     site?: 'mx'
     seo?: PageSeoMeta
+    shopLayout?: import('./shop').ShopPageMeta
   }
 }

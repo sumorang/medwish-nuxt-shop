@@ -1,24 +1,51 @@
 import { defineStore } from 'pinia'
+import { SITE_DEFINITIONS } from '~/config/sites'
+import type { SiteCode, SupportedCurrency } from '~/types/shop'
 
-/**
- * 最小化 app Store（测试用）
- * Nuxt SSR 下每个请求独立 Pinia 实例，状态隔离。
- */
-export const useAppStore = defineStore('app', () => {
-  // 请求计数（测试 SSR 状态序列化/水合）
-  const requestCount = ref(0)
-  // 随机标识（验证不同请求状态隔离）
-  const instanceId = ref('')
+interface AppState {
+  // 以下字段供 M3.4.x SSR 隔离测试夹具使用
+  count: number
+  requestCount: number
+  instanceId: string
+  siteCode: SiteCode | null
+  // B1.1 币种基础内存状态（B1.5 接入 Cookie 持久化与汇率）
+  currency: SupportedCurrency
+  currencyInitializedForSite: SiteCode | null
+}
 
-  const initInstance = () => {
-    if (!instanceId.value) {
-      instanceId.value = `inst-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    }
-  }
+export const useAppStore = defineStore('app', {
+  state: (): AppState => ({
+    count: 0,
+    requestCount: 0,
+    instanceId: '',
+    siteCode: null,
+    currency: 'USD',
+    currencyInitializedForSite: null,
+  }),
 
-  const increment = () => {
-    requestCount.value++
-  }
-
-  return { requestCount, instanceId, initInstance, increment }
+  actions: {
+    increment() {
+      this.count += 1
+      this.requestCount += 1
+    },
+    initInstance() {
+      this.instanceId = `instance-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    },
+    /**
+     * B1.1：按站点初始化默认币种（仅内存状态，不读写 Cookie）。
+     * 同一站点重复调用不会覆盖用户当前会话内的选择；切换站点时重置为新站点默认币种。
+     */
+    ensureCurrencyForSite(siteCode: SiteCode) {
+      if (this.currencyInitializedForSite !== siteCode) {
+        this.currency = SITE_DEFINITIONS[siteCode].currency
+        this.currencyInitializedForSite = siteCode
+        this.siteCode = siteCode
+      }
+    },
+    changeCurrency(currency: SupportedCurrency) {
+      if (currency === 'USD' || currency === 'MXN') {
+        this.currency = currency
+      }
+    },
+  },
 })

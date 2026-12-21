@@ -21,6 +21,8 @@ const result = spawnSync(process.execPath, [
   '--test-concurrency=1',
   'tests/site-utils.test.mjs',
   'tests/site-path.test.mjs',
+  'tests/b1-shop-navigation.test.mjs',
+  'tests/b1-shop-layout.test.mjs',
   'tests/mx-routes.test.mjs',
   'tests/output-isolation.test.mjs',
   'tests/nitro-lifecycle.test.mjs',

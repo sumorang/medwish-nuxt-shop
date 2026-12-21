@@ -24,9 +24,26 @@ export const buildTsModules = async () => {
   for (const [entry, outName] of [
     ['utils/site.ts', 'site.mjs'],
     ['config/sites.ts', 'sites.mjs'],
-    ['config/mx-routes.ts', 'mx-routes.mjs']
+    ['config/mx-routes.ts', 'mx-routes.mjs'],
+    ['config/shop-links.ts', 'shop-links.mjs'],
+    ['utils/rem.ts', 'rem.mjs'],
+    ['utils/shop-navigation.ts', 'shop-navigation.mjs'],
+    ['utils/shop-deferred.ts', 'shop-deferred.mjs']
   ]) {
-    const result = await build({ ...shared, entryPoints: [resolve(rootDir, entry)] })
+    const result = await build({
+      ...shared,
+      entryPoints: [resolve(rootDir, entry)],
+      plugins: [{
+        name: 'stub-nuxt-app',
+        setup(builder) {
+          builder.onResolve({ filter: /^#app$/ }, () => ({ path: 'nuxt-app-stub', namespace: 'stub' }))
+          builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+            contents: 'export const useRequestEvent = () => undefined; export const useState = () => ({ value: null });',
+            loader: 'js'
+          }))
+        }
+      }]
+    })
     writeFileSync(join(outDir, outName), result.outputFiles[0].text, 'utf8')
   }
 
@@ -50,5 +67,23 @@ export const buildTsModules = async () => {
     }]
   })
   writeFileSync(join(outDir, 'site-path.mjs'), sitePathResult.outputFiles[0].text, 'utf8')
+
+  // Pinia store：同样用 esbuild 打包（pinia 标记 external，~ 别名解析到项目根目录）
+  const storeResult = await build({
+    ...shared,
+    entryPoints: [resolve(rootDir, 'stores/app.ts')],
+    external: ['pinia'],
+    plugins: [{
+      name: 'resolve-tilde-alias',
+      setup(builder) {
+        builder.onResolve({ filter: /^~\/config\/sites$/ }, () => ({ path: join(outDir, 'sites.mjs') }))
+        builder.onResolve({ filter: /^~\// }, async (args) => {
+          const resolved = await builder.resolve(args.path.slice(2), { kind: 'import-statement', resolveDir: rootDir })
+          return { path: resolved.path }
+        })
+      }
+    }]
+  })
+  writeFileSync(join(outDir, 'app-store.mjs'), storeResult.outputFiles[0].text, 'utf8')
   return outDir
 }
