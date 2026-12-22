@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { useAppStore } from '~/stores/app'
 import { SHOP_CURRENCIES } from '~/config/shop-links'
 import type { SiteCode, SupportedCurrency } from '~/types/shop'
 
@@ -18,17 +17,15 @@ const emit = defineEmits<{
   'update:modelValue': [value: SupportedCurrency]
 }>()
 
-const appStore = useAppStore()
 const { site } = useSite()
+const { initializeCurrencyForSite, changeSiteCurrency } = useSiteCurrency()
 const open = ref(false)
 
-appStore.ensureCurrencyForSite(site.value.siteCode as SiteCode)
-
-const activeCurrency = computed(() => props.modelValue ?? appStore.currency)
+const activeCurrency = computed(() => props.modelValue ?? initializeCurrencyForSite(site.value.siteCode as SiteCode))
 
 function selectCurrency(value: SupportedCurrency) {
   if (!props.modelValue) {
-    appStore.changeCurrency(value)
+    changeSiteCurrency(value)
   }
   emit('update:modelValue', value)
   open.value = false

@@ -81,6 +81,8 @@ export type Gglang = 'en' | 'es' | 'fr' | 'pt' | 'zh-CN'
 export interface GoogleTranslateController {
   currentLang: import('vue').Ref<Gglang>
   isReady: import('vue').Ref<boolean>
+  /** 记录已按站点完成语言同步的站点（SSR 为 null，客户端同步后写入） */
+  initializedSiteCode: import('vue').Ref<SiteCode | null>
   syncLanguageForSite: (siteCode: SiteCode) => Promise<Gglang>
   switchLanguage: (lang: Gglang) => Promise<boolean>
 }

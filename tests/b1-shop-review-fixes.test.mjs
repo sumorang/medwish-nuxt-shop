@@ -30,6 +30,9 @@ const readCurrencyState = () => `(() => {
   return {
     currency: store?.currency ?? null,
     currencyInitializedForSite: store?.currencyInitializedForSite ?? null,
+    currencyTouched: store?.currencyTouched ?? null,
+    currencyTouchedSite: store?.currencyTouchedSite ?? null,
+    currencyTouchedValue: store?.currencyTouchedValue ?? null,
     piniaUid: app.pinia?.__b1TestInstanceId ?? null,
     fullPath: app.router?.currentRoute?.value?.fullPath ?? null,
     siteCode: app.pinia?.state?.value?.app?.currencyInitializedForSite ?? null,
@@ -100,7 +103,10 @@ test('B1.1 审查修正 1：同一页面同一 Pinia 实例内 SPA Main ↔ MX �
     assert.equal(state.fullPath, '/?tab=1')
     assert.equal(state.currency, 'MXN', 'Main 同站内部跳转不得覆盖已选 MXN')
 
-    // 4. SPA 导航到 MX（/mx/index），自动重置为 MXN
+    // 4. SPA 导航到 MX（/mx/index）
+    // 注：B1.5 语义下 MX 进入以合法 Cookie 优先（本会话步骤 2 曾写 mw_currency_mx），缺失/非法回退默认 MXN。
+    //     为避免会话 Cookie 影响，切站前显式清空 MX Cookie，验证"无 Cookie → 默认 MXN"。
+    await browser.evalInPage(`(() => { document.cookie = 'mw_currency_mx=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT'; return true })()`)
     await selectCurrencyViaUi('USD')
     state = await browser.evalInPage(readCurrencyState())
     assert.equal(state.currency, 'USD', 'Main 切换为 USD 后准备跨站测试')
@@ -109,23 +115,24 @@ test('B1.1 审查修正 1：同一页面同一 Pinia 实例内 SPA Main ↔ MX �
     assert.equal(state.fullPath, '/mx/index', '确认为 SPA 路由切换')
     assert.equal(state.piniaUid, piniaUid, 'SPA 全程保持同一个 Pinia 实例')
     assert.equal(state.currencyInitializedForSite, 'mx')
-    assert.equal(state.currency, 'MXN', 'Main → MX 自动初始化为 MXN')
+    assert.equal(state.currency, 'MXN', 'Main → MX 无合法 Cookie 时默认 MXN')
 
-    // 5. MX 手动切换 USD，同站 MX 内部导航（/mx/index -> /mx/?tab=2）不覆盖 USD
+    // 5. MX 手动切换 USD（会话内 MX 已选 USD），同站 MX 内部导航（/mx/index -> /mx/?tab=2）不覆盖 USD
     await selectCurrencyViaUi('USD')
     await spaNavigate('/mx/?tab=2')
     state = await browser.evalInPage(readCurrencyState())
     assert.equal(state.fullPath, '/mx/?tab=2')
     assert.equal(state.currency, 'USD', 'MX 同站内部跳转不得覆盖已选 USD')
 
-    // 6. SPA 导航返回 Main（/index），自动重置为 USD
-    await selectCurrencyViaUi('MXN')
+    // 6. SPA 导航返回 Main（/index）：本会话 Main 曾手动切换过币种（touched），切回时恢复该选择
     await spaNavigate('/index')
     state = await browser.evalInPage(readCurrencyState())
     assert.equal(state.fullPath, '/index')
     assert.equal(state.piniaUid, piniaUid, '返回 Main 仍为同一 Pinia 实例')
     assert.equal(state.currencyInitializedForSite, 'main')
-    assert.equal(state.currency, 'USD', 'MX → Main 自动初始化为 USD')
+    assert.equal(state.currencyTouched, true, '本会话内做过币种主动切换')
+    assert.equal(['main', 'mx'].includes(state.currencyTouchedSite), true, 'touchedSite 记录最近切换的站点（Main 或 MX）')
+    assert.equal(state.currency, 'USD', '切回 Main 恢复本会话内 Main 的币种选择（用户主动改过）')
 
     // 7. 再次切到 MXN 后同站跳转 /?tab=3，仍保留 MXN
     await selectCurrencyViaUi('MXN')
@@ -134,7 +141,9 @@ test('B1.1 审查修正 1：同一页面同一 Pinia 实例内 SPA Main ↔ MX �
     assert.equal(state.fullPath, '/?tab=3')
     assert.equal(state.currency, 'MXN', 'Main 同站再次跳转仍保留 MXN')
     assert.equal(state.piniaUid, piniaUid)
-    assert.equal(/currency|googtrans/i.test(await browser.evalInPage('document.cookie')), false, 'SPA 切换不写币种 Cookie')
+    // B1.5：切换币种写入当前站点 Cookie（path '/'）；两站点 Cookie 各自独立保存各自选择
+    assert.match(await browser.evalInPage('document.cookie'), /mw_currency_main=MXN/, 'Main 币种已写入 mw_currency_main Cookie')
+    assert.match(await browser.evalInPage('document.cookie'), /mw_currency_mx=USD/, 'MX 币种已写入 mw_currency_mx Cookie（两 Cookie 独立）')
   })
 })
 

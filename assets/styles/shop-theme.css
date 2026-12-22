@@ -35,6 +35,45 @@ img {
   max-width: 100%;
 }
 
+/* Google Translate：与旧站 index.html 一致，隐藏容器、官方横幅与气泡，避免顶部白条 */
+.google-translate-hidden {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -9999;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.goog-te-banner-frame {
+  display: none !important;
+}
+
+iframe.skiptranslate {
+  position: absolute;
+  z-index: -999;
+  opacity: 0;
+}
+
+body {
+  top: 0 !important;
+}
+
+#goog-gt-tt,
+.goog-te-balloon-frame,
+iframe[class*='goog-te-balloon'] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+.goog-text-highlight {
+  background-color: transparent !important;
+  box-shadow: none !important;
+}
+
 /* V2.1: PC/H5 布局根容器与安全区 */
 .layout-box {
   min-height: 100vh;

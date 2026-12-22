@@ -2,7 +2,7 @@ import { normalizeLogicalPath } from '~/utils/site'
 import { resolveSitePath } from '~/composables/useSitePath'
 import { SITE_DEFINITIONS } from '~/config/sites'
 import type { SiteCode } from '~/types'
-import type { NavTreeNode, ShopRouteTarget } from '~/types/shop'
+import type { NavTreeNode, ShopRouteTarget, ArticleCategory } from '~/types/shop'
 
 export function slugifyCategoryLabel(label: string): string {
   return label
@@ -64,6 +64,28 @@ export function buildAllCategoriesTarget(basePath: string, siteCode?: SiteCode):
     path: toShopPath('/product', basePath, siteCode),
     query: { pageFlag: 'allproduct' },
   }
+}
+
+/**
+ * B1.5 Footer 文章分类目标（旧站规则）：
+ * - langCode 非空 → /blog/<slug>
+ * - langCode 为空且 id === 3 → /blog/hospital-projects-register
+ * - 其他分类 → /blog?id=<id>&imgSrc=<pic>
+ * 博客页面尚未迁移：所有目标必须走 Deferred，绝不 internal。
+ */
+export function buildNewsCategoryTarget(item: ArticleCategory, basePath: string, siteCode?: SiteCode): ShopRouteTarget {
+  const physicalBlog = (logical: string, query?: Record<string, string>): ShopRouteTarget => ({
+    path: toShopPath(logical, basePath, siteCode),
+    ...(query ? { query } : {}),
+  })
+  if (item.langCode) {
+    const slug = slugifyCategoryLabel(item.langCode)
+    return physicalBlog(`/blog/${slug}`)
+  }
+  if (String(item.id) === '3') {
+    return physicalBlog('/blog/hospital-projects-register')
+  }
+  return physicalBlog('/blog', { id: String(item.id), imgSrc: item.pic ?? '' })
 }
 
 export function buildSearchTarget(

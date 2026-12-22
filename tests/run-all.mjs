@@ -33,7 +33,11 @@ const result = spawnSync(process.execPath, [
   'tests/site-runtime.test.mjs',
   'tests/seo-head.test.mjs',
   'tests/seo-concurrency.test.mjs',
-  'tests/seo-spa.test.mjs'
+  'tests/seo-spa.test.mjs',
+  'tests/b1-category-navigation.test.mjs',
+  'tests/b1-currency.test.mjs',
+  'tests/b1-google-translate.test.mjs',
+  'tests/b1-category-currency-browser.test.mjs'
 ], {
   cwd: rootDir,
   stdio: 'inherit',

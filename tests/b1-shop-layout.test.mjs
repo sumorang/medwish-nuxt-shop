@@ -203,7 +203,7 @@ test('B1.1 真实浏览器：PC/H5 响应式布局、未迁移入口轻提示唯
     assert.equal(pcLayout.hasMobileHeader, false)
     assert.equal(pcLayout.currencyText, 'currency', 'PC 顶栏币种入口与旧站一致显示 currency 文案')
     assert.equal(pcLayout.storeCurrency, 'USD', 'Main PC Pinia 默认币种 USD')
-    assert.equal(pcLayout.bannerScriptLoaded, false, 'B1.1 不加载 Google Translate 脚本')
+    assert.equal(pcLayout.bannerScriptLoaded, true, 'B1.5 客户端加载 Google Translate 脚本（B1.1 不加载约束已被 B1.5 取代）')
     assert.equal(/currency|googtrans/i.test(pcLayout.cookie), false, '不写币种/翻译 Cookie')
 
     // PC 未迁移入口：购物车、收藏、登录按钮（先展开用户菜单）、搜索联想按钮、Footer 静态页

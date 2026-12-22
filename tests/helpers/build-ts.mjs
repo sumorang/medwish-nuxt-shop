@@ -22,6 +22,7 @@ export const buildTsModules = async () => {
   }
 
   for (const [entry, outName] of [
+    ['stores/app.ts', 'stores/app.mjs'],
     ['utils/site.ts', 'site.mjs'],
     ['config/sites.ts', 'sites.mjs'],
     ['config/mx-routes.ts', 'mx-routes.mjs'],
@@ -45,6 +46,34 @@ export const buildTsModules = async () => {
         }
       }]
     })
+    mkdirSync(dirname(join(outDir, outName)), { recursive: true })
+    writeFileSync(join(outDir, outName), result.outputFiles[0].text, 'utf8')
+  }
+
+  // B1.5 分类 / 文章 / 汇率 API：桩掉 #app，~ 别名走 sites.mjs（避免 pinia 二次打包）
+  for (const [entry, outName] of [
+    ['api/shop/category.ts', 'api/shop/category.mjs'],
+    ['api/shop/article.ts', 'api/shop/article.mjs'],
+    ['api/shop/exchange.ts', 'api/shop/exchange.mjs'],
+    ['utils/price.ts', 'utils/price.mjs']
+  ]) {
+    const result = await build({
+      ...shared,
+      entryPoints: [resolve(rootDir, entry)],
+      external: ['pinia'],
+      plugins: [{
+        name: 'resolve-tilde-alias',
+        setup(builder) {
+          builder.onResolve({ filter: /^#app$/ }, () => ({ path: 'nuxt-app-stub', namespace: 'stub' }))
+          builder.onResolve({ filter: /^~\/config\/sites$/ }, () => ({ path: join(outDir, 'sites.mjs') }))
+          builder.onResolve({ filter: /^~\// }, async (args) => {
+            const resolved = await builder.resolve(args.path.slice(2), { kind: 'import-statement', resolveDir: rootDir })
+            return { path: resolved.path }
+          })
+        }
+      }]
+    })
+    mkdirSync(dirname(join(outDir, outName)), { recursive: true })
     writeFileSync(join(outDir, outName), result.outputFiles[0].text, 'utf8')
   }
 
