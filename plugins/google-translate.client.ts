@@ -1,94 +1,40 @@
 import { useSite } from '~/composables/useSite'
 import type { SiteCode } from '~/types'
-
-const SCRIPT_ID = 'mw-google-translate-script'
-const SCRIPT_SRC = 'https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit'
-const INIT_TIMEOUT_MS = 8000
-const CONTAINER_ID = 'google_translate_element'
-
-type GoogleTranslateWindow = Window & {
-  google?: {
-    translate?: {
-      TranslateElement?: new (options: Record<string, unknown>, containerId: string) => unknown
-    }
-  }
-  googleTranslateElementInit?: () => void
-}
+import {
+  GT_CONTAINER_ID,
+  createGoogleTranslateLoader,
+  type GoogleTranslateWindow
+} from '~/utils/google-translate-core'
 
 /**
- * Google Translate 客户端插件（B1.5）：
- * - 保持旧站产品方案（pageLanguage 'en'、includedLanguages 'en,es,fr,pt,zh-CN'、autoDisplay false）；
- * - 单例 Promise 管理脚本注入与 TranslateElement 一次性实例化；
- * - 脚本失败 / 超时 / Google 对象不可用时静默降级（isReady=false），不产生未捕获异常；
- * - Main/MX 站点切换与 SPA 路由切换复用同一实例，不重复加载。
+ * Google Translate 客户端插件（B1.5，验收修正版）：
+ * - 业务核心在 utils/google-translate-core.ts（可注入 DOM/时钟，单测直接驱动真实实现）；
+ * - 此处仅负责把真实 window/document 适配进核心工厂，并在 app:mounted 同步站点语言；
+ * - 保持旧站产品方案，Main/MX 站点切换与 SPA 路由切换复用同一实例，不重复加载。
  */
 export default defineNuxtPlugin((nuxtApp) => {
-  let initPromise: Promise<boolean> | null = null
+  const win = () => window as unknown as GoogleTranslateWindow
 
-  const containerAvailable = (): boolean =>
-    typeof document !== 'undefined' && !!document.getElementById(CONTAINER_ID)
-
-  const initOnce = (): boolean => {
-    if (typeof window === 'undefined') return false
-    const w = window as GoogleTranslateWindow
-    const TranslateElement = w.google?.translate?.TranslateElement
-    if (!TranslateElement || !containerAvailable()) return false
-    try {
-      new TranslateElement(
-        {
-          pageLanguage: 'en',
-          includedLanguages: 'en,es,fr,pt,zh-CN',
-          autoDisplay: false
+  const loader = createGoogleTranslateLoader(
+    win(),
+    {
+      getElementById: (id: string) => (typeof document === 'undefined' ? null : document.getElementById(id)),
+      createElement: (tag: string) =>
+        document.createElement(tag) as unknown as {
+          id: string
+          src: string
+          async: boolean
+          onload: (() => void) | null
+          onerror: (() => void) | null
         },
-        CONTAINER_ID
-      )
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  const injectScript = (): Promise<boolean> =>
-    new Promise((resolve) => {
-      if (typeof document === 'undefined') return resolve(false)
-      if (document.getElementById(SCRIPT_ID)) return resolve(true)
-      let settled = false
-      const settle = (value: boolean) => {
-        if (settled) return
-        settled = true
-        resolve(value)
-      }
-      const w = window as GoogleTranslateWindow
-      // 脚本加载前先注册全局回调，避免 Google 脚本先于回调执行
-      w.googleTranslateElementInit = () => {
-        settle(initOnce())
-      }
-      const script = document.createElement('script')
-      script.id = SCRIPT_ID
-      script.async = true
-      script.src = SCRIPT_SRC
-      script.onload = () => {
-        // Google 正常通过全局回调 resolve；此处兜底防回调未触发
-        setTimeout(() => settle(initOnce()), 0)
-      }
-      script.onerror = () => settle(false)
-      document.body.appendChild(script)
-      setTimeout(() => settle(initOnce()), INIT_TIMEOUT_MS)
-    })
-
-  const ensureLoaded = (): Promise<boolean> => {
-    if (typeof window === 'undefined') return Promise.resolve(false)
-    if (!initPromise) {
-      initPromise = (async () => {
-        if (!containerAvailable()) return false
-        if ((window as GoogleTranslateWindow).google?.translate?.TranslateElement) {
-          return initOnce()
-        }
-        return injectScript()
-      })().catch(() => false)
-    }
-    return initPromise
-  }
+      querySelector: (selector: string) => document.querySelector(selector),
+      bodyAppendChild: (el: unknown) => {
+        document.body.appendChild(el as Node)
+      },
+      cookie: typeof document === 'undefined' ? '' : document.cookie
+    },
+    { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms) }
+  )
 
   nuxtApp.hooks.hook('app:mounted', () => {
     const { site } = useSite()
@@ -100,7 +46,10 @@ export default defineNuxtPlugin((nuxtApp) => {
 
   return {
     provide: {
-      googleTranslateLoader: { ensureLoaded }
+      googleTranslateLoader: loader
     }
   }
 })
+
+// 供 app.vue / 布局校验容器 id 与核心模块保持一致
+export { GT_CONTAINER_ID }

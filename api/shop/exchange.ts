@@ -8,10 +8,11 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
 /**
- * 最新汇率（旧站 api/shop/common.ts getExchangerate）：
+ * 最新汇率（旧站 api/shop/common.ts getExchangerate，第 1042-1048 行）：
  * GET /shop/pm/rates/getLatest?baseCurrency=USD&targetCurrency=MXN
- * 与旧站一致不附加 isToken:false 头（沿用 $api 默认行为），不传 exNation。
- * 返回 null 表示失败 / 字段非法，调用方保留兜底汇率。
+ * 旧站该函数未声明 headers（无 isToken 标记），request 默认不附加 Token 头；
+ * 已批准方案接口表亦写明 withToken:false，故显式关闭带 token。
+ * 不传 exNation。返回 null 表示失败 / 字段非法，调用方保留兜底汇率。
  */
 export const fetchLatestExchangeRate = async (
   api: Pick<ApiClient, 'get'>,
@@ -22,6 +23,7 @@ export const fetchLatestExchangeRate = async (
   try {
     const response = await api.get(EXCHANGE_RATE_URL, {
       query: { baseCurrency, targetCurrency },
+      withToken: false,
       ...options
     })
     const data = unwrapApiData(response)

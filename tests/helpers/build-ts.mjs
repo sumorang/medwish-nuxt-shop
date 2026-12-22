@@ -77,6 +77,28 @@ export const buildTsModules = async () => {
     writeFileSync(join(outDir, outName), result.outputFiles[0].text, 'utf8')
   }
 
+  // B1.5 Google Translate 核心（可注入 DOM/时钟）：桩掉 #app 与 ~/types 导入即可单测真实实现
+  const gtCoreResult = await build({
+    ...shared,
+    entryPoints: [resolve(rootDir, 'utils/google-translate-core.ts')],
+    plugins: [{
+      name: 'stub-nuxt-gt-core',
+      setup(builder) {
+        builder.onResolve({ filter: /^#app$/ }, () => ({ path: 'nuxt-app-stub', namespace: 'stub' }))
+        builder.onResolve({ filter: /^~\// }, async (args) => {
+          if (args.path === '~/types/shop') return { path: 'shop-types-stub', namespace: 'stub' }
+          const resolved = await builder.resolve(args.path.slice(2), { kind: 'import-statement', resolveDir: rootDir })
+          return { path: resolved.path }
+        })
+        builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+          contents: 'export const useRequestEvent = () => undefined; export const useState = () => ({ value: null }); export type Gglang = string;',
+          loader: 'js'
+        }))
+      }
+    }]
+  })
+  writeFileSync(join(outDir, 'google-translate-core.mjs'), gtCoreResult.outputFiles[0].text, 'utf8')
+
   // Contact Us 表单校验/载荷构造函数（纯函数，桩掉 Nuxt/Vue 自动导入即可直接单测）
   const contactResult = await build({
     ...shared,

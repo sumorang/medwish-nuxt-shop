@@ -35,22 +35,10 @@ initializeCurrencyForSite(currentSiteCode.value)
 const { device, realWidth, initialType, changedAfterMount } = useDevice()
 
 if (import.meta.client) {
-  // 汇率后台刷新（首屏兜底汇率），失败静默；挂载后执行，不阻塞 SSR
-  void refreshExchangeRate()
-
-  // Main/MX 站点切换：币种 / 语言按各自 Cookie 恢复，不整页刷新
-  watch(currentSiteCode, (nextSite, prevSite) => {
-    if (nextSite === prevSite) return
-    if (nextSite === appStore.currencyTouchedSite && appStore.currencyTouchedValue) {
-      // 本会话用户对该站点做过主动切换：切回时恢复其选择
-      initializeCurrencyForSite(nextSite, appStore.currencyTouchedValue)
-    } else {
-      initializeCurrencyForSite(nextSite)
-    }
-    void googleTranslate.syncLanguageForSite(nextSite)
-  })
-
+  // 汇率后台刷新（首屏兜底汇率）：仅客户端 onMounted 后执行，SSR 不请求、不阻塞渲染，
+  // 失败静默保留兜底 20；Hydration 首次渲染状态稳定。
   onMounted(() => {
+    void refreshExchangeRate()
     const updateWidth = () => {
       realWidth.value = window.innerWidth
       // 按旧项目 winW>750 规则判断当前应为 PC 还是 mobile
@@ -64,6 +52,18 @@ if (import.meta.client) {
     updateWidth()
     window.addEventListener('resize', updateWidth, { passive: true })
     onUnmounted(() => window.removeEventListener('resize', updateWidth))
+  })
+
+  // Main/MX 站点切换：币种 / 语言按各自 Cookie 恢复，不整页刷新
+  watch(currentSiteCode, (nextSite, prevSite) => {
+    if (nextSite === prevSite) return
+    if (nextSite === appStore.currencyTouchedSite && appStore.currencyTouchedValue) {
+      // 本会话用户对该站点做过主动切换：切回时恢复其选择
+      initializeCurrencyForSite(nextSite, appStore.currencyTouchedValue)
+    } else {
+      initializeCurrencyForSite(nextSite)
+    }
+    void googleTranslate.syncLanguageForSite(nextSite)
   })
 }
 </script>

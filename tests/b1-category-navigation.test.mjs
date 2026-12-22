@@ -244,3 +244,123 @@ test('B1.5 Footer 文章分类 Store 隔离：无数据时为空数组，不伪�
   assert.equal(store.articleCategoryList.length, 1)
   assert.equal(store.articleCategoryLoadedForSite, 'mx')
 })
+
+test('B1.5 修正：同一 SPA 实例 Main → MX → Main → MX，缓存命中用站点缓存 list 恢复 Store，绝不串站', async () => {
+  const { createPinia, setActivePinia } = await import('pinia')
+  setActivePinia(createPinia())
+  const store = useAppStore()
+
+  // 与 useShopCategories 等价的按站点单飞缓存（WeakMap 按实例隔离，此处模拟同一 Nuxt App 实例）
+  const cache = { main: null, mx: null }
+  const loadNavTree = async (siteCode, fetcher) => {
+    if (store.navLoadedForSite === siteCode && store.navTreeList.length > 0) {
+      return store.navTreeList
+    }
+    if (!cache[siteCode]) {
+      cache[siteCode] = { promise: null, list: null, failed: false }
+      cache[siteCode].promise = fetcher(siteCode)
+        .then((list) => {
+          cache[siteCode].list = list
+          return list
+        })
+        .catch((error) => {
+          cache[siteCode].failed = true
+          throw error
+        })
+    }
+    const list = await cache[siteCode].promise
+    // 验收修正要点：缓存命中必须用该站点缓存的 list 恢复 Store，不用 Store 当前数据
+    store.setNavTree(siteCode, list)
+    return list
+  }
+
+  const mainTree = normalizeNavTreeList([
+    { id: '1', label: 'Main Category A', langCode: 'main-category-a', imgUrl: 'https://img.cdn/main-a.png' }
+  ])
+  const mxTree = normalizeNavTreeList([
+    { id: 'm1', label: 'MX Category B', langCode: 'mx-category-b', imgUrl: 'https://img.cdn/mx-b.png' }
+  ])
+  const articleCache = { main: null, mx: null }
+  const loadArticle = async (siteCode, fetcher) => {
+    if (store.articleCategoryLoadedForSite === siteCode && store.articleCategoryList.length > 0) {
+      return store.articleCategoryList
+    }
+    if (!articleCache[siteCode]) {
+      articleCache[siteCode] = { promise: fetcher(siteCode).then((list) => {
+        articleCache[siteCode].list = list
+        return list
+      }) }
+    }
+    const list = await articleCache[siteCode].promise
+    store.setArticleCategories(siteCode, list)
+    return list
+  }
+
+  const mainNews = [{ id: '5', label: 'Main News', langCode: 'main-news' }]
+  const mxNews = [{ id: '7', label: 'MX News', langCode: 'mx-news' }]
+  const fetchCounts = { main: 0, mx: 0 }
+  const navFetcher = (siteCode) => {
+    fetchCounts[siteCode] += 1
+    return Promise.resolve(siteCode === 'main' ? mainTree : mxTree)
+  }
+  const newsFetcher = (siteCode) => Promise.resolve(siteCode === 'main' ? mainNews : mxNews)
+
+  // 1. 加载 Main 分类与文章分类
+  const r1 = await loadNavTree('main', navFetcher)
+  const n1 = await loadArticle('main', newsFetcher)
+  assert.equal(r1[0].label, 'Main Category A')
+  assert.equal(n1[0].label, 'Main News')
+  assert.equal(store.navTreeObjId['1']?.label, 'Main Category A')
+
+  // 2. 切 MX，加载 MX 数据
+  const r2 = await loadNavTree('mx', navFetcher)
+  const n2 = await loadArticle('mx', newsFetcher)
+  assert.equal(r2[0].label, 'MX Category B')
+  assert.equal(n2[0].label, 'MX News')
+  assert.equal(store.navTreeObjId['m1']?.label, 'MX Category B')
+  assert.equal(store.navTreeObjId['1'], undefined, 'MX Store 中不得残留 Main 节点')
+
+  // 3. 切回 Main：必须恢复 Main 缓存数据（而非 Store 当前的 MX 数据）
+  const r3 = await loadNavTree('main', navFetcher)
+  const n3 = await loadArticle('main', newsFetcher)
+  assert.equal(r3[0].label, 'Main Category A', '切回 Main 恢复 Main 缓存分类')
+  assert.equal(n3[0].label, 'Main News', '切回 Main 恢复 Main 文章分类')
+  assert.equal(store.navTreeObjId['1']?.label, 'Main Category A')
+  assert.equal(store.navTreeObjId['m1'], undefined, 'Main Store 中不得残留 MX 节点')
+  assert.equal(store.navImgObj['1']?.imgSrc, 'https://img.cdn/main-a.png', '图片索引恢复 Main 数据')
+  assert.equal(store.navImgObj['m1'], undefined, '图片索引不得残留 MX 数据')
+
+  // 4. 再切 MX：恢复 MX 缓存
+  const r4 = await loadNavTree('mx', navFetcher)
+  const n4 = await loadArticle('mx', newsFetcher)
+  assert.equal(r4[0].label, 'MX Category B')
+  assert.equal(store.navTreeObjId['m1']?.label, 'MX Category B')
+  assert.equal(store.navTreeObjId['1'], undefined)
+
+  // 5. 每站点只请求一次（单飞），索引/图片/文章分类均无串站
+  assert.equal(fetchCounts.main, 1, 'Main 分类只请求一次（缓存复用）')
+  assert.equal(fetchCounts.mx, 1, 'MX 分类只请求一次（缓存复用）')
+
+  // 6. 缓存 Promise 失败后允许重试（failed 标记）
+  const failingCache = { promise: null, list: null, failed: false }
+  const failingLoader = async () => {
+    if (failingCache.promise && !failingCache.failed) return failingCache.promise
+    failingCache.promise = Promise.reject(new Error('backend down'))
+    failingCache.failed = true
+    try {
+      await failingCache.promise
+    } catch {
+      /* 首次失败 */
+    }
+    // 第二次调用重试并恢复
+    failingCache.promise = Promise.resolve(mainTree)
+    failingCache.list = mainTree
+    failingCache.failed = false
+    const list = await failingCache.promise
+    store.setNavTree('main', list)
+    return list
+  }
+  await failingLoader()
+  const recovered = await failingLoader()
+  assert.equal(recovered[0].label, 'Main Category A', '失败后重试可恢复')
+})

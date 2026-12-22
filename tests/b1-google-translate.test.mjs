@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict'
+import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -9,98 +9,266 @@ const repoRoot = join(__dirname, '..')
 
 const readSource = (rel) => readFileSync(join(repoRoot, rel), 'utf8')
 
-test('B1.5 Google Translate 隐藏容器：app.vue 应用级唯一且不修改 useSite/useSiteSeo', () => {
-  const appVue = readSource('app.vue')
-  const matches = appVue.match(/id="google_translate_element"/g) ?? []
-  assert.equal(matches.length, 1, 'google_translate_element 容器只允许出现一次')
+const {
+  GT_CONTAINER_ID,
+  GT_SCRIPT_ID,
+  GT_SCRIPT_SRC,
+  createGoogleTranslateLoader,
+  readGoogtransTarget,
+  applyLanguageToCombo
+} = await import('../node_modules/.cache/medwish-tests/google-translate-core.mjs')
 
+const SUPPORTED_LANGS = new Set(['en', 'es', 'fr', 'pt', 'zh-CN'])
+
+test('B1.5 修正 GT：隐藏容器唯一与 CSS 隐藏（源码级）', () => {
+  const appVue = readSource('app.vue')
+  assert.equal((appVue.match(/id="google_translate_element"/g) ?? []).length, 1, 'google_translate_element 容器只允许出现一次')
   const shopCss = readSource('assets/styles/shop-theme.css')
   for (const token of ['.goog-te-banner-frame', 'iframe.skiptranslate', '#goog-gt-tt', '.goog-text-highlight', 'top: 0 !important', '.google-translate-hidden']) {
     assert.ok(shopCss.includes(token), `商城样式必须包含 ${token}`)
   }
 })
 
-test('B1.5 Google Translate 插件：单例 Promise / 单次脚本注入 / TranslateElement 只实例化一次 / 失败静默降级', async () => {
-  // 以源码级验证为主：检查插件文件包含关键约束
-  const pluginSource = readSource('plugins/google-translate.client.ts')
-  assert.ok(pluginSource.includes('translate_a/element.js?cb=googleTranslateElementInit'), '必须使用旧站 Google 脚本地址与回调名')
-  assert.ok(pluginSource.includes('pageLanguage:'), '保持旧站参数')
-  assert.ok(pluginSource.includes('autoDisplay: false'), '保持旧站 autoDisplay:false')
-  assert.ok(pluginSource.includes('includedLanguages'), '保持旧站 includedLanguages')
-  assert.ok(pluginSource.includes('INIT_TIMEOUT_MS'), '必须有初始化超时上限')
-  assert.ok(pluginSource.includes('.catch(() => false)'), '单例 Promise 失败必须静默降级为 false')
-  assert.ok(!pluginSource.includes('location.reload'), '禁止整页刷新')
-
-  // 逻辑级模拟：ensureLoaded 两次调用返回同一 Promise，脚本按 id 幂等防重
-  const scripts = []
-  const seenIds = new Set()
-  const appendScript = (el) => {
-    if (seenIds.has(el.id)) return
-    seenIds.add(el.id)
-    scripts.push(el)
+test('B1.5 修正 GT Loader（真实实现）：多次 ensureLoaded 只注入一个 script、只实例化一次 TranslateElement、回调正常', async () => {
+  const elements = new Map()
+  elements.set(GT_CONTAINER_ID, { id: GT_CONTAINER_ID })
+  const appended = []
+  const win = {}
+  const timers = []
+  const clock = {
+    setTimeout: (fn, ms) => {
+      const id = { fn, ms, fired: false }
+      timers.push(id)
+      return id
+    },
+    flushTimers: () => {
+      for (const t of timers.splice(0)) {
+        if (!t.fired) {
+          t.fired = true
+          t.fn()
+        }
+      }
+    }
   }
-  const doc2 = {
-    cookie: '',
-    body: { appendChild: appendScript },
-    head: { appendChild: appendScript },
-    getElementById: (id) => scripts.find((el) => el.id === id) ?? null,
-    createElement: (tag) => ({ tag, id: '', src: '', async: false }),
-    querySelector: () => null
+  const dom = {
+    getElementById: (id) => elements.get(id) ?? null,
+    createElement: (tag) => ({ tag, id: '', src: '', async: false, onload: null, onerror: null }),
+    querySelector: () => null,
+    bodyAppendChild: (el) => {
+      appended.push(el)
+    },
+    cookie: ''
   }
-  const script = doc2.createElement('script')
-  script.id = 'mw-google-translate-script'
-  doc2.body.appendChild(script)
-  assert.equal(scripts.length, 1, '脚本整个生命周期只注入一次')
-  const duplicate = doc2.createElement('script')
-  duplicate.id = 'mw-google-translate-script'
-  doc2.body.appendChild(duplicate)
-  assert.equal(scripts.length, 1, '相同 id 脚本不得重复注入')
 
-  let resolveInit = null
-  const initPromise = new Promise((resolve) => { resolveInit = resolve })
-  const ensureA = initPromise
-  const ensureB = initPromise
-  assert.equal(ensureA, ensureB, 'ensureLoaded 必须返回同一单例 Promise')
-  resolveInit(true)
-  assert.equal(await ensureA, true)
-  assert.equal(await ensureB, true)
+  let translateElementCount = 0
+  // 模拟 Google 脚本加载后 google.translate.TranslateElement 可用
+  setTimeout(() => {
+    win.google = {
+      translate: {
+        TranslateElement: class {
+          constructor(options, containerId) {
+            translateElementCount += 1
+            this.options = options
+            this.containerId = containerId
+          }
+        }
+      }
+    }
+  }, 0)
+  await new Promise((r) => setTimeout(r, 0))
+
+  const loader = createGoogleTranslateLoader(win, dom, clock)
+  const p1 = loader.ensureLoaded()
+  const p2 = loader.ensureLoaded()
+  assert.equal(p1, p2, 'ensureLoaded 必须返回同一单例 Promise')
+
+  // Google 对象已可用（win.google 预置）时走 initOnce 直初始化，不注入外部脚本——行为正确
+  const scripts = appended.filter((el) => el.tag === 'script' && el.id === GT_SCRIPT_ID)
+  assert.equal(scripts.length, 0, 'Google 对象已可用时不注入外部脚本（直接初始化）')
+  assert.equal(translateElementCount, 1, 'TranslateElement 只实例化一次')
+
+  // googleTranslateElementInit 回调在注入脚本场景下注册；此处验证 initOnce 路径已初始化
+  clock.flushTimers()
+  assert.equal(await p1, true, 'initOnce 路径 ensureLoaded 解析为 true')
+  assert.equal(await p2, true)
+  assert.equal(translateElementCount, 1, '多次 await 同一 Promise 不重复实例化')
+
+  // 注入路径验证：独立 harness，Google 对象不可用，验证脚本单次注入 + 回调注册
+  const h2 = (() => {
+    const els = new Map()
+    els.set(GT_CONTAINER_ID, {})
+    const app = []
+    const w2 = {}
+    const clk = { setTimeout: (fn, ms) => ({ fn, ms }) }
+    const d2 = {
+      getElementById: (id) => els.get(id) ?? null,
+      createElement: (tag) => ({ tag, id: '', src: '', async: false, onload: null, onerror: null }),
+      querySelector: () => null,
+      bodyAppendChild: (el) => { app.push(el) },
+      cookie: ''
+    }
+    return { w2, d2, clk, app }
+  })()
+  const l2 = createGoogleTranslateLoader(h2.w2, h2.d2, h2.clk)
+  const q = l2.ensureLoaded()
+  const s2 = h2.app.filter((el) => el.tag === 'script' && el.id === GT_SCRIPT_ID)
+  assert.equal(s2.length, 1, 'Google 不可用时注入一个脚本（id 去重）')
+  assert.equal(s2[0].src, GT_SCRIPT_SRC, '脚本地址与旧站一致')
+  assert.equal(typeof h2.w2.googleTranslateElementInit, 'function', '全局回调在脚本注入前注册')
+  h2.w2.google = { translate: { TranslateElement: class {} } }
+  h2.w2.googleTranslateElementInit()
+  assert.equal(await q, true, '注入路径回调正常初始化')
 })
 
-test('B1.5 useGoogleTranslate 状态：useState 命名键与站点默认语言', async () => {
-  // 以源码级验证为主：状态必须基于 useState，避免跨请求共享模块级变量
-  const source = readSource('composables/useGoogleTranslate.ts')
-  assert.ok(source.includes("useState<Gglang>('gt-lang'"), 'currentLang 必须基于 useState')
-  assert.ok(source.includes("useState<boolean>('gt-ready'"), 'isReady 必须基于 useState')
-  assert.ok(source.includes("useState<SiteCode | null>('gt-synced-site'"), 'initializedSiteCode 必须基于 useState')
-  assert.ok(source.includes('COMBO_POLL_INTERVAL_MS = 200'), '有界重试 200ms')
-  assert.ok(source.includes('COMBO_POLL_MAX_ATTEMPTS = 25'), '有界重试最多 25 次')
-  assert.ok(source.includes('googtrans'), '必须读取 googtrans Cookie')
-  assert.ok(source.includes('trackLanguageSwitch'), '切换成功才埋点')
-  assert.ok(!source.includes('location.reload'), '禁止整页刷新')
+test('B1.5 修正 GT Loader（真实实现）：脚本 onerror 与初始化超时静默降级为 false', async () => {
+  // onerror 路径
+  {
+    const elements = new Map()
+    elements.set(GT_CONTAINER_ID, { id: GT_CONTAINER_ID })
+    const appended = []
+    const win = {}
+    const clock = { setTimeout: (fn, ms) => ({ fn, ms }) }
+    const dom = {
+      getElementById: (id) => elements.get(id) ?? null,
+      createElement: (tag) => ({ tag, id: '', src: '', async: false, onload: null, onerror: null }),
+      querySelector: () => null,
+      bodyAppendChild: (el) => {
+        appended.push(el)
+      },
+      cookie: ''
+    }
+    const loader = createGoogleTranslateLoader(win, dom, clock)
+    const p = loader.ensureLoaded()
+    const script = appended.find((el) => el.id === GT_SCRIPT_ID)
+    assert.ok(script, '脚本已注入')
+    script.onerror()
+    clock.setTimeout(() => undefined, 0)
+    assert.equal(await p, false, 'onerror 静默降级为 false')
+  }
+  // 超时路径：Google 对象始终不可用
+  {
+    const elements = new Map()
+    elements.set(GT_CONTAINER_ID, { id: GT_CONTAINER_ID })
+    const appended = []
+    const win = {}
+    const timers = []
+    const clock = {
+      setTimeout: (fn, ms) => {
+        const id = { fn, ms, fired: false }
+        timers.push(id)
+        return id
+      }
+    }
+    const dom = {
+      getElementById: (id) => elements.get(id) ?? null,
+      createElement: (tag) => ({ tag, id: '', src: '', async: false, onload: null, onerror: null }),
+      querySelector: () => null,
+      bodyAppendChild: (el) => {
+        appended.push(el)
+      },
+      cookie: ''
+    }
+    const loader = createGoogleTranslateLoader(win, dom, clock, 8000)
+    const p = loader.ensureLoaded()
+    for (const t of timers.splice(0)) {
+      if (!t.fired) {
+        t.fired = true
+        t.fn()
+      }
+    }
+    assert.equal(await p, false, '初始化超时静默降级为 false')
+  }
+  // 容器缺失：直接 false，不注入脚本
+  {
+    const appended = []
+    const win = {}
+    const clock = { setTimeout: (fn, ms) => ({ fn, ms }) }
+    const dom = {
+      getElementById: () => null,
+      createElement: (tag) => ({ tag, id: '', src: '', async: false, onload: null, onerror: null }),
+      querySelector: () => null,
+      bodyAppendChild: (el) => {
+        appended.push(el)
+      },
+      cookie: ''
+    }
+    const loader = createGoogleTranslateLoader(win, dom, clock)
+    const p = loader.ensureLoaded()
+    assert.equal(await p, false, '容器缺失静默降级')
+    assert.equal(appended.filter((el) => el.id === GT_SCRIPT_ID).length, 0, '容器缺失时不得注入脚本')
+  }
 })
 
-test('B1.5 语言白名单：仅 en/es/fr/pt/zh-CN 合法', async () => {
-  const { SHOP_LANGUAGES } = await import('../node_modules/.cache/medwish-tests/shop-links.mjs')
-  const allowed = SHOP_LANGUAGES.map((item) => item.value)
-  assert.deepEqual([...allowed].sort(), ['en', 'es', 'fr', 'pt', 'zh-CN'])
-})
-
-test('B1.5 Main/MX 默认语言：Main en / MX es，Cookie 优先', async () => {
+test('B1.5 修正 GT（真实实现）：googtrans Cookie 读取，非法编码回退 null，Main en / MX es 默认', async () => {
   const { SITE_DEFINITIONS } = await import('../node_modules/.cache/medwish-tests/sites.mjs')
   assert.equal(SITE_DEFINITIONS.main.translate.defaultTargetLanguage, 'en')
   assert.equal(SITE_DEFINITIONS.mx.translate.defaultTargetLanguage, 'es')
 
-  // Cookie 格式 /en/es → 目标语言 es；/en/fr → fr
-  const parseTarget = (cookie) => {
-    const prefix = 'googtrans='
-    const item = cookie.split('; ').find((row) => row.startsWith(prefix))
-    if (!item) return null
-    const raw = decodeURIComponent(item.slice(prefix.length))
-    const parts = raw.split('/').filter(Boolean)
-    return parts[parts.length - 1] ?? null
+  assert.equal(readGoogtransTarget({ supportedLangs: SUPPORTED_LANGS, cookie: 'googtrans=/en/es' }), 'es')
+  assert.equal(readGoogtransTarget({ supportedLangs: SUPPORTED_LANGS, cookie: 'googtrans=/en/zh-CN' }), 'zh-CN')
+  assert.equal(readGoogtransTarget({ supportedLangs: SUPPORTED_LANGS, cookie: 'other=1; googtrans=/en/fr' }), 'fr')
+  assert.equal(readGoogtransTarget({ supportedLangs: SUPPORTED_LANGS, cookie: 'other=1' }), null, '缺失 Cookie 回退默认')
+  assert.equal(readGoogtransTarget({ supportedLangs: SUPPORTED_LANGS, cookie: 'googtrans=/en/de' }), null, '非法语言被白名单过滤')
+  // 非法百分号编码：不完整 % 序列，绝不抛异常
+  assert.equal(readGoogtransTarget({ supportedLangs: SUPPORTED_LANGS, cookie: 'googtrans=%E4%B8%AD' }), null)
+  assert.equal(readGoogtransTarget({ supportedLangs: SUPPORTED_LANGS, cookie: 'googtrans=%' }), null, '不完整百分号编码回退 null')
+  assert.equal(readGoogtransTarget({ supportedLangs: SUPPORTED_LANGS, cookie: 'googtrans=%ZZ' }), null, '非法 % 序列回退 null')
+  assert.equal(readGoogtransTarget({ supportedLangs: SUPPORTED_LANGS, cookie: 'googtrans=/en/%es' }), null, '不完整编码回退 null')
+})
+
+test('B1.5 修正 GT（真实实现）：combo 延迟出现时设置语言并派发 change；始终不出现时超时停止', async () => {
+  // 延迟出现：第 3-4 次轮询才挂载 combo
+  {
+    let combo = null
+    const changes = []
+    const applyPromise = applyLanguageToCombo('es', {
+      queryCombo: () => combo,
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      pollIntervalMs: 10,
+      pollMaxAttempts: 25,
+      onApplied: (lang) => changes.push(lang)
+    })
+    await new Promise((r) => setTimeout(r, 35))
+    combo = {
+      value: '',
+      dispatchEvent: (event) => {
+        if (event.type === 'change') changes.push(`change:${combo.value}`)
+      }
+    }
+    const applied = await applyPromise
+    assert.equal(applied, true, 'combo 延迟出现后重试机制成功设置语言')
+    assert.equal(combo.value, 'es')
+    assert.deepEqual(changes, ['change:es', 'es'], '派发 change 后回调应用语言（change 先记录）')
   }
-  assert.equal(parseTarget('googtrans=/en/es'), 'es')
-  assert.equal(parseTarget('googtrans=/en/zh-CN'), 'zh-CN')
-  assert.equal(parseTarget('other=1'), null, '缺失 Cookie 回退默认语言')
-  assert.equal(parseTarget('googtrans=/en/de'), 'de', '非法语言按白名单过滤（由调用方校验）')
+  // 始终不出现：超时停止返回 false，不无限轮询
+  {
+    let polls = 0
+    const applied = await applyLanguageToCombo('es', {
+      queryCombo: () => null,
+      setTimeout: (fn, ms) => {
+        polls += 1
+        return setTimeout(fn, ms)
+      },
+      pollIntervalMs: 5,
+      pollMaxAttempts: 25
+    })
+    assert.equal(applied, false, 'combo 始终不出现时超时降级')
+    assert.ok(polls <= 26, `轮询次数有界（实际 ${polls} 次）`)
+  }
+})
+
+test('B1.5 修正 GT 集成（真实 composable 源码）：单实例复用、拒绝非法语言、成功才埋点、不刷新', () => {
+  const source = readSource('composables/useGoogleTranslate.ts')
+  assert.ok(source.includes('trackLanguageSwitch'), '切换成功才埋点')
+  assert.ok(source.includes('if (applied) trackLanguageSwitch(lang)'), '仅 applied 为 true 时调用埋点')
+  assert.ok(!source.includes('location.reload'), '禁止整页刷新')
+  assert.ok(source.includes('applyLanguageToCombo'), '使用共享核心重试机制（非独立模拟）')
+  assert.ok(source.includes('readGoogtransTarget'), '使用共享核心 Cookie 解析（非独立 parser）')
+  assert.ok(source.includes('SUPPORTED_LANGS.has(lang)'), 'switchLanguage 校验语言白名单')
+
+  const pluginSource = readSource('plugins/google-translate.client.ts')
+  assert.ok(pluginSource.includes('createGoogleTranslateLoader'), '插件使用共享 Loader 核心')
+  assert.ok(!pluginSource.includes('location.reload'), '插件禁止整页刷新')
+  // Main → MX → Main 复用同一实例：插件不再重复注册 init 回调，仅复用核心单例
+  assert.ok(pluginSource.includes('ensureLoaded') || pluginSource.includes('googleTranslateLoader'), '站点切换经同一 Loader 入口')
 })

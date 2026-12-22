@@ -5,6 +5,7 @@ import { fetchLatestExchangeRate } from '~/api/shop/exchange'
 import {
   CURRENCY_COOKIE_PATH,
   SITE_CURRENCY_COOKIE,
+  readCookieValueSafely,
   resolveSiteCurrency
 } from '~/utils/price'
 import { useSite } from '~/composables/useSite'
@@ -12,28 +13,15 @@ import { useSite } from '~/composables/useSite'
 const isSupportedCurrency = (value: unknown): value is SupportedCurrency =>
   value === 'USD' || value === 'MXN'
 
-/** 读取站点币种 Cookie（SSR 基于请求上下文 / 客户端基于 document.cookie） */
-const readSiteCurrencyCookie = (siteCode: SiteCode): string | undefined => {
+/** 读取站点币种 Cookie（SSR 基于请求上下文 / 客户端基于 document.cookie），非法编码安全回退 null */
+const readSiteCurrencyCookie = (siteCode: SiteCode): string | null => {
   const name = SITE_CURRENCY_COOKIE[siteCode]
   if (import.meta.server) {
     const headers = useRequestHeaders(['cookie'])
-    const header = headers.cookie ?? ''
-    if (!header) return undefined
-    for (const row of header.split(';')) {
-      const trimmed = row.trim()
-      if (trimmed.startsWith(`${name}=`)) {
-        return decodeURIComponent(trimmed.slice(name.length + 1))
-      }
-    }
-    return undefined
+    return readCookieValueSafely(headers.cookie, name)
   }
-  if (typeof document === 'undefined') return undefined
-  for (const row of document.cookie.split('; ')) {
-    if (row.startsWith(`${name}=`)) {
-      return decodeURIComponent(row.slice(name.length + 1))
-    }
-  }
-  return undefined
+  if (typeof document === 'undefined') return null
+  return readCookieValueSafely(document.cookie, name)
 }
 
 /** 写入站点币种 Cookie（path '/'），不设置 Domain */

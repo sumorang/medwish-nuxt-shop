@@ -14,6 +14,7 @@ import {
   convertPrice,
   formatPrice,
   formatThousandSeparator,
+  readCookieValueSafely,
   resolveSiteCurrency
 } from '../node_modules/.cache/medwish-tests/utils/price.mjs'
 
@@ -41,6 +42,35 @@ test('B1.5 resolveSiteCurrency：合法 Cookie 优先，非法/缺失回退站�
   assert.equal(resolveSiteCurrency('mx', 'MXN'), 'MXN')
   assert.equal(resolveSiteCurrency('mx', undefined), 'MXN')
   assert.equal(resolveSiteCurrency('mx', 'EUR'), 'MXN')
+})
+
+test('B1.5 修正：Cookie 非法编码安全解码（不完整百分号等），绝不抛异常，回退站点默认', () => {
+  // 合法编码
+  assert.equal(readCookieValueSafely('mw_currency_main=MXN', 'mw_currency_main'), 'MXN')
+  assert.equal(readCookieValueSafely('other=1; mw_currency_mx=USD; x=2', 'mw_currency_mx'), 'USD')
+  assert.equal(readCookieValueSafely('mw_currency_main=%4D%58%4E', 'mw_currency_main'), 'MXN')
+  // 缺失
+  assert.equal(readCookieValueSafely('other=1', 'mw_currency_main'), null)
+  assert.equal(readCookieValueSafely('', 'mw_currency_main'), null)
+  assert.equal(readCookieValueSafely(undefined, 'mw_currency_main'), null)
+  assert.equal(readCookieValueSafely(null, 'mw_currency_main'), null)
+  // 非法百分号编码：绝不 throw，一律回退 null → 站点默认币种
+  for (const bad of ['%', '%2', '%ZZ', '%E4%B8%AD%', 'MXN%', 'm%']) {
+    const header = `mw_currency_main=${bad}`
+    let value = 'UNSET'
+    assert.doesNotThrow(() => {
+      value = readCookieValueSafely(header, 'mw_currency_main')
+    }, `非法编码 ${bad} 不得抛异常`)
+    assert.equal(value, null, `非法编码 ${bad} 回退 null`)
+    assert.equal(resolveSiteCurrency('main', value), 'USD', `非法编码 ${bad} 回退 Main 默认 USD`)
+    assert.equal(resolveSiteCurrency('mx', value), 'MXN', `非法编码回退 MX 默认 MXN`)
+  }
+  // 相邻 Cookie 的非法编码不影响目标 Cookie 读取
+  assert.equal(
+    readCookieValueSafely('googtrans=%; mw_currency_main=MXN', 'mw_currency_main'),
+    'MXN',
+    '其他 Cookie 非法编码不影响目标 Cookie'
+  )
 })
 
 test('B1.5 Store 币种内存语义：站点默认 USD/MXN，切换与站点重置', async () => {
@@ -100,6 +130,7 @@ test('B1.5 汇率接口：路径 / 参数 / 非数字与失败返回 null', asyn
   assert.equal(calls.length, 1)
   assert.equal(calls[0].url, '/shop/pm/rates/getLatest')
   assert.deepEqual(calls[0].config.query, { baseCurrency: 'USD', targetCurrency: 'MXN' })
+  assert.equal(calls[0].config.withToken, false, '汇率接口显式 withToken:false（旧站无 Token 头 + 已批准方案）')
   assert.equal('exNation' in calls[0].config, false)
 
   for (const bad of [{ exchangeRate: 'abc' }, { exchangeRate: 0 }, { exchangeRate: -1 }, { exchangeRate: '' }, {}, null]) {

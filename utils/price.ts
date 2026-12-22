@@ -25,6 +25,26 @@ export const CURRENCY_COOKIE_PATH = '/'
 
 const isCurrencyCode = (value: unknown): value is CurrencyCode => value === 'USD' || value === 'MXN'
 
+/**
+ * 从 Cookie 头安全读取指定 Cookie 值：百分号编码非法（如不完整 % 序列）时返回 null，绝不抛异常。
+ * SSR（Node）与客户端行为一致，非法编码一律视为非法 Cookie。
+ */
+export const readCookieValueSafely = (cookieHeader: string | undefined | null, name: string): string | null => {
+  if (!cookieHeader) return null
+  const prefix = `${name}=`
+  for (const row of cookieHeader.split(';')) {
+    const trimmed = row.trim()
+    if (!trimmed.startsWith(prefix)) continue
+    const rawValue = trimmed.slice(prefix.length)
+    try {
+      return decodeURIComponent(rawValue)
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
 export const resolveSiteCurrency = (siteCode: SiteCode, cookieValue: string | undefined | null): CurrencyCode =>
   isCurrencyCode(cookieValue) ? cookieValue : SITE_CURRENCY_DEFAULT[siteCode]
 
