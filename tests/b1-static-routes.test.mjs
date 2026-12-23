@@ -39,6 +39,28 @@ const findNuxtAsset = (baseName) => {
   return readdirSync(nuxtPublicDir).find((f) => f.startsWith(stem) && f.endsWith(ext)) ?? null
 }
 
+// 从 SSR HTML 的 Nuxt Payload（window.__NUXT_DATA__，devalue 引用序列化）中解析真实序列化的 device state。
+// devalue 把对象属性值编码为扁平数组索引，必须按引用解析，不能靠正则匹配字面量。
+const parseNuxtPayload = (body) => {
+  const html = body
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+  const m = html.match(/<script[^>]*id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/)
+  if (!m) return null
+  const pool = JSON.parse(m[1].trim())
+  const resolve = (ref) => (typeof ref === 'number' ? pool[ref] : ref)
+  return { pool, resolve }
+}
+
+/** 读取 useDevice 的 device state（SSR UA 估算类型） */
+const extractDeviceType = (body) => {
+  const parsed = parseNuxtPayload(body)
+  if (!parsed) return null
+  const { pool, resolve } = parsed
+  const di = pool.findIndex((x) => x && typeof x === 'object' && 'estimatedWidth' in x && 'source' in x)
+  if (di < 0) return null
+  return resolve(pool[di].type)
+}
+
 test('B1.6 静态路由：11 页 Main/MX 共 22 URL 路由正确、SSR 200、正文直出、Main/MX 路径隔离、无重复路由', async (t) => {
   const server = await startNitroServer({ NUXT_MX_HOSTS: 'mx.medwish.test' })
   t.after(() => server.stop())
@@ -84,7 +106,8 @@ test('B1.6 静态资源：页面引用的图片与构建 chunk 可正常加载�
   const server = await startNitroServer({ NUXT_MX_HOSTS: 'mx.medwish.test' })
   t.after(() => server.stop())
 
-  // 静态页面实际引用的图片产物（about-medwish 6 张 + contact-us fly.png）
+  // 静态页面实际引用的图片产物。注：about-medwish 6 张 + contact-us fly.png（6841B > 4KB Vite
+  // assetsInlineLimit，生成独立 /_nuxt/ 产物）；hours.png（2841B < 4KB）被内联为 data URI，不生成独立 URL。
   const expectedImages = ['about.jpg', 'aboutWrap.png', 'aboutjpg1.png', 'aboutjpg2.jpg', 'aboutjpg3.jpg', 'aboutjpg4.jpg', 'fly.png']
   for (const name of expectedImages) {
     const file = findNuxtAsset(name)
@@ -93,6 +116,11 @@ test('B1.6 静态资源：页面引用的图片与构建 chunk 可正常加载�
     assert.equal(res.status, 200, `[资源] /_nuxt/${file} 返回 200`)
     assert.match(res.headers['content-type'] ?? '', /image\//, `[资源] /_nuxt/${file} Content-Type 为 image/*`)
   }
+
+  // hours.png 被内联（无独立 /_nuxt/ 产物），验证其作为 data URI 出现在 Contact Us SSR HTML 中
+  const contactRes = await httpRequest(server.port, '/contact-us', { host: 'www.medwish.com' })
+  assert.ok(!findNuxtAsset('hours.png'), '[资源] hours.png 按 <4KB 内联语义不生成独立 /_nuxt 产物')
+  assert.ok(contactRes.body.includes('data:image/png;base64'), '[资源] Contact Us SSR HTML 内联 hours.png（data:image/png;base64）')
 
   // SSR HTML 中以 /_nuxt/ 绝对路径引用图片（客户端可加载）
   const aboutRes = await httpRequest(server.port, '/about-medwish', { host: 'www.medwish.com' })
@@ -162,14 +190,19 @@ test('B1.6 设备检测：手机/平板/桌面 UA 组合 SSR 估算 device 类�
     desktop: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
   }
 
-  // SSR：不同 UA 均 200，且估算 device 类型已序列化；无 window/document undefined（维度4 设备隔离的单请求基础）
+  // SSR：不同 UA 均 200，且估算 device 类型已序列化到 Nuxt Payload；无 window/document undefined（维度4 设备隔离的单请求基础）
   const results = {}
   for (const [key, ua] of Object.entries(UA)) {
     const res = await httpRequest(server.port, '/', { host: 'www.medwish.com', 'user-agent': ua })
     assert.equal(res.status, 200, `[设备] ${key} UA SSR 200`)
     assert.ok(!/window is not defined|document is not defined/.test(res.body), `[设备] ${key} UA 无 window/document undefined`)
-    results[key] = extractSiteState(res.body)
+    results[key] = res.body
   }
+  // useDevice 策略：mobile UA→mobile；tablet / desktop UA→pc（无独立 tablet 类型，平板归 pc）。
+  // 断言真实 SSR Payload 序列化的 device 类型（非仅 HTTP 200）。
+  assert.equal(extractDeviceType(results.mobile), 'mobile', '[设备] 手机 UA 序列化 device.type=mobile')
+  assert.equal(extractDeviceType(results.tablet), 'pc', '[设备] 平板 UA 按已批准策略归 pc（无独立 tablet 类型）')
+  assert.equal(extractDeviceType(results.desktop), 'pc', '[设备] 桌面 UA 序列化 device.type=pc')
 
   await withHostProxy(server.port, async () => {
     const browser = await launchBrowserSession(chromePath)
