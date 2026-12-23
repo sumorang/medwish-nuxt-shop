@@ -238,6 +238,140 @@ test('B1.5 终轮修正 GT Loader：构造函数首次抛异常，后续生命�
   assert.equal(h2.app.filter((el) => el.id === GT_SCRIPT_ID).length, 1, 'Loader 未重复创建 script')
 })
 
+test('B1.5 终轮修正 GT Loader：构造函数首次抛异常后，实际触发 script.onload 与后续事件均不重试', async () => {
+  // 注入脚本路径：首次回调触发构造抛异常 → initAttempted 已置位；
+  // 实际调用 script.onload()、执行其后续定时器、再执行 8s timeout，
+  // 断言所有后续事件均不再触发第二次构造，状态保持失败，无未处理异常。
+  const elements = new Map()
+  elements.set(GT_CONTAINER_ID, {})
+  const appended = []
+  let translateElementCount = 0
+  const win = {}
+  const timers = []
+  const clock = {
+    setTimeout: (fn, ms) => {
+      const id = { fn, ms, fired: false }
+      timers.push(id)
+      return id
+    },
+    flushTimers: () => {
+      for (const t of timers.splice(0)) {
+        if (!t.fired) {
+          t.fired = true
+          t.fn()
+        }
+      }
+    }
+  }
+  const dom = {
+    getElementById: (id) => elements.get(id) ?? null,
+    createElement: (tag) => ({ tag, id: '', src: '', async: false, onload: null, onerror: null }),
+    querySelector: () => null,
+    bodyAppendChild: (el) => { appended.push(el) },
+    cookie: ''
+  }
+
+  const loader = createGoogleTranslateLoader(win, dom, clock)
+  const p = loader.ensureLoaded()
+  const script = appended.find((el) => el.id === GT_SCRIPT_ID)
+  assert.ok(script, '脚本已注入')
+
+  // Google 对象可用，触发首次初始化回调——构造抛异常（首次尝试）
+  win.google = {
+    translate: {
+      TranslateElement: class {
+        constructor() {
+          translateElementCount += 1
+          throw new Error('construct failed')
+        }
+      }
+    }
+  }
+  win.googleTranslateElementInit()
+  assert.equal(translateElementCount, 1, '首次构造已尝试一次')
+
+  // 再次触发 Google callback——不得重试
+  win.googleTranslateElementInit()
+  assert.equal(translateElementCount, 1, 'Google callback 不得触发第二次构造')
+
+  // 实际调用注入脚本的 onload，并执行其触发的后续定时器
+  if (typeof script.onload === 'function') script.onload()
+  clock.flushTimers()
+  assert.equal(translateElementCount, 1, 'script.onload 及后续定时器不得触发第二次构造')
+
+  // 执行 8s timeout 兜底
+  clock.flushTimers()
+  assert.equal(translateElementCount, 1, '8s timeout 不得触发第二次构造')
+
+  // 状态保持失败：ensureLoaded 解析为 false，再次调用仍返回同一单例 Promise
+  assert.equal(await p, false, '首次构造异常 ensureLoaded 解析为 false（失败状态）')
+  const p2 = loader.ensureLoaded()
+  assert.equal(p2, p, 'ensureLoaded 仍返回同一单例 Promise')
+  assert.equal(await p2, false, '初始化状态保持失败，不得错误标记为成功')
+  assert.equal(translateElementCount, 1, '构造函数调用次数始终为 1')
+  assert.equal(appended.filter((el) => el.id === GT_SCRIPT_ID).length, 1, 'Loader 未重复创建 script')
+})
+
+test('B1.5 终轮修正 GT Loader：首次构造条件不满足不消耗 initAttempted，条件就绪后仍允许正常初始化一次', async () => {
+  // 反向边界：首次触发时 TranslateElement 不可用 → 不算已尝试（initOnce 返回 false，不置位）；
+  // 后续 Google 对象就绪后触发初始化，构造函数应正常执行一次并成功。
+  const elements = new Map()
+  elements.set(GT_CONTAINER_ID, {})
+  const appended = []
+  let translateElementCount = 0
+  const win = {}
+  const timers = []
+  const clock = {
+    setTimeout: (fn, ms) => {
+      const id = { fn, ms, fired: false }
+      timers.push(id)
+      return id
+    },
+    flushTimers: () => {
+      for (const t of timers.splice(0)) {
+        if (!t.fired) {
+          t.fired = true
+          t.fn()
+        }
+      }
+    }
+  }
+  const dom = {
+    getElementById: (id) => elements.get(id) ?? null,
+    createElement: (tag) => ({ tag, id: '', src: '', async: false, onload: null, onerror: null }),
+    querySelector: () => null,
+    bodyAppendChild: (el) => { appended.push(el) },
+    cookie: ''
+  }
+
+  const loader = createGoogleTranslateLoader(win, dom, clock)
+  const p = loader.ensureLoaded()
+  // Google 对象尚未就绪：走脚本注入路径（不消耗 initAttempted，Promise 未定）
+  assert.equal(appended.filter((el) => el.id === GT_SCRIPT_ID).length, 1, '脚本已注入')
+
+  // 模拟脚本加载完成：Google 对象就绪，触发全局回调——首次真正构造并成功
+  win.google = {
+    translate: {
+      TranslateElement: class {
+        constructor() {
+          translateElementCount += 1
+        }
+      }
+    }
+  }
+  win.googleTranslateElementInit()
+  assert.equal(translateElementCount, 1, '条件就绪后构造函数正常执行一次')
+  clock.flushTimers()
+  assert.equal(translateElementCount, 1, 'onload/timeout 兜底不得触发第二次构造')
+
+  assert.equal(await p, true, '首次构造成功 ensureLoaded 解析为 true')
+  const p2 = loader.ensureLoaded()
+  assert.equal(p2, p, 'ensureLoaded 仍返回同一单例 Promise')
+  assert.equal(await p2, true, '初始化状态保持成功')
+  assert.equal(translateElementCount, 1, '构造函数调用次数始终为 1')
+  assert.equal(appended.filter((el) => el.id === GT_SCRIPT_ID).length, 1, 'Loader 未重复创建 script')
+})
+
 test('B1.5 二轮修正 GT Loader：完整生命周期所有触发路径下 TranslateElement 最多初始化一次', async () => {
   // 依次触发：脚本注入 → Google 回调成功 → script.onload → 8s timeout
   // 断言整个过程中 TranslateElement 构造次数始终为 1，脚本数量始终为 1

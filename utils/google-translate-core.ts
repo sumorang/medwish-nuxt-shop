@@ -71,13 +71,15 @@ export const createGoogleTranslateLoader = (
   /**
    * 初始化副作用守卫：无论哪个回调路径触发，TranslateElement 构造函数最多尝试一次。
    * - 已尝试（成功或抛异常）均直接返回当前成功状态，绝不重复构造；
-   * - 首次尝试在构造前置位 initAttempted，构造异常保持失败状态、不自动重试、静默降级。
+   * - 仅在构造条件齐备、即将真正调用构造函数时才置位 initAttempted；
+   *   构造条件不满足（构造函数/容器未就绪）不算已尝试，后续仍可正常初始化；
+   * - 构造异常保持失败状态、不自动重试、静默降级。
    */
   const initOnce = (): boolean => {
     if (initAttempted) return initExecuted
-    initAttempted = true
     const TranslateElement = win.google?.translate?.TranslateElement
     if (!TranslateElement || !containerAvailable()) return false
+    initAttempted = true
     try {
       new TranslateElement({ ...DEFAULT_OPTIONS }, GT_CONTAINER_ID)
       initExecuted = true
