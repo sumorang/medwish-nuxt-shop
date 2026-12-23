@@ -120,6 +120,124 @@ test('B1.5 修正 GT Loader（真实实现）：多次 ensureLoaded 只注入一
   assert.equal(await q, true, '注入路径回调正常初始化')
 })
 
+test('B1.5 终轮修正 GT Loader：构造函数首次抛异常，后续生命周期事件不得重试', async () => {
+  // 首次 new TranslateElement(...) 抛异常 → initAttempted 已置位；
+  // 后续 Google 回调 / script.onload / 8s timeout 均不得再次构造；状态保持失败；无未处理异常
+  const elements = new Map()
+  elements.set(GT_CONTAINER_ID, {})
+  const appended = []
+  let translateElementCount = 0
+  const win = {}
+  const timers = []
+  const clock = {
+    setTimeout: (fn, ms) => {
+      const id = { fn, ms, fired: false }
+      timers.push(id)
+      return id
+    },
+    flushTimers: () => {
+      for (const t of timers.splice(0)) {
+        if (!t.fired) {
+          t.fired = true
+          t.fn()
+        }
+      }
+    }
+  }
+  const dom = {
+    getElementById: (id) => elements.get(id) ?? null,
+    createElement: (tag) => ({ tag, id: '', src: '', async: false, onload: null, onerror: null }),
+    querySelector: () => null,
+    bodyAppendChild: (el) => { appended.push(el) },
+    cookie: ''
+  }
+
+  // Mock TranslateElement 构造函数：首次调用即抛异常
+  win.google = {
+    translate: {
+      TranslateElement: class {
+        constructor() {
+          translateElementCount += 1
+          throw new Error('TranslateElement construct failed')
+        }
+      }
+    }
+  }
+
+  const loader = createGoogleTranslateLoader(win, dom, clock)
+  const p = loader.ensureLoaded()
+  // Google 对象已预置（直接初始化路径）：不注入外部脚本，但首次构造已尝试并抛异常
+  assert.equal(appended.filter((el) => el.id === GT_SCRIPT_ID).length, 0, 'Google 对象已可用时不注入外部脚本')
+  const firstResult = await p
+  assert.equal(firstResult, false, '首次构造异常 ensureLoaded 解析为 false（失败状态）')
+  assert.equal(translateElementCount, 1, '构造函数只被调用一次')
+
+  // 后续 Google 回调再次触发——不得重试
+  if (typeof win.googleTranslateElementInit === 'function') win.googleTranslateElementInit()
+  assert.equal(translateElementCount, 1, 'Google 回调不得触发第二次构造')
+
+  // 独立 harness：验证"注入脚本后首次构造异常"场景（onload/timeout 兜底不重试）
+  const h2 = (() => {
+    const els = new Map()
+    els.set(GT_CONTAINER_ID, {})
+    const app = []
+    const w2 = {}
+    const timers2 = []
+    const clk = {
+      setTimeout: (fn, ms) => {
+        const id = { fn, ms, fired: false }
+        timers2.push(id)
+        return id
+      },
+      flushTimers: () => {
+        for (const t of timers2.splice(0)) {
+          if (!t.fired) {
+            t.fired = true
+            t.fn()
+          }
+        }
+      }
+    }
+    const d2 = {
+      getElementById: (id) => els.get(id) ?? null,
+      createElement: (tag) => ({ tag, id: '', src: '', async: false, onload: null, onerror: null }),
+      querySelector: () => null,
+      bodyAppendChild: (el) => { app.push(el) },
+      cookie: ''
+    }
+    return { w2, d2, clk, app }
+  })()
+  let count2 = 0
+  const l2 = createGoogleTranslateLoader(h2.w2, h2.d2, h2.clk)
+  const q = l2.ensureLoaded()
+  const script2 = h2.app.find((el) => el.id === GT_SCRIPT_ID)
+  assert.ok(script2, '脚本已注入')
+  // Google 对象可用，触发初始化回调——构造抛异常（首次尝试）
+  h2.w2.google = {
+    translate: {
+      TranslateElement: class {
+        constructor() {
+          count2 += 1
+          throw new Error('construct failed')
+        }
+      }
+    }
+  }
+  h2.w2.googleTranslateElementInit()
+  assert.equal(count2, 1, '注入路径首次构造已尝试一次')
+  h2.clk.flushTimers() // onload 兜底定时器
+  assert.equal(count2, 1, 'onload 兜底不得重试')
+  h2.clk.flushTimers() // 8s timeout 兜底
+  assert.equal(count2, 1, 'timeout 兜底不得重试')
+  assert.equal(await q, false, '注入路径首次构造异常解析为 false')
+  // 状态保持失败：再次 ensureLoaded 返回同一单例 Promise，结果仍为 false
+  const q2 = l2.ensureLoaded()
+  assert.equal(q2, q, 'ensureLoaded 仍返回同一单例 Promise')
+  assert.equal(await q2, false, '初始化状态保持失败，不得错误标记为成功')
+  assert.equal(count2, 1, '最终构造函数调用次数始终为 1')
+  assert.equal(h2.app.filter((el) => el.id === GT_SCRIPT_ID).length, 1, 'Loader 未重复创建 script')
+})
+
 test('B1.5 二轮修正 GT Loader：完整生命周期所有触发路径下 TranslateElement 最多初始化一次', async () => {
   // 依次触发：脚本注入 → Google 回调成功 → script.onload → 8s timeout
   // 断言整个过程中 TranslateElement 构造次数始终为 1，脚本数量始终为 1

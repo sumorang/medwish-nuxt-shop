@@ -61,13 +61,21 @@ export const createGoogleTranslateLoader = (
   timeoutMs: number = GT_INIT_TIMEOUT_MS
 ): GoogleTranslateLoader => {
   let initPromise: Promise<boolean> | null = null
+  /** 成功初始化标记：构造成功才置位，供 initOnce 短路返回 true */
   let initExecuted = false
+  /** 尝试标记：执行 new TranslateElement(...) 前置位，无论成败整个 Loader 生命周期只尝试一次 */
+  let initAttempted = false
 
   const containerAvailable = (): boolean => !!dom.getElementById(GT_CONTAINER_ID)
 
-  /** 初始化副作用守卫：无论哪个回调路径触发，TranslateElement 最多构造一次 */
+  /**
+   * 初始化副作用守卫：无论哪个回调路径触发，TranslateElement 构造函数最多尝试一次。
+   * - 已尝试（成功或抛异常）均直接返回当前成功状态，绝不重复构造；
+   * - 首次尝试在构造前置位 initAttempted，构造异常保持失败状态、不自动重试、静默降级。
+   */
   const initOnce = (): boolean => {
-    if (initExecuted) return true
+    if (initAttempted) return initExecuted
+    initAttempted = true
     const TranslateElement = win.google?.translate?.TranslateElement
     if (!TranslateElement || !containerAvailable()) return false
     try {
