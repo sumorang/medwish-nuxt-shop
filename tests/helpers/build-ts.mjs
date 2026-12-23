@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
@@ -76,6 +76,53 @@ export const buildTsModules = async () => {
     mkdirSync(dirname(join(outDir, outName)), { recursive: true })
     writeFileSync(join(outDir, outName), result.outputFiles[0].text, 'utf8')
   }
+
+  // B1.5 分类/文章 Composable（第二轮修正：异步竞争测试直接驱动生产缓存与竞争防护逻辑）。
+  // 生产代码依赖 Nuxt 自动导入（#app 的 useNuxtApp/useSite、vue 的 computed）；
+  // 测试构建将 ~/stores/app 解析到真实 pinia store（useAppStore 保持生产路径），
+  // #app/vue/api 桩为占位（不声明任何符号，避免与真实导入冲突/被 tree-shake），
+  // 并通过 onLoad 把生产源码中的 hook 调用重写为 globalThis.__useShopCategoriesTestHooks
+  // 上的可注入实现，从根本上避免 esbuild tree-shaking 丢失桩符号。
+  const EMPTY_STUB = 'export {};'
+  const rewriteHookCalls = (code) => code
+    .replace(/__mc_site\b/g, 'globalThis.__useShopCategoriesTestHooks.site')
+    .replace(/__mc_nuxt\b/g, 'globalThis.__useShopCategoriesTestHooks.nuxtApp')
+    .replace(/__mc_app\b/g, 'globalThis.__useShopCategoriesTestHooks.appStore')
+    .replace(/__mc_fetch_nav\b/g, 'globalThis.__useShopCategoriesTestHooks.fetchCategoryTree')
+    .replace(/__mc_fetch_art\b/g, 'globalThis.__useShopCategoriesTestHooks.fetchArticleCategoryTree')
+    .replace(/__mc_computed\b/g, 'globalThis.__useShopCategoriesTestHooks.computed')
+  const shopCategoriesResult = await build({
+    ...shared,
+    entryPoints: [resolve(rootDir, 'composables/useShopCategories.ts')],
+    external: ['pinia'],
+    plugins: [{
+      name: 'stub-nuxt-shop-categories',
+      setup(builder) {
+        builder.onResolve({ filter: /^#app$/ }, () => ({ path: 'shop-categories-stub', namespace: 'stub' }))
+        builder.onResolve({ filter: /^vue$/ }, () => ({ path: 'shop-categories-stub', namespace: 'stub' }))
+        builder.onResolve({ filter: /^~\/stores\/app$/ }, () => ({ path: join(outDir, 'app-store.mjs') }))
+        builder.onResolve({ filter: /^~\/api\/shop\/(category|article)$/ }, () => ({ path: 'shop-categories-stub', namespace: 'stub' }))
+        builder.onResolve({ filter: /^(~\/types)/ }, () => ({ path: 'shop-categories-stub', namespace: 'stub' }))
+        builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+          contents: EMPTY_STUB,
+          loader: 'js'
+        }))
+        builder.onLoad({ filter: /useShopCategories\.ts$/ }, (args) => {
+          let code = readFileSync(args.path, 'utf8')
+          // 把 hook 调用替换为全局注入点（测试通过 globalThis.__useShopCategoriesTestHooks 提供实现）
+          code = code
+            .replace(/useSite\(\)/g, '__mc_site')
+            .replace(/useNuxtApp\(\)/g, '__mc_nuxt')
+            .replace(/useAppStore\(\)/g, '__mc_app')
+            .replace(/fetchCategoryTree\(/g, '__mc_fetch_nav(')
+            .replace(/fetchArticleCategoryTree\(/g, '__mc_fetch_art(')
+            .replace(/\bcomputed\(/g, '__mc_computed(')
+          return { contents: rewriteHookCalls(code), loader: 'ts' }
+        })
+      }
+    }]
+  })
+  writeFileSync(join(outDir, 'shop-categories.mjs'), shopCategoriesResult.outputFiles[0].text, 'utf8')
 
   // B1.5 Google Translate 核心（可注入 DOM/时钟）：桩掉 #app 与 ~/types 导入即可单测真实实现
   const gtCoreResult = await build({

@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict'
+import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   CATEGORY_TREE_URL,
@@ -243,6 +243,119 @@ test('B1.5 Footer 文章分类 Store 隔离：无数据时为空数组，不伪�
   store.setArticleCategories('mx', [{ id: '7', label: 'Noticias', langCode: 'noticias' }])
   assert.equal(store.articleCategoryList.length, 1)
   assert.equal(store.articleCategoryLoadedForSite, 'mx')
+})
+
+test('B1.5 第二轮修正：生产 useShopCategories 异步竞争——迟到请求写入自身缓存但不覆盖当前站点 Store', async () => {
+  // 直接驱动生产 Composable（build-ts.mjs 已将其桩化为可注入 hooks 的真实实现），
+  // 可控 Promise 模拟请求乱序，绝不重写缓存实现
+  const { createPinia, setActivePinia } = await import('pinia')
+  const { useShopCategories } = await import('../node_modules/.cache/medwish-tests/shop-categories.mjs')
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const store = useAppStore()
+
+  const siteState = { siteCode: 'main' }
+  const nuxtApp = {}
+  // 可控 fetcher：按调用顺序返回 deferred，测试手动 resolve 模拟乱序
+  const deferreds = []
+  const fetchCounts = { nav: { main: 0, mx: 0 }, article: { main: 0, mx: 0 } }
+  const makeDeferred = () => {
+    let resolve
+    const promise = new Promise((r) => { resolve = r })
+    return { promise, resolve }
+  }
+  globalThis.__useShopCategoriesTestHooks = {
+    // useSite() 桩返回 { site }；site 本身是一个含 .value.siteCode 的 ref 风格对象
+    site: { site: { value: siteState } },
+    nuxtApp,
+    appStore: store,
+    fetchCategoryTree: () => {
+      deferreds.push({ kind: 'nav', site: siteState.siteCode, ...makeDeferred() })
+      fetchCounts.nav[siteState.siteCode] += 1
+      return deferreds[deferreds.length - 1].promise
+    },
+    fetchArticleCategoryTree: () => {
+      deferreds.push({ kind: 'article', site: siteState.siteCode, ...makeDeferred() })
+      fetchCounts.article[siteState.siteCode] += 1
+      return deferreds[deferreds.length - 1].promise
+    },
+    computed: (getter) => {
+      const holder = {}
+      Object.defineProperty(holder, 'value', { enumerable: true, get: getter })
+      return holder
+    }
+  }
+
+  const mainTree = [
+    { id: '1', label: 'Main Category A', langCode: 'main-category-a', imgUrl: 'https://img.cdn/main-a.png' }
+  ]
+  const mxTree = [
+    { id: 'm1', label: 'MX Category B', langCode: 'mx-category-b', imgUrl: 'https://img.cdn/mx-b.png' }
+  ]
+  const mainNews = [{ id: '5', label: 'Main News', langCode: 'main-news' }]
+  const mxNews = [{ id: '7', label: 'MX News', langCode: 'mx-news' }]
+
+  const { loadNavTree, loadArticleCategories } = useShopCategories()
+
+  // 1. Main 请求先发起但延迟返回（当前站点仍为 Main，但响应未到达）
+  const pMainNav = loadNavTree('main')
+  const pMainArticle = loadArticleCategories('main')
+  const dMainNav = deferreds.find((d) => d.kind === 'nav' && d.site === 'main')
+  const dMainArticle = deferreds.find((d) => d.kind === 'article' && d.site === 'main')
+  assert.ok(dMainNav && dMainArticle, 'Main 请求已发起')
+
+  // 2. 切换 MX，MX 请求先返回
+  siteState.siteCode = 'mx'
+  const pMxNav = loadNavTree('mx')
+  const pMxArticle = loadArticleCategories('mx')
+  const dMxNav = deferreds.find((d) => d.kind === 'nav' && d.site === 'mx')
+  const dMxArticle = deferreds.find((d) => d.kind === 'article' && d.site === 'mx')
+  dMxNav.resolve(mxTree)
+  dMxArticle.resolve(mxNews)
+  await pMxNav
+  await pMxArticle
+  assert.equal(store.navTreeObjId['m1']?.label, 'MX Category B', 'MX 先返回后 Store 为 MX 分类')
+  assert.equal(store.articleCategoryList[0]?.label, 'MX News', 'MX 文章分类已入 Store')
+
+  // 3. Main 旧请求迟到返回——当前站点仍为 MX，Store 必须继续保持 MX 数据
+  dMainNav.resolve(mainTree)
+  dMainArticle.resolve(mainNews)
+  await pMainNav
+  await pMainArticle
+  assert.equal(store.navLoadedForSite, 'mx', '迟到 Main 响应不得覆盖当前站点标记')
+  assert.equal(store.navTreeObjId['m1']?.label, 'MX Category B', 'Store 必须继续保持 MX 分类')
+  assert.equal(store.navTreeObjId['1'], undefined, 'Store 不得混入 Main 节点')
+  assert.equal(store.articleCategoryList[0]?.label, 'MX News', 'Store 必须继续保持 MX 文章分类')
+
+  // 4. 切回 Main：必须恢复 Main 缓存（同一 nuxtApp 实例缓存命中，不重新请求）
+  siteState.siteCode = 'main'
+  const rMain = await loadNavTree('main')
+  const nMain = await loadArticleCategories('main')
+  assert.equal(rMain[0].label, 'Main Category A', '切回 Main 恢复 Main 缓存分类')
+  assert.equal(nMain[0].label, 'Main News', '切回 Main 恢复 Main 文章分类')
+  assert.equal(store.navTreeObjId['1']?.label, 'Main Category A')
+  assert.equal(store.navTreeObjId['m1'], undefined, 'Main Store 不得残留 MX 节点')
+  assert.equal(store.navImgObj['1']?.imgSrc, 'https://img.cdn/main-a.png', '图片索引恢复 Main 数据')
+  assert.equal(store.articleCategoryList[0]?.label, 'Main News')
+
+  // 5. 再切 MX：恢复 MX 缓存
+  siteState.siteCode = 'mx'
+  const rMx = await loadNavTree('mx')
+  await loadArticleCategories('mx')
+  assert.equal(rMx[0].label, 'MX Category B', '再切 MX 恢复 MX 缓存分类')
+  assert.equal(store.navTreeObjId['m1']?.label, 'MX Category B')
+  assert.equal(store.navTreeObjId['1'], undefined)
+  assert.equal(store.navImgObj['m1']?.imgSrc, 'https://img.cdn/mx-b.png', '图片索引恢复 MX 数据')
+  assert.equal(store.articleCategoryList[0]?.label, 'MX News')
+
+  // 6. 每站点只请求一次（缓存独立保留且复用）
+  assert.equal(fetchCounts.nav.main, 1, 'Main 分类只请求一次')
+  assert.equal(fetchCounts.nav.mx, 1, 'MX 分类只请求一次')
+  assert.equal(fetchCounts.article.main, 1, 'Main 文章分类只请求一次')
+  assert.equal(fetchCounts.article.mx, 1, 'MX 文章分类只请求一次')
+
+  delete globalThis.__useShopCategoriesTestHooks
 })
 
 test('B1.5 修正：同一 SPA 实例 Main → MX → Main → MX，缓存命中用站点缓存 list 恢复 Store，绝不串站', async () => {

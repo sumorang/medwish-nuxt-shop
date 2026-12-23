@@ -120,6 +120,118 @@ test('B1.5 修正 GT Loader（真实实现）：多次 ensureLoaded 只注入一
   assert.equal(await q, true, '注入路径回调正常初始化')
 })
 
+test('B1.5 二轮修正 GT Loader：完整生命周期所有触发路径下 TranslateElement 最多初始化一次', async () => {
+  // 依次触发：脚本注入 → Google 回调成功 → script.onload → 8s timeout
+  // 断言整个过程中 TranslateElement 构造次数始终为 1，脚本数量始终为 1
+  const elements = new Map()
+  elements.set(GT_CONTAINER_ID, {})
+  const appended = []
+  let translateElementCount = 0
+  const win = {}
+  const timers = []
+  const clock = {
+    setTimeout: (fn, ms) => {
+      const id = { fn, ms, fired: false }
+      timers.push(id)
+      return id
+    },
+    flushTimers: () => {
+      for (const t of timers.splice(0)) {
+        if (!t.fired) {
+          t.fired = true
+          t.fn()
+        }
+      }
+    }
+  }
+  const dom = {
+    getElementById: (id) => elements.get(id) ?? null,
+    createElement: (tag) => ({ tag, id: '', src: '', async: false, onload: null, onerror: null }),
+    querySelector: () => null,
+    bodyAppendChild: (el) => { appended.push(el) },
+    cookie: ''
+  }
+
+  // 注入脚本（此时 Google 对象不可用，走 injectScript 分支）
+  const loader = createGoogleTranslateLoader(win, dom, clock)
+  const p = loader.ensureLoaded()
+  assert.equal(appended.filter((el) => el.id === GT_SCRIPT_ID).length, 1, '脚本注入一个')
+
+  // Google 对象可用，触发初始化回调
+  win.google = {
+    translate: {
+      TranslateElement: class {
+        constructor() { translateElementCount += 1 }
+      }
+    }
+  }
+  win.googleTranslateElementInit()
+  assert.equal(translateElementCount, 1, '回调触发后 TranslateElement 初始化一次')
+  clock.flushTimers() // 执行 onload 兜底定时器
+  assert.equal(translateElementCount, 1, 'onload 兜底不得重复初始化')
+  clock.flushTimers() // 执行 8s timeout 兜底
+  assert.equal(translateElementCount, 1, 'timeout 兜底不得重复初始化')
+  assert.equal(await p, true, '初始化成功 ensureLoaded 解析为 true')
+  assert.equal(appended.filter((el) => el.id === GT_SCRIPT_ID).length, 1, '脚本数量始终为一个')
+})
+
+test('B1.5 二轮修正 GT Loader：onload 先于回调触发时仍只初始化一次', async () => {
+  const elements = new Map()
+  elements.set(GT_CONTAINER_ID, {})
+  const appended = []
+  let translateElementCount = 0
+  const win = {}
+  const timers = []
+  const clock = {
+    setTimeout: (fn, ms) => {
+      const id = { fn, ms, fired: false }
+      timers.push(id)
+      return id
+    },
+    flushTimers: () => {
+      for (const t of timers.splice(0)) {
+        if (!t.fired) {
+          t.fired = true
+          t.fn()
+        }
+      }
+    }
+  }
+  const dom = {
+    getElementById: (id) => elements.get(id) ?? null,
+    createElement: (tag) => ({ tag, id: '', src: '', async: false, onload: null, onerror: null }),
+    querySelector: () => null,
+    bodyAppendChild: (el) => { appended.push(el) },
+    cookie: ''
+  }
+
+  const loader = createGoogleTranslateLoader(win, dom, clock)
+  const p = loader.ensureLoaded()
+  const script = appended.find((el) => el.id === GT_SCRIPT_ID)
+  assert.ok(script, '脚本已注入')
+
+  // Google 对象先可用，onload 触发 initOnce（此时 Google 对象已设置）
+  win.google = {
+    translate: {
+      TranslateElement: class {
+        constructor() { translateElementCount += 1 }
+      }
+    }
+  }
+  // onload 先于 Google 回调触发（脚本加载完成但 Google 回调尚未调用）
+  script.onload()
+  clock.flushTimers()
+  assert.equal(translateElementCount, 1, 'onload 触发后初始化一次')
+
+  // 随后 Google 回调到达（模拟 Google 脚本在 onload 后调用回调）
+  win.googleTranslateElementInit()
+  clock.flushTimers()
+  assert.equal(translateElementCount, 1, '后续回调不得重复初始化')
+  clock.flushTimers()
+  assert.equal(translateElementCount, 1, 'timeout 兜底不得重复初始化')
+  assert.equal(await p, true)
+})
+
 test('B1.5 修正 GT Loader（真实实现）：脚本 onerror 与初始化超时静默降级为 false', async () => {
   // onerror 路径
   {

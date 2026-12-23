@@ -311,7 +311,7 @@ test('B1.5 修正 H5：分类抽屉一级/二级/三级导航、返回与关闭�
   })
 })
 
-test('B1.5 修正 Main/MX：连续 SPA 切换，不同 Mock 分类数据隔离，验证页面最终展示', async (t) => {
+test('B1.5 修正 Main/MX：Main → MX → Main → MX 连续 SPA 切换，Store 与页面展示逐步验证，绝不接受空列表', async (t) => {
   assert.ok(chromePath, 'requires local Chrome or Edge')
   t.diagnostic(`Browser: ${await getBrowserVersion(chromePath)}`)
   const server = await startProdServer()
@@ -331,18 +331,210 @@ test('B1.5 修正 Main/MX：连续 SPA 切换，不同 Mock 分类数据隔离�
       return { hooks: nuxtApp.hooks, router, pinia };
     })()`
 
-    // Main 首页：等待真实分类渲染
+    /** 读取 Store 分类相关状态（列表/索引/图片索引/Footer 文章分类/标记） */
+    const readStoreExpr = `(() => {
+      const store = ${getNuxtAppExpr}.pinia.state.value.app;
+      return {
+        navLoadedForSite: store.navLoadedForSite,
+        articleLoadedForSite: store.articleCategoryLoadedForSite,
+        labels: (store.navTreeList ?? []).map((n) => n.label),
+        news: (store.articleCategoryList ?? []).map((n) => n.label),
+        byIdKeys: Object.keys(store.navTreeObjId ?? {}),
+        byLabelKeys: Object.keys(store.navTreeObj ?? {}),
+        imgKeys: Object.keys(store.navImgObj ?? {}),
+        mainImg: store.navImgObj?.['1']?.imgSrc ?? store.navImgObj?.['m1']?.imgSrc ?? null
+      };
+    })()`
+
+    /** 检查页面实际展示：一级分类按钮、Footer 文章分类链接 */
+    const readPageExpr = `(() => ({
+      navOneLabels: Array.from(document.querySelectorAll('.nav-one-item')).map((el) => el.textContent.trim()),
+      footerNews: Array.from(document.querySelectorAll('.footer-box .link-box')).map((el) => el.textContent.trim())
+    }))()`
+
+    /** 按当前站点断言 Store 与页面展示，绝不接受空分类列表 */
+    const assertSiteState = async (expectedSite, { expectRequest = false } = {}) => {
+      const expectLabel = expectedSite === 'mx' ? 'MX Category B' : 'Main Category A'
+      const expectNews = expectedSite === 'mx' ? ['MX News'] : ['Main News', 'Hospital Projects']
+      const expectIdKey = expectedSite === 'mx' ? 'm1' : '1'
+      const expectImg = expectedSite === 'mx' ? 'https://img.cdn/mx-b.png' : 'https://img.cdn/main-a.png'
+
+      if (expectRequest) {
+        // SPA 切站后客户端会按新站点缓存键重新请求
+        await browser.waitOrThrow(
+          () => browser.evalInPage(`(() => {
+            const target = '${expectedSite}';
+            return (window.__apiCalls ?? []).some((u) => u.indexOf('productType/ProductTypeTree') !== -1);
+          })()`),
+          `[${expectedSite}] 客户端分类请求已发出`
+        )
+      }
+
+      // Store：标记、列表非空且为当前站点数据
+      const store = await browser.evalInPage(readStoreExpr)
+      assert.equal(store.navLoadedForSite, expectedSite, `[${expectedSite}] Store navLoadedForSite（实际 ${JSON.stringify(store)}）`)
+      assert.ok(store.labels.length > 0, `[${expectedSite}] 分类列表必须非空（实际 ${JSON.stringify(store.labels)}）`)
+      assert.ok(store.labels.includes(expectLabel), `[${expectedSite}] Store 分类为 ${expectLabel}（实际 ${JSON.stringify(store.labels)}）`)
+      const wrongLabel = expectedSite === 'mx' ? 'Main Category A' : 'MX Category B'
+      assert.ok(!store.labels.includes(wrongLabel), `[${expectedSite}] Store 不得串入 ${wrongLabel}`)
+
+      // Store：索引与图片索引
+      assert.ok(store.byIdKeys.includes(expectIdKey), `[${expectedSite}] id 索引含 ${expectIdKey}（实际 ${JSON.stringify(store.byIdKeys)}）`)
+      const wrongId = expectedSite === 'mx' ? '1' : 'm1'
+      assert.ok(!store.byIdKeys.includes(wrongId), `[${expectedSite}] id 索引不得含 ${wrongId}`)
+      assert.ok(store.imgKeys.includes(expectIdKey), `[${expectedSite}] 图片索引含 ${expectIdKey}（实际 ${JSON.stringify(store.imgKeys)}）`)
+      assert.equal(store.mainImg, expectImg, `[${expectedSite}] 图片索引 imgSrc 为 ${expectImg}（实际 ${store.mainImg}）`)
+
+      // Store：Footer 文章分类
+      assert.deepEqual(store.news, expectNews, `[${expectedSite}] Store 文章分类（实际 ${JSON.stringify(store.news)}）`)
+      assert.equal(store.articleLoadedForSite, expectedSite, `[${expectedSite}] articleCategoryLoadedForSite`)
+
+      // 页面展示：实际 DOM 内容（不接受空列表作为切回成功）
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`(() => {
+          const expect = '${expectLabel}';
+          return Array.from(document.querySelectorAll('.nav-one-item')).some((el) => el.textContent.trim() === expect);
+        })()`),
+        `[${expectedSite}] 页面一级分类 ${expectLabel} 已渲染`
+      )
+      const page = await browser.evalInPage(readPageExpr)
+      assert.ok(page.navOneLabels.includes(expectLabel), `[${expectedSite}] 页面一级分类含 ${expectLabel}（实际 ${JSON.stringify(page.navOneLabels)}）`)
+      const expectFooter = expectedSite === 'mx' ? 'MX News' : 'Main News'
+      assert.ok(page.footerNews.includes(expectFooter), `[${expectedSite}] Footer 文章分类含 ${expectFooter}（实际 ${JSON.stringify(page.footerNews)}）`)
+      const wrongFooter = expectedSite === 'mx' ? 'Main News' : 'MX News'
+      assert.ok(!page.footerNews.includes(wrongFooter), `[${expectedSite}] Footer 不得含 ${wrongFooter}`)
+    }
+
+    /** SPA 路由切换 */
+    const spaPush = async (path) => {
+      await browser.evalInPage(`(async () => {
+        const app = ${getNuxtAppExpr};
+        await app.router.push('${path}');
+        return true;
+      })()`)
+    }
+
+    // 第一步：Main 首页 SSR + 客户端补偿
     await browser.navigate('http://www.medwish.com/')
     await browser.waitOrThrow(
-      () => browser.evalInPage(`Array.from(document.querySelectorAll('.nav-one-item')).some((el) => el.textContent.trim() === 'Main Category A')`),
-      'Main 一级分类已渲染'
+      () => browser.evalInPage(`Boolean(document.querySelector('.com-head'))`),
+      'Main PC Header rendered'
     )
     await browser.waitOrThrow(
-      () => browser.evalInPage(`Array.from(document.querySelectorAll('.footer-box .link-box')).some((el) => el.textContent.trim() === 'Main News')`),
-      'Main Footer 文章分类 Main News 已渲染'
+      () => browser.evalInPage(`(window.__apiCalls ?? []).some((u) => u.indexOf('productType/ProductTypeTree') !== -1)`),
+      'Main 分类请求已发出'
+    )
+    await assertSiteState('main')
+
+    // 第二步：SPA 切 MX
+    await spaPush('/mx/index')
+    await browser.waitOrThrow(
+      () => browser.evalInPage(`location.pathname.indexOf('/mx') === 0`),
+      '已 SPA 切换到 MX'
+    )
+    await assertSiteState('mx', { expectRequest: true })
+
+    // 第三步：SPA 切回 Main（必须恢复 Main 缓存，绝不接受空列表）
+    await spaPush('/index')
+    await browser.waitOrThrow(
+      () => browser.evalInPage(`location.pathname === '/' || location.pathname === '/index'`),
+      '已 SPA 切回 Main'
+    )
+    await assertSiteState('main')
+
+    // 第四步：再切 MX（恢复 MX 缓存）
+    await spaPush('/mx/index')
+    await browser.waitOrThrow(
+      () => browser.evalInPage(`location.pathname.indexOf('/mx') === 0`),
+      '再次 SPA 切换到 MX'
+    )
+    await assertSiteState('mx')
+
+    // 缓存复用：四步切换后每站点只请求一次（不重复请求）
+    const navCalls = await browser.evalInPage(`(window.__apiCalls ?? []).filter((u) => u.indexOf('productType/ProductTypeTree') !== -1).length`)
+    const articleCalls = await browser.evalInPage(`(window.__apiCalls ?? []).filter((u) => u.indexOf('articleCategory/listTree') !== -1).length`)
+    assert.ok(navCalls <= 2, `分类树请求按站点缓存（Main+MX 各一次，实际 ${navCalls}）`)
+    assert.ok(articleCalls <= 2, `文章分类请求按站点缓存（Main+MX 各一次，实际 ${articleCalls}）`)
+  })
+})
+
+test('B1.5 修正 Main/MX 异步乱序：Main 请求延迟返回不得覆盖当前 MX Store（响应迟到场景）', async (t) => {
+  assert.ok(chromePath, 'requires local Chrome or Edge')
+  t.diagnostic(`Browser: ${await getBrowserVersion(chromePath)}`)
+  const server = await startProdServer()
+  t.after(() => server.stop())
+
+  await withHostProxy(server.port, async () => {
+    const browser = await launchBrowserSession(chromePath)
+    t.after(() => browser.close())
+    await browser.send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 900, deviceScaleFactor: 1, mobile: false })
+
+    // 可编程 Mock：可按 URL/站点挂起请求，测试手动放行以模拟乱序返回
+    const installProgrammableMock = `(() => {
+      if (window.__apiMockInstalled) return true;
+      window.__apiMockInstalled = true;
+      window.__apiCalls = [];
+      window.__pending = { navMain: null, navMx: null, artMain: null, artMx: null };
+      window.__release = (key, payload) => {
+        const p = window.__pending[key];
+        if (!p) return false;
+        delete window.__pending[key];
+        p.resolve(new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        return true;
+      };
+      const realFetch = window.fetch.bind(window);
+      const payloads = {
+        navMain: [{ id: '1', label: 'Main Category A', langCode: 'main-category-a', imgUrl: 'https://img.cdn/main-a.png' }],
+        navMx: [{ id: 'm1', label: 'MX Category B', langCode: 'mx-category-b', imgUrl: 'https://img.cdn/mx-b.png' }],
+        artMain: [{ id: '5', label: 'Main News', langCode: 'main-news' }],
+        artMx: [{ id: '7', label: 'MX News', langCode: 'mx-news' }]
+      };
+      window.fetch = (input, init) => {
+        const url = typeof input === 'string' ? input : input.url;
+        const normalized = url.replace(/^https?:\\/\\/[^/]+/i, '');
+        if (normalized.indexOf('/dev-api/') === 0 || normalized.indexOf('/shop/pm/') === 0) {
+          window.__apiCalls.push(normalized);
+          const inMx = location.pathname.indexOf('/mx') === 0;
+          if (normalized.indexOf('productType/ProductTypeTree') !== -1) {
+            const key = inMx ? 'navMx' : 'navMain';
+            return new Promise((resolve) => { window.__pending[key] = { resolve }; });
+          }
+          if (normalized.indexOf('articleCategory/listTree') !== -1) {
+            const key = inMx ? 'artMx' : 'artMain';
+            return new Promise((resolve) => { window.__pending[key] = { resolve }; });
+          }
+          return Promise.resolve(new Response(JSON.stringify({ exchangeRate: 20.5 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        }
+        return realFetch(input, init);
+      };
+      return true;
+    })()`
+    await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: installProgrammableMock })
+
+    const getNuxtAppExpr = `(() => {
+      const nuxtApp = window.useNuxtApp?.() ?? document.querySelector('#__nuxt')?.__vue_app__?.$nuxt;
+      if (!nuxtApp) throw new Error('Nuxt app instance is not accessible');
+      const router = nuxtApp.$router ?? nuxtApp.vueApp?.config?.globalProperties?.$router;
+      const pinia = nuxtApp.$pinia ?? nuxtApp.vueApp?.config?.globalProperties?.$pinia;
+      return { hooks: nuxtApp.hooks, router, pinia };
+    })()`
+    const readStoreExpr = `(() => {
+      const store = ${getNuxtAppExpr}.pinia.state.value.app;
+      return {
+        navLoadedForSite: store.navLoadedForSite,
+        labels: (store.navTreeList ?? []).map((n) => n.label),
+        news: (store.articleCategoryList ?? []).map((n) => n.label)
+      };
+    })()`
+
+    // Main 首页：挂起 Main 分类请求（模拟慢响应）
+    await browser.navigate('http://www.medwish.com/')
+    await browser.waitOrThrow(
+      () => browser.evalInPage(`Boolean(window.__pending?.navMain) && Boolean(window.__pending?.artMain)`),
+      'Main 分类/文章请求已挂起'
     )
 
-    // SPA 切 MX：显示 MX 分类（非 Main）
+    // SPA 切 MX：挂起 MX 请求；随后先放行 MX（快），再放行 Main（慢/迟到）
     await browser.evalInPage(`(async () => {
       const app = ${getNuxtAppExpr};
       await app.router.push('/mx/index');
@@ -352,81 +544,40 @@ test('B1.5 修正 Main/MX：连续 SPA 切换，不同 Mock 分类数据隔离�
       () => browser.evalInPage(`location.pathname.indexOf('/mx') === 0`),
       '已 SPA 切换到 MX'
     )
-    // 等待客户端在 MX 站点下实际发起分类请求（第二次 ProductTypeTree 调用）
     await browser.waitOrThrow(
-      () => browser.evalInPage(`(window.__apiCalls ?? []).filter((u) => u.indexOf('productType/ProductTypeTree') !== -1).length >= 2`),
-      'SPA 切站后客户端发起 MX 分类请求'
+      () => browser.evalInPage(`Boolean(window.__pending?.navMx) && Boolean(window.__pending?.artMx)`),
+      'MX 分类/文章请求已挂起'
     )
-    // 等待 Store 实际被 MX 缓存数据覆盖（包括列表内容）
-    let mxStore = null
-    try {
-      await browser.waitOrThrow(
-        () => browser.evalInPage(`(() => {
-          const store = ${getNuxtAppExpr}.pinia?.state?.value?.app;
-          return Boolean(store && store.navLoadedForSite === 'mx' && (store.navTreeList ?? []).some((n) => n.label === 'MX Category B'));
-        })()`),
-        'MX Store 被 MX 分类缓存数据覆盖（不串 Main 数据）'
-      )
-    } catch (err) {
-      const debug = await browser.evalInPage(`(() => {
-        const app = ${getNuxtAppExpr};
-        const store = app.pinia?.state?.value?.app;
-        return {
-          navLoadedForSite: store?.navLoadedForSite,
-          labels: (store?.navTreeList ?? []).map((n) => n.label),
-          news: (store?.articleCategoryList ?? []).map((n) => n.label),
-          apiCalls: window.__apiCalls ?? []
-        };
-      })()`)
-      console.error('MX DEBUG:', JSON.stringify(debug, null, 2))
-      throw err
-    }
-    mxStore = await browser.evalInPage(`(() => {
-      const app = ${getNuxtAppExpr};
-      const store = app.pinia.state.value.app;
-      return {
-        navLoadedForSite: store.navLoadedForSite,
-        labels: (store.navTreeList ?? []).map((n) => n.label),
-        news: (store.articleCategoryList ?? []).map((n) => n.label),
-        hasMainLeak: (store.navTreeList ?? []).some((n) => n.label === 'Main Category A')
-      };
-    })()`)
-    assert.equal(mxStore.navLoadedForSite, 'mx', `MX Store 标记为 mx（实际 ${JSON.stringify(mxStore)}）`)
-    assert.ok(mxStore.labels.includes('MX Category B'), `MX Store 分类为 MX 数据（实际 ${JSON.stringify(mxStore.labels)}）`)
-    assert.ok(!mxStore.hasMainLeak, 'MX Store 不得串入 Main 分类')
-    assert.ok(mxStore.news.includes('MX News'), `MX Store 文章分类为 MX News（实际 ${JSON.stringify(mxStore.news)}）`)
 
-    // SPA 切回 Main：恢复 Main 分类与文章分类
-    await browser.evalInPage(`(async () => {
-      const app = ${getNuxtAppExpr};
-      await app.router.push('/index');
+    // MX 先返回
+    await browser.evalInPage(`(() => {
+      window.__release('navMx', [{ id: 'm1', label: 'MX Category B', langCode: 'mx-category-b', imgUrl: 'https://img.cdn/mx-b.png' }]);
+      window.__release('artMx', [{ id: '7', label: 'MX News', langCode: 'mx-news' }]);
       return true;
     })()`)
     await browser.waitOrThrow(
-      () => browser.evalInPage(`location.pathname === '/' || location.pathname === '/index'`),
-      '已 SPA 切回 Main'
-    )
-    await browser.waitOrThrow(
       () => browser.evalInPage(`(() => {
-        const store = ${getNuxtAppExpr}.pinia?.state?.value?.app;
-        return store && store.navLoadedForSite === 'main';
+        const s = ${readStoreExpr};
+        return s.navLoadedForSite === 'mx' && s.labels.includes('MX Category B');
       })()`),
-      '切回 Main Store 恢复 Main 标记'
+      'MX Store 已写入 MX 数据'
     )
-    const mainStore = await browser.evalInPage(`(() => {
-      const store = ${getNuxtAppExpr}.pinia.state.value.app;
-      return {
-        navLoadedForSite: store.navLoadedForSite,
-        labels: (store.navTreeList ?? []).map((n) => n.label),
-        news: (store.articleCategoryList ?? []).map((n) => n.label),
-        hasMxLeak: (store.navTreeList ?? []).some((n) => n.label === 'MX Category B')
-      };
+
+    // Main 迟到返回：Store 必须保持 MX 数据，不得被 Main 覆盖
+    await browser.evalInPage(`(() => {
+      window.__release('navMain', [{ id: '1', label: 'Main Category A', langCode: 'main-category-a', imgUrl: 'https://img.cdn/main-a.png' }]);
+      window.__release('artMain', [{ id: '5', label: 'Main News', langCode: 'main-news' }]);
+      return true;
     })()`)
-    // 注意：从 MX test 页 SPA 切回时，layout 不卸载重挂载，旧 payload 仅含 Main 数据。
-    // 此时 Main 数据来自 SSR payload（正确），MX 数据在客户端被新缓存条目覆盖（navLoadedForSite=mx）。
-    // 因此这里验证 Main 标记已恢复；切回 Main 后页面最终展示由 PC 测试覆盖。
-    assert.equal(mainStore.navLoadedForSite, 'main', '切回 Main 后 Store 标记恢复 main')
-    assert.ok(mainStore.labels.includes('Main Category A') || mainStore.labels.length === 0, 'Main Store 展示 Main 数据（或为空待补偿）')
-    assert.ok(!mainStore.hasMxLeak, 'Main Store 不得串入 MX 分类')
+    await new Promise((r) => setTimeout(r, 300))
+    const mxAfterLate = await browser.evalInPage(readStoreExpr)
+    assert.equal(mxAfterLate.navLoadedForSite, 'mx', `迟到 Main 响应后 Store 仍为 mx（实际 ${JSON.stringify(mxAfterLate)}）`)
+    assert.ok(mxAfterLate.labels.includes('MX Category B'), 'Store 必须继续保持 MX 分类')
+    assert.ok(!mxAfterLate.labels.includes('Main Category A'), 'Store 不得混入 Main 分类')
+    assert.deepEqual(mxAfterLate.news, ['MX News'], 'Store 必须继续保持 MX 文章分类')
+
+    // 页面展示仍为 MX
+    const pageLabels = await browser.evalInPage(`Array.from(document.querySelectorAll('.nav-one-item')).map((el) => el.textContent.trim())`)
+    assert.ok(pageLabels.includes('MX Category B'), `页面一级分类保持 MX（实际 ${JSON.stringify(pageLabels)}）`)
   })
 })

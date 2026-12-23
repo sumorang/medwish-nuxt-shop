@@ -61,14 +61,18 @@ export const createGoogleTranslateLoader = (
   timeoutMs: number = GT_INIT_TIMEOUT_MS
 ): GoogleTranslateLoader => {
   let initPromise: Promise<boolean> | null = null
+  let initExecuted = false
 
   const containerAvailable = (): boolean => !!dom.getElementById(GT_CONTAINER_ID)
 
+  /** 初始化副作用守卫：无论哪个回调路径触发，TranslateElement 最多构造一次 */
   const initOnce = (): boolean => {
+    if (initExecuted) return true
     const TranslateElement = win.google?.translate?.TranslateElement
     if (!TranslateElement || !containerAvailable()) return false
     try {
       new TranslateElement({ ...DEFAULT_OPTIONS }, GT_CONTAINER_ID)
+      initExecuted = true
       return true
     } catch {
       return false

@@ -1,6 +1,7 @@
 import type { SiteCode } from '~/types'
 import type { ApiClient } from '~/types/api'
 import type { ArticleCategory, NavTreeNode } from '~/stores/app'
+// 显式导入（Nuxt 自动导入在 tsc 下不识别；测试构建将这三项重定向到 hooks 桩）
 import { useAppStore } from '~/stores/app'
 import { fetchArticleCategoryTree } from '~/api/shop/article'
 import { fetchCategoryTree } from '~/api/shop/category'
@@ -52,18 +53,20 @@ const cached = <T>(
 }
 
 /**
- * B1.5 分类导航数据 composable（验收修正版）：
+ * B1.5 分类导航数据 composable（第二轮验收修正版）：
  * - 缓存按 Nuxt App 实例（WeakMap）+ 站点双键隔离，不产生跨 SSR 请求共享；
  * - 缓存命中时必须使用该站点缓存的 list 恢复 Store（navTreeList/索引、articleCategoryList），
  *   绝不用 Store 中其他站点的当前数据代替目标站点结果；
- * - 缓存 Promise 失败置 failed 标记，下次调用重新请求；空数组降级视为合法结果（不标记失败）。
+ * - 缓存 Promise 失败置 failed 标记，下次调用重新请求；空数组降级视为合法结果（不标记失败）；
+ * - 异步竞争防护：Store 更新仅在请求对应站点仍是当前活动站点时执行；
+ *   迟到响应只写入对应站点缓存，绝不覆盖当前站点 Store。
  */
 export function useShopCategories() {
-  const { site } = useSite()
+  const siteContext = useSite()
   const nuxtApp = useNuxtApp()
   const appStore = useAppStore()
 
-  const currentSiteCode = computed(() => site.value.siteCode as SiteCode)
+  const currentSiteCode = computed(() => siteContext.site.value.siteCode as SiteCode)
 
   const loadNavTree = async (siteCode: SiteCode = currentSiteCode.value): Promise<NavTreeNode[]> => {
     // 仅当 Store 已是目标站点数据且非空（SSR 降级空数组除外）时才短路
@@ -77,14 +80,19 @@ export function useShopCategories() {
     }
     const { promise, entry } = cached(navTreeCache, siteCode, async () => {
       const data = await fetcher!()
-      appStore.setNavTree(siteCode, data)
+      // 竞争防护：仅当请求发起时站点仍是当前活动站点才写入 Store
+      if (siteContext.site.value.siteCode === siteCode) {
+        appStore.setNavTree(siteCode, data)
+      }
       return data
     })
     await promise
-    // 验收修正要点：缓存命中必须用该站点缓存的 list 恢复 Store，不用 Store 当前数据
-    // 同时避免异步竞争：以 entry.list（本次请求实际返回）为准，而非 promise 返回值
+    // 缓存命中必须用该站点缓存的 list 恢复 Store，不用 Store 当前数据
     const list = entry.list ?? []
-    appStore.setNavTree(siteCode, list)
+    // 竞争防护：仅当请求对应站点仍是当前活动站点时才允许更新当前 Store
+    if (currentSiteCode.value === siteCode) {
+      appStore.setNavTree(siteCode, list)
+    }
     return list
   }
 
@@ -104,12 +112,16 @@ export function useShopCategories() {
     }
     const { promise, entry } = cached(articleCategoryCache, siteCode, async () => {
       const data = await fetcher!()
-      appStore.setArticleCategories(siteCode, data)
+      if (siteContext.site.value.siteCode === siteCode) {
+        appStore.setArticleCategories(siteCode, data)
+      }
       return data
     })
     await promise
     const list = entry.list ?? []
-    appStore.setArticleCategories(siteCode, list)
+    if (currentSiteCode.value === siteCode) {
+      appStore.setArticleCategories(siteCode, list)
+    }
     return list
   }
 
