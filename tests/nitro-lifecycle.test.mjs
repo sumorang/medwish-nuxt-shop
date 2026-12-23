@@ -255,7 +255,11 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
       '--disable-gpu',
       '--no-first-run',
       '--no-default-browser-check',
-      '--host-resolver-rules=MAP www.medwish.com 127.0.0.1, MAP mx.medwish.test 127.0.0.1',
+      // 仅将测试域名映射到本地。额外映射 translate.google.com 到不可达地址，阻止页面 app:mounted
+      // 注入的 Google Translate 脚本在真实网络可达时整页重写 DOM（偶发竞态：html lang 被改写、
+      // 触发隐藏整页刷新），污染本测试对 / 与 /mx/ SPA 导航的站点上下文与 Hydration 断言。
+      // 本测试验证 SSR 生命周期与站点隔离，不验证 Google Translate 本身。
+      '--host-resolver-rules=MAP www.medwish.com 127.0.0.1, MAP mx.medwish.test 127.0.0.1, MAP translate.google.com 127.0.0.1',
       `--remote-debugging-port=${cdpPort}`,
       `--user-data-dir=${userDataDir}`,
       'about:blank'

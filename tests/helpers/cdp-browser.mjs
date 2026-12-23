@@ -224,7 +224,7 @@ const EARLY_INJECT_SOURCE = `(() => {
 /**
  * 启动 Headless Chrome/Edge CDP 会话，并跟踪主 Frame frameId / loaderId 与文档加载事件
  */
-export const launchBrowserSession = async (chromePath, extraMapHosts = [], extraChromeArgs = []) => {
+export const launchBrowserSession = async (chromePath, extraMapHosts = [], extraChromeArgs = [], { allowGoogleTranslate = false } = {}) => {
   const cdpPort = 19722 + Math.floor(Math.random() * 800)
   const userDataDir = mkdtempSync(join(tmpdir(), 'medwish-chrome-m33-'))
   const mapRules = [
@@ -232,6 +232,10 @@ export const launchBrowserSession = async (chromePath, extraMapHosts = [], extra
     'MAP mx.medwish.test 127.0.0.1',
     'MAP staging.medwish.com 127.0.0.1',
     'MAP unknown.example.com 127.0.0.1',
+    // 默认拦截 Google Translate 脚本域：本 helper 驱动的测试验证 SSR/SEO/SPA 站点契约，不验证 GT。
+    // 真实 GT 脚本会异步整页重写 DOM（设置 googtrans Cookie、改写 <html lang>、偶发触发隐藏整页刷新），
+    // 竞态污染被测页面的 Head/正文并造成偶发失败。仅当 allowGoogleTranslate 时才放行。
+    ...(allowGoogleTranslate ? [] : ['MAP translate.google.com 127.0.0.1']),
     ...extraMapHosts
   ]
   const chrome = spawn(chromePath, [
@@ -239,6 +243,7 @@ export const launchBrowserSession = async (chromePath, extraMapHosts = [], extra
     '--disable-gpu',
     '--no-first-run',
     '--no-default-browser-check',
+    // 仅将测试域名映射到本地；Google Translate 脚本域按 mapRules 默认拦截（避免其异步重写 DOM 污染被测页面）。
     `--host-resolver-rules=${mapRules.join(', ')}`,
     `--remote-debugging-port=${cdpPort}`,
     `--user-data-dir=${userDataDir}`,
