@@ -106,7 +106,8 @@ test('B1.6 SSR 并发隔离：Main/MX 多请求真实同发，站点/设备/币�
   const server = await startNitroServer({ NUXT_MX_HOSTS: 'mx.medwish.test' })
   t.after(() => server.stop())
 
-  // Token：按 plugins/api.ts 真实传递方式注入唯一 Cookie + Authorization，验证 SSR 不泄漏
+  // Token：按 plugins/api.ts 真实传递方式注入唯一 Cookie（shop_Admin-Token）+ 唯一 Authorization Header。
+  // Cookie Token 与 Authorization Token 使用不同唯一值，便于分别追踪是否被任一并发响应回显/泄漏。
   const specs = [
     { label: 'Main桌面', host: 'www.medwish.com', path: '/', siteCode: 'main', basePath: '', ua: UA.desktop, cookie: 'mw_currency_main=USD; mw_currency_mx=MXN', tokenN: 1, expectDevice: 'pc', expectCurrency: 'USD' },
     { label: 'Main手机', host: 'www.medwish.com', path: '/', siteCode: 'main', basePath: '', ua: UA.mobile, cookie: 'mw_currency_main=USD; mw_currency_mx=MXN', tokenN: null, expectDevice: 'mobile', expectCurrency: 'USD' },
@@ -115,10 +116,15 @@ test('B1.6 SSR 并发隔离：Main/MX 多请求真实同发，站点/设备/币�
     { label: 'Main平板', host: 'www.medwish.com', path: '/', siteCode: 'main', basePath: '', ua: UA.tablet, cookie: 'mw_currency_main=USD; mw_currency_mx=MXN', tokenN: 3, expectDevice: 'pc', expectCurrency: 'USD' },
     { label: 'MX子路径平板', host: 'www.medwish.com', path: '/mx/', siteCode: 'mx', basePath: '/mx', ua: UA.tablet, cookie: 'mw_currency_main=USD; mw_currency_mx=USD', tokenN: null, expectDevice: 'pc', expectCurrency: 'USD' },
   ]
-  const tokens = specs.filter((s) => s.tokenN).map((s) => uniqueToken(s.tokenN))
+  const authTokens = specs.filter((s) => s.tokenN).map((s) => uniqueToken(s.tokenN))
+  const cookieTokens = specs.filter((s) => s.tokenN).map((s) => `B16_ISO_COOKIE_${s.tokenN}`)
 
   const cases = specs.map((s) => {
-    const headers = { 'user-agent': s.ua, cookie: s.cookie }
+    const headers = { 'user-agent': s.ua }
+    // 币种 Cookie + 每个请求独立的 shop_Admin-Token Cookie
+    const cookies = [s.cookie]
+    if (s.tokenN) cookies.push(`${TOKEN_COOKIE}=B16_ISO_COOKIE_${s.tokenN}`)
+    headers.cookie = cookies.join('; ')
     if (s.tokenN) headers.authorization = uniqueToken(s.tokenN)
     return { port: server.port, path: s.path, host: s.host, headers, label: s.label }
   })
@@ -155,10 +161,13 @@ test('B1.6 SSR 并发隔离：Main/MX 多请求真实同发，站点/设备/币�
     assert.equal(devType, expectDevice, `[${label}] device.type=${expectDevice}（UA 隔离）`)
   }
 
-  // 请求 Cookie / Authorization 数据 SSR 隔离与非回显：任一响应不得出现任何请求 Token
+  // 请求 Cookie / Authorization 数据 SSR 隔离与非回显：任一响应不得出现任何请求的 Authorization 或 Cookie Token
   for (const { label, res } of results) {
-    for (const tok of tokens) {
-      assert.ok(!res.body.includes(tok), `[${label}] 不泄漏 Token ${tok}`)
+    for (const tok of authTokens) {
+      assert.ok(!res.body.includes(tok), `[${label}] 不泄漏 Authorization Token ${tok}`)
+    }
+    for (const tok of cookieTokens) {
+      assert.ok(!res.body.includes(tok), `[${label}] 不泄漏 Cookie Token ${tok}`)
     }
     assert.ok(!res.body.includes(`${TOKEN_COOKIE}=`), `[${label}] 不回显 ${TOKEN_COOKIE} Cookie 原文`)
     assert.ok(!res.body.includes('mw_currency_main='), `[${label}] 不回显请求 Cookie 原文`)
