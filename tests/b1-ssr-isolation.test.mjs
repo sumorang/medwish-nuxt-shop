@@ -192,10 +192,15 @@ test('B1.6 SSR 并发隔离：静态页 + 混合路径并发互不污染、Token
     { label: 'MX域名/level', host: 'mx.medwish.test', path: '/level-rules', siteCode: 'mx', basePath: '', ua: UA.desktop, cookie: 'mw_currency_main=MXN; mw_currency_mx=MXN', tokenN: null },
     { label: 'Main/terms', host: 'www.medwish.com', path: '/terms-and-conditions', siteCode: 'main', basePath: '', ua: UA.mobile, cookie: 'mw_currency_main=USD; mw_currency_mx=MXN', tokenN: null },
   ]
-  const tokens = entries.filter((e) => e.tokenN).map((e) => uniqueToken(e.tokenN))
+  // 与第一组一致：带 Token 请求同时发唯一 shop_Admin-Token Cookie + 唯一 Authorization（不同值分别追踪）
+  const authTokens = entries.filter((e) => e.tokenN).map((e) => uniqueToken(e.tokenN))
+  const cookieTokens = entries.filter((e) => e.tokenN).map((e) => `B16_ISO_COOKIE_${e.tokenN}`)
 
   const cases = entries.map((e) => {
-    const headers = { 'user-agent': e.ua, cookie: e.cookie }
+    const headers = { 'user-agent': e.ua }
+    const cookies = [e.cookie]
+    if (e.tokenN) cookies.push(`${TOKEN_COOKIE}=B16_ISO_COOKIE_${e.tokenN}`)
+    headers.cookie = cookies.join('; ')
     if (e.tokenN) headers.authorization = uniqueToken(e.tokenN)
     return { port: server.port, path: e.path, host: e.host, headers, label: e.label }
   })
@@ -208,7 +213,9 @@ test('B1.6 SSR 并发隔离：静态页 + 混合路径并发互不污染、Token
     const ctx = extractSiteState(res.body)
     assert.equal(ctx.siteCode, siteCode, `[${label}] 并发静态页站点隔离`)
     assert.equal(ctx.requestBasePath, basePath, `[${label}] 并发静态页 basePath 隔离`)
-    for (const tok of tokens) assert.ok(!res.body.includes(tok), `[${label}] 不泄漏 Token ${tok}`)
+    for (const tok of authTokens) assert.ok(!res.body.includes(tok), `[${label}] 不泄漏 Authorization Token ${tok}`)
+    for (const tok of cookieTokens) assert.ok(!res.body.includes(tok), `[${label}] 不泄漏 Cookie Token ${tok}`)
+    assert.ok(!res.body.includes(`${TOKEN_COOKIE}=`), `[${label}] 不回显 ${TOKEN_COOKIE} Cookie 原文`)
     assert.ok(!/window is not defined|document is not defined/.test(res.body), `[${label}] 并发下无运行时错误`)
   }
 })
