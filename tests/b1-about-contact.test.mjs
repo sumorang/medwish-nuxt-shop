@@ -68,9 +68,29 @@ const LEGACY_DIR = resolveLegacyStaticDir()
 const PC_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0 Safari/537.36'
 const H5_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'
 
+// 经旧站 10733e0af12cd3d5d6d153ae0355d40d6abd74ac（about.vue L215 / contactUs.vue L131）独立核对的预期描述
+const EXPECTED_ABOUT_DESCRIPTION =
+  'Learn about Medwish.com, a leading global B2B medical equipment marketplace. Discover our mission to simplify medical sourcing, integrate global logistics, and provide turnkey solutions for hospitals worldwide.'
+const EXPECTED_CONTACT_DESCRIPTION =
+  'Contact Medwish.com for professional B2B medical equipment sourcing, wholesale hospital furniture, global logistics, and customized hospital turnkey project solutions.'
+
 const B14_PAGES = [
-  { slug: 'about-medwish', title: 'About Medwish.com', navBar: 'About MedWish.com', testId: 'static-page-about-medwish' },
-  { slug: 'contact-us', title: 'Contact Us', navBar: 'Contact Us', testId: 'static-page-contact-us' },
+  {
+    slug: 'about-medwish',
+    title: 'About Medwish.com',
+    navBar: 'About MedWish.com',
+    testId: 'static-page-about-medwish',
+    description: EXPECTED_ABOUT_DESCRIPTION,
+    jsonLdType: 'AboutPage',
+  },
+  {
+    slug: 'contact-us',
+    title: 'Contact Us',
+    navBar: 'Contact Us',
+    testId: 'static-page-contact-us',
+    description: EXPECTED_CONTACT_DESCRIPTION,
+    jsonLdType: 'ContactPage',
+  },
 ]
 
 function expectedIndexableHead(site, path, title, description) {
@@ -94,17 +114,25 @@ function expectedIndexableHead(site, path, title, description) {
   }
 }
 
-function assertWebPageJsonLd(html, { canonicalUrl, name, description }, label) {
+function assertStaticPageJsonLd(html, { expectedType, canonicalUrl, name, description }, label) {
   const matches = [...html.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)]
   assert.equal(matches.length, 1, `${label} 必须且仅有一个 JSON-LD script`)
   const parsed = JSON.parse(matches[0][1])
-  const webPage = parsed['@graph']?.find((node) => node['@type'] === 'WebPage')
-  const org = parsed['@graph']?.find((node) => node['@type'] === 'Organization')
-  assert.ok(webPage, `${label} 包含 WebPage 节点`)
-  assert.equal(webPage.url, canonicalUrl, `${label} WebPage.url`)
-  assert.equal(webPage.name, name, `${label} WebPage.name`)
-  assert.equal(webPage.keywords, name, `${label} WebPage.keywords`)
-  assert.equal(webPage.description, description, `${label} WebPage.description`)
+  const graph = parsed['@graph']
+  assert.ok(Array.isArray(graph), `${label} JSON-LD 包含 @graph 数组`)
+  assert.equal(graph.length, 2, `${label} JSON-LD @graph 仅包含页面节点与 Organization`)
+  const pageNode = graph.find((node) => node['@type'] === expectedType)
+  const org = graph.find((node) => node['@type'] === 'Organization')
+  assert.ok(pageNode, `${label} 包含 ${expectedType} 节点`)
+  assert.equal(pageNode.url, canonicalUrl, `${label} ${expectedType}.url`)
+  assert.equal(pageNode.name, name, `${label} ${expectedType}.name`)
+  assert.equal(pageNode.keywords, name, `${label} ${expectedType}.keywords`)
+  assert.equal(pageNode.description, description, `${label} ${expectedType}.description`)
+  assert.deepEqual(pageNode.isPartOf, {
+    '@type': 'WebSite',
+    name: 'Medwish.com',
+    url: 'https://www.medwish.com',
+  }, `${label} ${expectedType}.isPartOf`)
   assert.ok(org, `${label} 包含 Organization 节点`)
   assert.equal(org.name, 'MedWish')
 }
@@ -218,7 +246,8 @@ test('B1.4 内容与结构：About/Contact 逐字对齐旧站源码指纹、标�
     SHOP_LINKS.x,
   ])
   assert.ok(!nuxtContactText.includes('skype:vivianqian1991?chat">Aoyang'), '地址不得恢复为 skype: 链接')
-  assert.equal(STATIC_PAGE_DESCRIPTIONS['/about-medwish'], STATIC_PAGE_DESCRIPTIONS['/privacy-policy'] ? STATIC_PAGE_DESCRIPTIONS['/about-medwish'] : '')
+  assert.equal(STATIC_PAGE_DESCRIPTIONS['/about-medwish'], EXPECTED_ABOUT_DESCRIPTION)
+  assert.equal(STATIC_PAGE_DESCRIPTIONS['/contact-us'], EXPECTED_CONTACT_DESCRIPTION)
   assert.equal(STATIC_PAGE_JSONLD_NAMES['/about-medwish'], 'About Medwish.com')
   assert.equal(STATIC_PAGE_JSONLD_NAMES['/contact-us'], 'Contact Us')
 
@@ -253,7 +282,7 @@ test('B1.4 生产 SSR 与 SEO：Main、MX /mx/ 子路径、MX 独立 Host 首屏
   t.after(() => server.stop())
 
   for (const item of B14_PAGES) {
-    const description = STATIC_PAGE_DESCRIPTIONS[`/${item.slug}`]
+    const description = item.description
     for (const site of ['main', 'mx']) {
       const path = site === 'main' ? `/${item.slug}` : `/mx/${item.slug}`
       const canonicalUrl = `https://www.medwish.com${path}`
@@ -282,7 +311,7 @@ test('B1.4 生产 SSR 与 SEO：Main、MX /mx/ 子路径、MX 独立 Host 首屏
         }
         assert.ok(!res.body.includes('href="skype:vivianqian1991?chat">Aoyang'), `${label} 地址不是 skype 链接`)
       }
-      assertWebPageJsonLd(res.body, { canonicalUrl, name: item.title, description }, label)
+      assertStaticPageJsonLd(res.body, { expectedType: item.jsonLdType, canonicalUrl, name: item.title, description }, label)
     }
 
     // MX 独立域名 Host：物理 /mx/<slug> 与逻辑 /<slug> 均输出 /mx/<slug> canonical
@@ -301,7 +330,7 @@ test('B1.4 生产 SSR 与 SEO：Main、MX /mx/ 子路径、MX 独立 Host 首屏
         },
         `MX-DOMAIN ${mxPath}`,
       )
-      assertWebPageJsonLd(res.body, { canonicalUrl: canonical, name: item.title, description }, `MX-DOMAIN ${mxPath}`)
+      assertStaticPageJsonLd(res.body, { expectedType: item.jsonLdType, canonicalUrl: canonical, name: item.title, description }, `MX-DOMAIN ${mxPath}`)
     }
   }
 
@@ -414,13 +443,32 @@ test('B1.4 真实 Chrome：1920/751/750/375 四档断点、零 Hydration 告警�
         await browser.waitTwoFrames()
       }
 
+      const assertBrowserJsonLd = async ({ expectedType, canonicalUrl, name, description }, label) => {
+        const scripts = await browser.evalInPage(`Array.from(document.querySelectorAll('script[type="application/ld+json"]')).map((el) => el.textContent || '')`)
+        assert.equal(scripts.length, 1, `${label} DOM 必须且仅有一个 JSON-LD script`)
+        const parsed = JSON.parse(scripts[0])
+        const graph = parsed['@graph']
+        assert.ok(Array.isArray(graph), `${label} DOM JSON-LD 包含 @graph 数组`)
+        assert.equal(graph.length, 2, `${label} DOM JSON-LD @graph 仅包含页面节点与 Organization`)
+        const pageNode = graph.find((node) => node['@type'] === expectedType)
+        const org = graph.find((node) => node['@type'] === 'Organization')
+        assert.ok(pageNode, `${label} DOM 包含 ${expectedType} 节点`)
+        assert.equal(pageNode.url, canonicalUrl, `${label} DOM ${expectedType}.url`)
+        assert.equal(pageNode.name, name, `${label} DOM ${expectedType}.name`)
+        assert.equal(pageNode.keywords, name, `${label} DOM ${expectedType}.keywords`)
+        assert.equal(pageNode.description, description, `${label} DOM ${expectedType}.description`)
+        assert.ok(org, `${label} DOM 包含 Organization 节点`)
+        assert.equal(org.name, 'MedWish')
+      }
+
       // ---------- 1. 四档断点（1920 / 751 / 750 / 375）PC/H5 渲染与 About 动态外链 ----------
       for (const width of [1920, 751, 750, 375]) {
         await setViewport(width, 900)
         await browser.navigate('http://www.medwish.com/about-medwish')
         await browser.waitOrThrow(() => browser.evalInPage(`Boolean(document.querySelector('[data-testid="static-page-about-medwish"]') && window.innerWidth === ${width})`), `About ${width}px 加载`)
-        assertHeadTimeline(await browser.evalInPage('window.__headTimeline'), expectedIndexableHead('main', '/about-medwish', 'About Medwish.com | Medwish', STATIC_PAGE_DESCRIPTIONS['/about-medwish']), `About ${width}px`)
-        assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('main', '/about-medwish', 'About Medwish.com | Medwish', STATIC_PAGE_DESCRIPTIONS['/about-medwish']), `About ${width}px`)
+        assertHeadTimeline(await browser.evalInPage('window.__headTimeline'), expectedIndexableHead('main', '/about-medwish', 'About Medwish.com | Medwish', EXPECTED_ABOUT_DESCRIPTION), `About ${width}px`)
+        assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('main', '/about-medwish', 'About Medwish.com | Medwish', EXPECTED_ABOUT_DESCRIPTION), `About ${width}px`)
+        await assertBrowserJsonLd({ expectedType: 'AboutPage', canonicalUrl: 'https://www.medwish.com/about-medwish', name: 'About Medwish.com', description: EXPECTED_ABOUT_DESCRIPTION }, `About ${width}px`)
 
         const aboutLayout = await browser.evalInPage(`(() => {
           const page = document.querySelector('[data-testid="static-page-about-medwish"]');
@@ -467,7 +515,8 @@ test('B1.4 真实 Chrome：1920/751/750/375 四档断点、零 Hydration 告警�
         // Contact Us
         await browser.navigate('http://www.medwish.com/contact-us')
         await browser.waitOrThrow(() => browser.evalInPage(`Boolean(document.querySelector('[data-testid="static-page-contact-us"]') && window.innerWidth === ${width})`), `Contact ${width}px 加载`)
-        assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('main', '/contact-us', 'Contact Us | Medwish', STATIC_PAGE_DESCRIPTIONS['/contact-us']), `Contact ${width}px`)
+        assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('main', '/contact-us', 'Contact Us | Medwish', EXPECTED_CONTACT_DESCRIPTION), `Contact ${width}px`)
+        await assertBrowserJsonLd({ expectedType: 'ContactPage', canonicalUrl: 'https://www.medwish.com/contact-us', name: 'Contact Us', description: EXPECTED_CONTACT_DESCRIPTION }, `Contact ${width}px`)
         const contactLayout = await browser.evalInPage(`(() => {
           const fields = Array.from(document.querySelectorAll('[data-testid="contact-form"] [data-field]')).map((el) => el.getAttribute('data-field'));
           const address = document.querySelector('[data-testid="contact-address"]');
@@ -513,43 +562,80 @@ test('B1.4 真实 Chrome：1920/751/750/375 四档断点、零 Hydration 告警�
       await browser.evalInPage(`document.querySelector('[data-testid="footer-contact-us"]').click()`)
       await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/contact-us' && Boolean(document.querySelector('[data-testid="static-page-contact-us"]'))`))
       await assertSameDocumentSpa(browser, proxyInstance, spaBaseline1, 'About -> Contact Us SPA')
-      assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('main', '/contact-us', 'Contact Us | Medwish', STATIC_PAGE_DESCRIPTIONS['/contact-us']), 'SPA /contact-us')
-      assert.equal(await browser.evalInPage(`document.querySelectorAll('script[type="application/ld+json"]').length`), 1, 'SPA 切换后 JSON-LD 唯一')
+      assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('main', '/contact-us', 'Contact Us | Medwish', EXPECTED_CONTACT_DESCRIPTION), 'SPA /contact-us')
+      await assertBrowserJsonLd({ expectedType: 'ContactPage', canonicalUrl: 'https://www.medwish.com/contact-us', name: 'Contact Us', description: EXPECTED_CONTACT_DESCRIPTION }, 'SPA /contact-us')
 
       await browser.evalInPage(`${getNuxtAppExpr}.router.push('/mx/about-medwish')`)
       await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/mx/about-medwish' && Boolean(document.querySelector('[data-testid="static-page-about-medwish"]'))`))
       assert.equal(await browser.evalInPage(`${getNuxtAppExpr}.router.currentRoute.value.name`), 'mx-about-medwish')
       assert.equal(await browser.evalInPage(`${getNuxtAppExpr}.pinia.state.value.app.currency`), 'MXN', 'Main -> MX 自动切换 MXN')
-      assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('mx', '/mx/about-medwish', 'About Medwish.com | Medwish Mexico', STATIC_PAGE_DESCRIPTIONS['/about-medwish']), 'SPA Main -> MX /mx/about-medwish')
+      assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('mx', '/mx/about-medwish', 'About Medwish.com | Medwish Mexico', EXPECTED_ABOUT_DESCRIPTION), 'SPA Main -> MX /mx/about-medwish')
+      await assertBrowserJsonLd({ expectedType: 'AboutPage', canonicalUrl: 'https://www.medwish.com/mx/about-medwish', name: 'About Medwish.com', description: EXPECTED_ABOUT_DESCRIPTION }, 'SPA Main -> MX /mx/about-medwish')
 
       await browser.evalInPage(`${getNuxtAppExpr}.router.push('/contact-us')`)
       await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/contact-us' && !document.querySelector('[data-testid="static-page-about-medwish"]')`))
       assert.equal(await browser.evalInPage(`${getNuxtAppExpr}.pinia.state.value.app.currency`), 'USD', 'MX -> Main 自动恢复 USD')
-      assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('main', '/contact-us', 'Contact Us | Medwish', STATIC_PAGE_DESCRIPTIONS['/contact-us']), 'SPA MX -> Main /contact-us')
+      assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('main', '/contact-us', 'Contact Us | Medwish', EXPECTED_CONTACT_DESCRIPTION), 'SPA MX -> Main /contact-us')
+      await assertBrowserJsonLd({ expectedType: 'ContactPage', canonicalUrl: 'https://www.medwish.com/contact-us', name: 'Contact Us', description: EXPECTED_CONTACT_DESCRIPTION }, 'SPA MX -> Main /contact-us')
+
+      // 刷新与返回操作（PC）
+      await browser.evalInPage(`history.back()`)
+      await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/mx/about-medwish' && Boolean(document.querySelector('[data-testid="static-page-about-medwish"]'))`))
+      assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('mx', '/mx/about-medwish', 'About Medwish.com | Medwish Mexico', EXPECTED_ABOUT_DESCRIPTION), 'PC history.back -> /mx/about-medwish')
+      await assertBrowserJsonLd({ expectedType: 'AboutPage', canonicalUrl: 'https://www.medwish.com/mx/about-medwish', name: 'About Medwish.com', description: EXPECTED_ABOUT_DESCRIPTION }, 'PC history.back -> /mx/about-medwish')
+      await browser.navigate('http://www.medwish.com/mx/about-medwish')
+      await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/mx/about-medwish' && Boolean(document.querySelector('[data-testid="static-page-about-medwish"]'))`))
+      assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('mx', '/mx/about-medwish', 'About Medwish.com | Medwish Mexico', EXPECTED_ABOUT_DESCRIPTION), 'PC reload /mx/about-medwish')
+      await assertBrowserJsonLd({ expectedType: 'AboutPage', canonicalUrl: 'https://www.medwish.com/mx/about-medwish', name: 'About Medwish.com', description: EXPECTED_ABOUT_DESCRIPTION }, 'PC reload /mx/about-medwish')
       await assertNoErrors('SPA 跨页与跨站切换')
+
+      // H5 375px 两页往返、跨站切换、返回与刷新
+      await setViewport(375, 812)
+      await browser.navigate('http://www.medwish.com/about-medwish')
+      await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/about-medwish' && Boolean(document.querySelector('[data-testid="static-page-about-medwish"]'))`))
+      await browser.evalInPage(`${getNuxtAppExpr}.router.push('/contact-us')`)
+      await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/contact-us' && Boolean(document.querySelector('[data-testid="static-page-contact-us"]'))`))
+      assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('main', '/contact-us', 'Contact Us | Medwish', EXPECTED_CONTACT_DESCRIPTION), 'H5 SPA /contact-us')
+      await assertBrowserJsonLd({ expectedType: 'ContactPage', canonicalUrl: 'https://www.medwish.com/contact-us', name: 'Contact Us', description: EXPECTED_CONTACT_DESCRIPTION }, 'H5 SPA /contact-us')
+      await browser.evalInPage(`${getNuxtAppExpr}.router.push('/mx/contact-us')`)
+      await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/mx/contact-us' && Boolean(document.querySelector('[data-testid="static-page-contact-us"]'))`))
+      assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('mx', '/mx/contact-us', 'Contact Us | Medwish Mexico', EXPECTED_CONTACT_DESCRIPTION), 'H5 SPA Main -> MX /mx/contact-us')
+      await assertBrowserJsonLd({ expectedType: 'ContactPage', canonicalUrl: 'https://www.medwish.com/mx/contact-us', name: 'Contact Us', description: EXPECTED_CONTACT_DESCRIPTION }, 'H5 SPA Main -> MX /mx/contact-us')
+      await browser.evalInPage(`history.back()`)
+      await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/contact-us' && Boolean(document.querySelector('[data-testid="static-page-contact-us"]'))`))
+      assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('main', '/contact-us', 'Contact Us | Medwish', EXPECTED_CONTACT_DESCRIPTION), 'H5 history.back -> /contact-us')
+      await assertBrowserJsonLd({ expectedType: 'ContactPage', canonicalUrl: 'https://www.medwish.com/contact-us', name: 'Contact Us', description: EXPECTED_CONTACT_DESCRIPTION }, 'H5 history.back -> /contact-us')
+      await browser.navigate('http://www.medwish.com/contact-us')
+      await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/contact-us' && Boolean(document.querySelector('[data-testid="static-page-contact-us"]'))`))
+      assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), expectedIndexableHead('main', '/contact-us', 'Contact Us | Medwish', EXPECTED_CONTACT_DESCRIPTION), 'H5 reload /contact-us')
+      await assertBrowserJsonLd({ expectedType: 'ContactPage', canonicalUrl: 'https://www.medwish.com/contact-us', name: 'Contact Us', description: EXPECTED_CONTACT_DESCRIPTION }, 'H5 reload /contact-us')
+      await assertNoErrors('H5 SPA 跨页跨站与返回刷新')
+      await setViewport(1920, 900)
 
       // MX 独立 Host 浏览器直开与 SSR Hydration 零告警验证
       await browser.navigate('http://mx.medwish.test/about-medwish')
       await browser.waitOrThrow(() => browser.evalInPage(`location.host === 'mx.medwish.test' && Boolean(document.querySelector('[data-testid="static-page-about-medwish"]'))`))
       await browser.waitTwoFrames()
       assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), {
-        ...expectedIndexableHead('mx', '/about-medwish', 'About Medwish.com | Medwish Mexico', STATIC_PAGE_DESCRIPTIONS['/about-medwish']),
+        ...expectedIndexableHead('mx', '/about-medwish', 'About Medwish.com | Medwish Mexico', EXPECTED_ABOUT_DESCRIPTION),
         host: 'mx.medwish.test',
         canonical: 'https://www.medwish.com/mx/about-medwish',
-        og: { title: 'About Medwish.com | Medwish Mexico', description: STATIC_PAGE_DESCRIPTIONS['/about-medwish'], url: 'https://www.medwish.com/mx/about-medwish', type: 'website', site_name: 'Medwish Mexico', locale: 'en_US' },
-        twitter: { card: 'summary', title: 'About Medwish.com | Medwish Mexico', description: STATIC_PAGE_DESCRIPTIONS['/about-medwish'] },
+        og: { title: 'About Medwish.com | Medwish Mexico', description: EXPECTED_ABOUT_DESCRIPTION, url: 'https://www.medwish.com/mx/about-medwish', type: 'website', site_name: 'Medwish Mexico', locale: 'en_US' },
+        twitter: { card: 'summary', title: 'About Medwish.com | Medwish Mexico', description: EXPECTED_ABOUT_DESCRIPTION },
       }, 'MX 独立 Host /about-medwish')
+      await assertBrowserJsonLd({ expectedType: 'AboutPage', canonicalUrl: 'https://www.medwish.com/mx/about-medwish', name: 'About Medwish.com', description: EXPECTED_ABOUT_DESCRIPTION }, 'MX 独立 Host /about-medwish')
       await assertNoErrors('MX 独立 Host /about-medwish Hydration')
       await browser.navigate('http://mx.medwish.test/contact-us')
       await browser.waitOrThrow(() => browser.evalInPage(`location.host === 'mx.medwish.test' && Boolean(document.querySelector('[data-testid="static-page-contact-us"]'))`))
       await browser.waitTwoFrames()
       assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)), {
-        ...expectedIndexableHead('mx', '/contact-us', 'Contact Us | Medwish Mexico', STATIC_PAGE_DESCRIPTIONS['/contact-us']),
+        ...expectedIndexableHead('mx', '/contact-us', 'Contact Us | Medwish Mexico', EXPECTED_CONTACT_DESCRIPTION),
         host: 'mx.medwish.test',
         canonical: 'https://www.medwish.com/mx/contact-us',
-        og: { title: 'Contact Us | Medwish Mexico', description: STATIC_PAGE_DESCRIPTIONS['/contact-us'], url: 'https://www.medwish.com/mx/contact-us', type: 'website', site_name: 'Medwish Mexico', locale: 'en_US' },
-        twitter: { card: 'summary', title: 'Contact Us | Medwish Mexico', description: STATIC_PAGE_DESCRIPTIONS['/contact-us'] },
+        og: { title: 'Contact Us | Medwish Mexico', description: EXPECTED_CONTACT_DESCRIPTION, url: 'https://www.medwish.com/mx/contact-us', type: 'website', site_name: 'Medwish Mexico', locale: 'en_US' },
+        twitter: { card: 'summary', title: 'Contact Us | Medwish Mexico', description: EXPECTED_CONTACT_DESCRIPTION },
       }, 'MX 独立 Host /contact-us')
+      await assertBrowserJsonLd({ expectedType: 'ContactPage', canonicalUrl: 'https://www.medwish.com/mx/contact-us', name: 'Contact Us', description: EXPECTED_CONTACT_DESCRIPTION }, 'MX 独立 Host /contact-us')
       await assertNoHorizontalScroll('MX 独立 Host /contact-us')
       await assertNoErrors('MX 独立 Host /contact-us Hydration')
 

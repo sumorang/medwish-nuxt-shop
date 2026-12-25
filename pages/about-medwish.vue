@@ -8,6 +8,7 @@ import valueMission from '~/assets/images/static/aboutjpg4.jpg'
 import {
   STATIC_PAGE_DESCRIPTIONS,
   STATIC_PAGE_JSONLD_NAMES,
+  STATIC_PAGE_JSONLD_TYPES,
 } from '~/config/static-pages-seo'
 
 defineOptions({ name: 'AboutMedwishPage' })
@@ -28,6 +29,7 @@ definePageMeta({
 })
 
 useStaticPageJsonLd({
+  pageType: STATIC_PAGE_JSONLD_TYPES['/about-medwish'],
   name: STATIC_PAGE_JSONLD_NAMES['/about-medwish'],
   description,
 })

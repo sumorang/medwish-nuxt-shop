@@ -92,10 +92,14 @@ export type { SiteCode }
 
 export type CommonDialogType = 'privacy' | 'terms'
 
+export type StaticPageJsonLdType = 'WebPage' | 'AboutPage' | 'ContactPage'
+
 export interface StaticPageJsonLdInput {
-  /** JSON-LD WebPage.name 与 keywords（与旧站 metaName / keyWords 逐字一致） */
+  /** JSON-LD 页面节点 @type（默认 WebPage；About/Contact 分别为 AboutPage / ContactPage） */
+  pageType?: StaticPageJsonLdType
+  /** JSON-LD 页面节点 name 与 keywords（与旧站 metaName / keyWords 逐字一致） */
   name: string
   description: string
-  /** 可选 WebPage.url 覆盖；默认取 requestContext.canonicalUrl（SPA 未同步时回退当前逻辑路径规范 URL） */
+  /** 可选页面节点 url 覆盖；默认取 requestContext.canonicalUrl（SPA 未同步时回退当前逻辑路径规范 URL） */
   url?: string
 }

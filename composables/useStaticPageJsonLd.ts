@@ -56,7 +56,7 @@ export function buildStaticPageJsonLd(
     '@context': 'https://schema.org',
     '@graph': [
       {
-        '@type': 'WebPage',
+        '@type': input.pageType ?? 'WebPage',
         url: pageUrl,
         name: input.name,
         keywords: input.name,

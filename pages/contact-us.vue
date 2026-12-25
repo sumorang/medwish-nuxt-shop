@@ -5,6 +5,7 @@ import flyImage from '~/assets/images/static/fly.png'
 import {
   STATIC_PAGE_DESCRIPTIONS,
   STATIC_PAGE_JSONLD_NAMES,
+  STATIC_PAGE_JSONLD_TYPES,
 } from '~/config/static-pages-seo'
 import {
   CONTACT_SELECT_HINT,
@@ -35,6 +36,7 @@ definePageMeta({
 })
 
 useStaticPageJsonLd({
+  pageType: STATIC_PAGE_JSONLD_TYPES['/contact-us'],
   name: STATIC_PAGE_JSONLD_NAMES['/contact-us'],
   description,
 })

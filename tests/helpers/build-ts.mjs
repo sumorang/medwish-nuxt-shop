@@ -77,6 +77,24 @@ export const buildTsModules = async () => {
     writeFileSync(join(outDir, outName), result.outputFiles[0].text, 'utf8')
   }
 
+  // Pinia store：先于 shop-categories 打包（shop-categories 依赖 app-store.mjs，避免冷缓存首次构失败）
+  const storeResult = await build({
+    ...shared,
+    entryPoints: [resolve(rootDir, 'stores/app.ts')],
+    external: ['pinia'],
+    plugins: [{
+      name: 'resolve-tilde-alias',
+      setup(builder) {
+        builder.onResolve({ filter: /^~\/config\/sites$/ }, () => ({ path: join(outDir, 'sites.mjs') }))
+        builder.onResolve({ filter: /^~\// }, async (args) => {
+          const resolved = await builder.resolve(args.path.slice(2), { kind: 'import-statement', resolveDir: rootDir })
+          return { path: resolved.path }
+        })
+      }
+    }]
+  })
+  writeFileSync(join(outDir, 'app-store.mjs'), storeResult.outputFiles[0].text, 'utf8')
+
   // B1.5 分类/文章 Composable（第二轮修正：异步竞争测试直接驱动生产缓存与竞争防护逻辑）。
   // 生产代码依赖 Nuxt 自动导入（#app 的 useNuxtApp/useSite、vue 的 computed）；
   // 测试构建将 ~/stores/app 解析到真实 pinia store（useAppStore 保持生产路径），
@@ -184,24 +202,6 @@ export const buildTsModules = async () => {
     }]
   })
   writeFileSync(join(outDir, 'site-path.mjs'), sitePathResult.outputFiles[0].text, 'utf8')
-
-  // Pinia store：同样用 esbuild 打包（pinia 标记 external，~ 别名解析到项目根目录）
-  const storeResult = await build({
-    ...shared,
-    entryPoints: [resolve(rootDir, 'stores/app.ts')],
-    external: ['pinia'],
-    plugins: [{
-      name: 'resolve-tilde-alias',
-      setup(builder) {
-        builder.onResolve({ filter: /^~\/config\/sites$/ }, () => ({ path: join(outDir, 'sites.mjs') }))
-        builder.onResolve({ filter: /^~\// }, async (args) => {
-          const resolved = await builder.resolve(args.path.slice(2), { kind: 'import-statement', resolveDir: rootDir })
-          return { path: resolved.path }
-        })
-      }
-    }]
-  })
-  writeFileSync(join(outDir, 'app-store.mjs'), storeResult.outputFiles[0].text, 'utf8')
 
   const dialogStoreResult = await build({
     ...shared,

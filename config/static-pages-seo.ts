@@ -1,4 +1,5 @@
 import { DEFAULT_HOME_DESCRIPTION } from '~/config/sites'
+import type { StaticPageJsonLdType } from '~/types/shop'
 
 /**
  * 旧站 5 个带 vue-meta 的政策页 Description（逐字保留，Main / MX 共用同一页面源码）
@@ -22,9 +23,11 @@ export const STATIC_PAGE_DESCRIPTIONS = Object.freeze({
   // 旧站 levelRules.vue 原样保留的 Description（误用 City Partner 文案，已批准逐字保留不改写）
   '/level-rules':
     'Join the Medwish.com City Partner (CP) Program. We connect global B2B medical equipment buyers with local agents in over 100 countries to facilitate seamless localized procurement, installation, and after-sales technical support.',
-  // 旧站 about.vue 未配置独立 meta description（使用全局 defaultDescription），contactUs.vue 同理
-  '/about-medwish': DEFAULT_HOME_DESCRIPTION,
-  '/contact-us': DEFAULT_HOME_DESCRIPTION,
+  // 旧站 about.vue (L215) 与 contactUs.vue (L131) 独立 metaDescription 原文
+  '/about-medwish':
+    'Learn about Medwish.com, a leading global B2B medical equipment marketplace. Discover our mission to simplify medical sourcing, integrate global logistics, and provide turnkey solutions for hospitals worldwide.',
+  '/contact-us':
+    'Contact Medwish.com for professional B2B medical equipment sourcing, wholesale hospital furniture, global logistics, and customized hospital turnkey project solutions.',
 })
 
 export type StaticPolicyLogicalPath = keyof typeof STATIC_PAGE_DESCRIPTIONS
@@ -45,4 +48,22 @@ export const STATIC_PAGE_JSONLD_NAMES: Readonly<Record<StaticPolicyLogicalPath, 
     '/level-rules': 'Membership and Points Rules',
     '/about-medwish': 'About Medwish.com',
     '/contact-us': 'Contact Us',
+  })
+
+/**
+ * 11 个静态页 JSON-LD 页面节点 @type（About/Contact 按旧站还原为 AboutPage/ContactPage，其余 9 页保持 WebPage）
+ */
+export const STATIC_PAGE_JSONLD_TYPES: Readonly<Record<StaticPolicyLogicalPath, StaticPageJsonLdType>> =
+  Object.freeze({
+    '/privacy-policy': 'WebPage',
+    '/terms-and-conditions': 'WebPage',
+    '/shipping-policy': 'WebPage',
+    '/return-and-refund-policy': 'WebPage',
+    '/transaction-rules': 'WebPage',
+    '/pntellectual-property-policy': 'WebPage',
+    '/logistics-terms': 'WebPage',
+    '/certifications': 'WebPage',
+    '/level-rules': 'WebPage',
+    '/about-medwish': 'AboutPage',
+    '/contact-us': 'ContactPage',
   })
