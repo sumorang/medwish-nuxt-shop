@@ -1,0 +1,140 @@
+:root {
+  --theme-green: #008016;
+  --theme-green-hover: #006b12;
+  --theme-green-bg: rgba(0, 128, 22, 0.08);
+  --shop-border-color: #e5e5e5;
+  --shop-text-primary: #000000;
+  --shop-text-secondary: rgba(0, 0, 0, 0.6);
+  --shop-muted-bg: #f9f9f9;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background-color: #ffffff;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input {
+  font-family: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+img {
+  max-width: 100%;
+}
+
+/* Google Translate：与旧站 index.html 一致，隐藏容器、官方横幅与气泡，避免顶部白条 */
+.google-translate-hidden {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -9999;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.goog-te-banner-frame {
+  display: none !important;
+}
+
+iframe.skiptranslate {
+  position: absolute;
+  z-index: -999;
+  opacity: 0;
+}
+
+body {
+  top: 0 !important;
+}
+
+#goog-gt-tt,
+.goog-te-balloon-frame,
+iframe[class*='goog-te-balloon'] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+.goog-text-highlight {
+  background-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* V2.1: PC/H5 布局根容器与安全区 */
+.layout-box {
+  min-height: 100vh;
+  background-color: #ffffff;
+  color: var(--shop-text-primary);
+}
+
+.layout-box.layout-grey {
+  background-color: var(--shop-muted-bg);
+}
+
+.layout-box .content-box {
+  min-height: 240px;
+}
+
+.liu-hai-placeholder {
+  height: env(safe-area-inset-top, 0px);
+  background-color: var(--theme-green);
+}
+
+/* 商城 rem 作用域内的固定 px 断点工具（供后续页面使用） */
+@media (max-width: 750px) {
+  .layout-box {
+    box-sizing: border-box;
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 50px);
+  }
+
+  .layout-box.layout-grey {
+    background-color: #ffffff;
+  }
+}
+
+/* Level Rules (B1.3) 使用，提前在主题层定义避免 rem 放大 */
+.html-fixation {
+  font-size: 16px !important;
+}
+
+/* About / Contact Us (B1.4) 固定 px 静态页作用域，避免 H5 rem 根字号放大旧站固定 px */
+.about-contact-static {
+  font-size: 16px !important;
+}
+
+/* Google Translate 隐藏官方横幅与气泡（脚本于 B1.5 接入） */
+#google_translate_element {
+  position: absolute;
+  z-index: -9999;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.goog-te-banner-frame,
+iframe.skiptranslate,
+#goog-gt-tt {
+  display: none !important;
+}
+
+.goog-text-highlight {
+  background: none !important;
+  box-shadow: none !important;
+}
+
+body {
+  top: 0 !important;
+}

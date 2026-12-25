@@ -1,0 +1,31 @@
+{
+  "name": "medwish-nuxt-shop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=24.0.0 <25.0.0"
+  },
+  "scripts": {
+    "dev": "nuxt dev",
+    "build": "nuxt build && node scripts/postbuild.mjs",
+    "preview": "nuxt preview",
+    "start": "node .output/server/index.mjs",
+    "postinstall": "nuxt prepare",
+    "typecheck": "tsc --noEmit && vue-tsc --noEmit",
+    "test:site": "node tests/run-all.mjs"
+  },
+  "dependencies": {
+    "nuxt": "3.21.11",
+    "vue": "3.5.13",
+    "vue-router": "4.5.0",
+    "pinia": "3.0.4",
+    "@pinia/nuxt": "0.11.3",
+    "entities": "6.0.1"
+  },
+  "devDependencies": {
+    "typescript": "5.7.3",
+    "vue-tsc": "2.2.12"
+  }
+}
