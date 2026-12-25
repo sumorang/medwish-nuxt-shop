@@ -1,20 +1,18 @@
 # medwish-nuxt-shop
 
-Medwish 电商网站 Nuxt SSR 改造项目 - 独立 Nuxt 3 SSR 应用（Phase 1 基础框架）。
+Medwish 电商网站 Nuxt SSR 改造项目 - 独立 Nuxt 3 SSR 应用。
 
-> 本项目独立于旧 Vue + Vite 项目（`shop`），不修改、不覆盖旧项目代码。
-> 项目位置：`D:\git\1medwish\medwish-nuxt-shop`（与旧项目 `shop` 平级）。
+> 本项目独立于旧 Vue + Vite 项目（`medwish-shop`），不修改、不覆盖旧项目代码。旧站仅作只读对照，固定复核提交 `10733e0af12cd3d5d6d153ae0355d40d6abd74ac`。
 
 ---
 
 ## 项目文档入口
 
-开始任何新任务前，请先阅读 [PROJECT-DOCUMENT-INDEX.md](./PROJECT-DOCUMENT-INDEX.md)（项目文档总索引，含全部 25 份 Markdown 的效力、阶段与引用规则）。常用文档：
+开始任何新任务前，请先阅读以下三份文件：
 
-- SEO 唯一现行批准方案：[M3-SEO-IMPLEMENTATION-PLAN-FINAL-APPROVED.md](./docs/architecture/seo/M3-SEO-IMPLEMENTATION-PLAN-FINAL-APPROVED.md)
-- M3.4 业务迁移计划（B1 尚未获准启动）：[M3.4-BUSINESS-MIGRATION-PLAN.md](./docs/plans/business-migration/M3.4-BUSINESS-MIGRATION-PLAN.md)
-- 自动化测试与历史实测记录：[TEST-REPORT.md](./docs/testing/TEST-REPORT.md)
-- 部署验收方案：[M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md](./docs/plans/deployment/M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md)
+- [AGENTS.md](./AGENTS.md) — AI 协作规则入口：任务分工、开始任务流程、实现与复核约定、交付边界。
+- [docs/MIGRATION.md](./docs/MIGRATION.md) — 唯一进度表：当前批次状态、基准与证据、逐路由跟踪与未结事项。
+- [PROJECT-DOCUMENT-INDEX.md](./PROJECT-DOCUMENT-INDEX.md) — 项目文档导航：逐份核查 Git 跟踪的 Markdown，区分生效规则、实施计划、验收证据与历史资料。
 
 ---
 
@@ -90,6 +88,9 @@ medwish-nuxt-shop/
 │   ├── seo-spa.test.mjs     # M3.3 浏览器 SPA SEO 专项（A–E、C1–C6、C5-a/b-1/b-2/c、M33-D1 复现）
 │   ├── seo-concurrency.test.mjs # M3.3 40 路真实重叠并发 SSR（连续 3 轮 + X-Forwarded-Host 伪造）
 │   └── run-all.mjs          # pnpm test:site 串行入口
+├── AGENTS.md                # AI 协作规则入口（任务分工、边界、交接）
+├── docs/MIGRATION.md        # SSR 迁移唯一进度表（批次状态与逐路由跟踪）
+└── PROJECT-DOCUMENT-INDEX.md # 项目文档索引（导航，不维护进度）
 ```
 
 ---
