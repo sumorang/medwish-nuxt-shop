@@ -1,13 +1,15 @@
 # Medwish SSR 迁移清单
 
-**2026-12-25 · B1 收尾。** 公共布局及 11 个公开静态页面已有实现。About 和 Contact 两页的 B1.6-SEO 修复已独立验收通过，并按原提交快进合入 `gemini`。B1 整体尚未最终签收。首页仍为占位，B2 未启动，未部署。
+**2026-12-27 · B1 收尾。** 公共布局及 11 个公开静态页面已有实现。About 和 Contact 两页的 B1.6-SEO 修复已独立验收通过，并按原提交快进合入 `gemini`。B1 整体尚未最终签收。首页仍为占位，B2 未启动，未部署。
+
+日常开发统一使用 GitHub 的 `gemini`。单次验收以表中列明的受测 SHA 和范围为准。开发交接、复测及发布按[协作规则](../AGENTS.md)执行。
 
 ## 基准与证据
 
 | 范围 | 固定版本 | 结论及出处 |
 |---|---|---|
 | 旧站只读对照 | `medwish-shop@10733e0` | [路由表](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/router/index.ts) · [路由守卫](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/permission.ts)。此提交用于历史复核，后续变动另记。 |
-| 新站已合入版本 | `gemini@2c2e7ae` | [修复提交](https://github.com/sumorang/medwish-nuxt-shop/commit/2c2e7ae55009b014807d23739c14c9854d202951) · [页面目录](https://github.com/sumorang/medwish-nuxt-shop/tree/2c2e7ae55009b014807d23739c14c9854d202951/pages) · [业务路由注册表](https://github.com/sumorang/medwish-nuxt-shop/blob/2c2e7ae55009b014807d23739c14c9854d202951/utils/shop-navigation.ts#L104-L130)。合并前为 `600d78a`，合入版本与被测版本相同。 |
+| 新站 B1.6-SEO 业务基准 | `gemini@2c2e7ae` | [修复提交](https://github.com/sumorang/medwish-nuxt-shop/commit/2c2e7ae55009b014807d23739c14c9854d202951) · [页面目录](https://github.com/sumorang/medwish-nuxt-shop/tree/2c2e7ae55009b014807d23739c14c9854d202951/pages) · [业务路由注册表](https://github.com/sumorang/medwish-nuxt-shop/blob/2c2e7ae55009b014807d23739c14c9854d202951/utils/shop-navigation.ts#L104-L130)。合并前为 `600d78a`，合入版本与被测版本相同。 |
 | 本轮 B1.6-SEO | 实测 `2c2e7ae` | [独立 QA 报告](https://github.com/sumorang/medwish-nuxt-shop/blob/90553bcaba9045f41689c0423a0ab2b0af8d3f0d/evidence/QA-REPORT-2c2e7ae.md) 记录专项 3/3、原始 SSR 组合 12/12、默认回归 163/163。GPT 对两页 SEO 修复复核通过。表单仅作 Mock 验证。 |
 | 早期 B1.6 | 报告记录的 `develop@1892cd7` | [原独立报告](testing/B1.6-KIMI3-INDEPENDENT-TEST-REPORT.md#L179-L186)为当时的有条件通过结论。保留原始分支、版本和测试范围。 |
 
@@ -28,7 +30,7 @@
 
 原站 74 条有效路径记录中扣除 3 个容器（空路径、`/redirect`、`/`），下列 71 条为叶子或跳转记录，11 个别名跟随主记录。根路径随首页检查。动态路径可能承接大量 URL。命名弹窗、API 和交互需在任务里另列，不用行数计算项目完成率。
 
-阶段按既有规划归组。标“建议”或“待定”的归组仍需确认。状态描述本次在新分支看到的页面实现。“未迁移”允许已有公共入口或工具函数。单项修复验收与整页、整批验收分别记录。链接指向冻结版本，合并后更新对应行的 PR 或测试证据。
+阶段按既有规划归组。标为“建议”或“待定”的分组仍需确认。“未迁移”允许已有公共入口或工具函数。单项修复、整页和整批验收分别记录。历史链接指向冻结版本，后续验收在对应行补充提交及测试证据。
 
 ### B1 · 公共页面（11）
 
@@ -159,4 +161,4 @@
 
 ## 更新方法
 
-每个合并请求只更新对应行的状态和证据，注明测试提交、未通过项及复核人。只有明确验收结论才改为“已验收”。出现范围变化时更新顶部待办并附决策链接。版本记录交给 Git，避免另存同名修订版。
+每次交付只更新对应路由的状态和证据，注明受测提交的完整 SHA、未通过项及复核人。只有明确验收结论才改为“已验收”。返修后附新提交和复测结论。范围变化时更新顶部待办并附决策链接。版本记录交给 Git，避免另存同名修订版。
