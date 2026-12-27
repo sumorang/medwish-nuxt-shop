@@ -2,21 +2,21 @@
 
 > **用途**：本文件是文档导航入口，用于快速判断“当前应该看哪份文件、哪份仅作历史审计”。当前批次、待办和证据以 [docs/MIGRATION.md](./docs/MIGRATION.md) 为唯一进度表，本索引不维护另一套进度。
 > **代码与整理基线**：本轮文档整理基线为 `gemini@2c2e7ae55009b014807d23739c14c9854d202951`（B1.6-SEO 修复快进合入后的最新开发基准）。
-> **收录范围**：经 `git ls-files "*.md"` 逐份核查，本基线上 Git 已跟踪 **35 份 Markdown 文档（含本索引自身）**：原有 33 份 + 本轮新增 [AGENTS.md](./AGENTS.md) 与 [docs/MIGRATION.md](./docs/MIGRATION.md)；正文不硬编码总数，以仓库实查为准。
+> **收录范围**：经 `git ls-files "*.md"` 逐份核查，Git 已跟踪的 Markdown 文档以仓库实查为准，正文不硬编码总数；本索引按目录分组逐条列出，编号仅排序用。
 > **维护规则**：历史方案与验收报告不删除、不改写原文；已归档至 `docs/archive/` 或属于历史轮次的报告**不得作为新任务的实施依据或当前最新结论**。
 
 ---
 
 ## 0. 当前关键状态与边界速览
 
-| 事项 | 当前真实状态 | 依据 / 入口 |
-|---|---|---|
-| **M3.4-0.2**（F3 `//mx/` 路径修复） | **已完成**：Commit `8e394b1aaaea628a2ef978379caef2f4408c9af1`；Kimi 3 独立测试 **PASS**，`test:site` **83/83** 通过 | [M3.4-0.2-INDEPENDENT-TEST-REPORT.md](./docs/acceptance/M3.4/M3.4-0.2-INDEPENDENT-TEST-REPORT.md) |
-| **M3.4-0.3.1**（Vue SFC 类型检查门禁） | **已完成**：Commit `b94df3822e66b780e38e2586cb721cc3db8f4e14`；新增 `vue-tsc@2.2.12`，`typecheck` 为 `tsc --noEmit && vue-tsc --noEmit`；Kimi 3 独立测试 **PASS**，`typecheck`、`build`、`test:site`（83/83）均通过 | [M3.4-0.3.1-INDEPENDENT-TEST-REPORT.md](./docs/acceptance/M3.4/M3.4-0.3.1-INDEPENDENT-TEST-REPORT.md) |
-| **B1 前置强制门禁** | **Nuxt SSR 框架整体质量验收已按流程完成**：B1.1–B1.6 分批实施并经独立测试；About/Contact 两页 B1.6-SEO 修复已独立验收并快进合入 `gemini@2c2e7ae`。**B1 整批尚未最终签收**，验收证据与逐页状态见 [docs/MIGRATION.md](./docs/MIGRATION.md) | [docs/testing/](./docs/testing/) 各 B1.x 报告 · [docs/plans/B1-PUBLIC-LAYOUT-AND-11-PAGES-PLAN.md](./docs/plans/B1-PUBLIC-LAYOUT-AND-11-PAGES-PLAN.md) |
-| **M3.4-B1**（共享公共布局 + 11 个公开静态页） | **已实施，待整批签收**：11 个公开静态页全部有实现；首页仍为占位；B2 未启动 | [docs/MIGRATION.md](./docs/MIGRATION.md) |
-| **M3.3.2 Stage A / A.1 / B / C** | **Stage A / A.1 与 Stage B 已完成**（仅限隔离环境/版本契约报告声明范围）；**Stage C 尚未执行**，未获生产切换批准 | [M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md](./docs/plans/deployment/M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md) |
-| **TBD-01 ~ TBD-11** | 保持真实待确认状态，未经项目负责人/后端确认不得擅自决策 | [M3.4-BUSINESS-MIGRATION-PLAN.md](./docs/plans/business-migration/M3.4-BUSINESS-MIGRATION-PLAN.md) §8 |
+当前批次状态、批准结论、下一步与未结事项统一以 [docs/MIGRATION.md](./docs/MIGRATION.md)（唯一迁移进度表）为准。下表仅作入口指引，状态描述以迁移清单为准。
+
+| 事项 | 入口 |
+|---|---|
+| M3.4-0.2 / 0.3.1 工程任务结论 | [M3.4-0.2-INDEPENDENT-TEST-REPORT.md](./docs/acceptance/M3.4/M3.4-0.2-INDEPENDENT-TEST-REPORT.md) · [M3.4-0.3.1-INDEPENDENT-TEST-REPORT.md](./docs/acceptance/M3.4/M3.4-0.3.1-INDEPENDENT-TEST-REPORT.md) |
+| B1 前置框架整体验收 / B1 批次进度 / 逐路由状态 | [docs/MIGRATION.md](./docs/MIGRATION.md) |
+| M3.3.2 部署阶段边界 | [M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md](./docs/plans/deployment/M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md) |
+| M3.4 后续批次准入 / 风险 / TBD-01~11 | [M3.4-BUSINESS-MIGRATION-PLAN.md](./docs/plans/business-migration/M3.4-BUSINESS-MIGRATION-PLAN.md) §1.5 §6 §7.2 §7.3 §8 |
 
 ---
 
@@ -50,7 +50,7 @@
 |---|---|---|---|---|---|
 | 8 | [B1-PUBLIC-LAYOUT-AND-11-PAGES-PLAN.md](./docs/plans/B1-PUBLIC-LAYOUT-AND-11-PAGES-PLAN.md) | B1 批次实施计划：公共布局、11 个公开静态页逐页规则（Title 后缀、Description、JSON-LD、Canonical/Robots）、Google Translate 兼容、导航与降级策略、验收矩阵 | **实施计划（B1 阶段适用）**：B1.1–B1.6 已按此实施；其中 SEO 全局规则段落为现行依据 | B1（B1.1 ~ B1.6，当前基准 `gemini@2c2e7ae`） | **必须引用**：B1 收尾、复核静态页 SEO 与布局行为时对照；批次完成后转为历史审计 |
 
-### 1.5 `docs/testing/`（9 份）
+### 1.5 `docs/testing/`（10 份）
 
 | # | 文档 | 文档用途 | 当前效力 | 适用阶段 | 后续开发是否引用 |
 |---|---|---|---|---|---|
@@ -61,7 +61,7 @@
 | 13 | [B1.4-ABOUT-CONTACT-TEST-REPORT.md](./docs/testing/B1.4-ABOUT-CONTACT-TEST-REPORT.md) | B1.4 About / Contact 两页功能与 SSR 测试报告 | **验收证据**（历史轮次：B1.4） | B1.4 | **审计参考**：追溯 B1.4 当时证据 |
 | 14 | [B1.5-CATEGORY-CURRENCY-GOOGLE-TRANSLATE-TEST-REPORT.md](./docs/testing/B1.5-CATEGORY-CURRENCY-GOOGLE-TRANSLATE-TEST-REPORT.md) | B1.5 分类导航、币种与 Google Translate 测试报告 | **验收证据**（历史轮次：B1.5） | B1.5 | **审计参考**：追溯 B1.5 当时证据 |
 | 15 | [B1.6-FULL-REGRESSION-TEST-REPORT.md](./docs/testing/B1.6-FULL-REGRESSION-TEST-REPORT.md) | B1.6 全量回归测试报告 | **验收证据**（历史轮次：B1.6 回归） | B1.6 | **审计参考**：追溯 B1.6 回归当时证据 |
-| 16 | [B1.6-KIMI3-INDEPENDENT-TEST-REPORT.md](./docs/testing/B1.6-KIMI3-INDEPENDENT-TEST-REPORT.md) | Kimi 3 对 B1.6 的独立测试报告：冻结基线 `develop@1892cd7`，`typecheck`/`build`/`test:site` 163/163 一次通过，结论**有条件通过**（§十一；旧站快照 4 项指纹断言待裁定） | **验收证据**（历史轮次：B1.6 独立测试；本轮 B1.6-SEO 修复后其有条件结论已被 [QA-REPORT-2c2e7ae](https://github.com/sumorang/medwish-nuxt-shop/blob/90553bcaba9045f41689c0423a0ab2b0af8d3f0d/evidence/QA-REPORT-2c2e7ae.md) 的两页验收结论替代） | B1.6（基线 `1892cd7`） | **审计参考**：追溯当时证据与快照指纹问题来源 |
+| 16 | [B1.6-KIMI3-INDEPENDENT-TEST-REPORT.md](./docs/testing/B1.6-KIMI3-INDEPENDENT-TEST-REPORT.md) | Kimi 3 对 B1.6 的独立测试报告：冻结基线 `develop@1892cd7`，`typecheck`/`build`/`test:site` 163/163 一次通过，结论**有条件通过**（§十一；旧站快照 4 项指纹断言待裁定） | **验收证据**（历史轮次：B1.6 独立测试）。早期 B1.6 独立报告记录有条件通过。生产构建复跑后通过，默认全量回归 163/163 一次通过。后续 About、Contact 两页 SEO 专项验收另见 [docs/MIGRATION.md](https://github.com/sumorang/medwish-nuxt-shop/blob/6a8e7f54ae41bf19483d48b69dc59fb91a585510/docs/MIGRATION.md)。 | B1.6（基线 `1892cd7`） | **审计参考**：追溯当时证据与快照指纹问题来源 |
 | 17 | [B1.6-STATIC-PAGES-LEGACY-CONTENT-PARITY-CHECKLIST.md](./docs/testing/B1.6-STATIC-PAGES-LEGACY-CONTENT-PARITY-CHECKLIST.md) | B1.6 静态页旧站内容一致性对照清单 | **验收证据 / 对照清单**（B1.6 内容比对依据） | B1.6 | **引用**：静态页内容比对与快照指纹问题核对 |
 | 18 | [M3.4.1-INDEPENDENT-ACCEPTANCE-REPORT.md](./docs/testing/M3.4.1-INDEPENDENT-ACCEPTANCE-REPORT.md) | M3.4.1 阶段独立验收报告 | **验收证据**（历史轮次：M3.4.1） | M3.4.1 | **审计参考**：追溯 M3.4.1 当时验收结论 |
 
@@ -122,7 +122,7 @@
 | 36 | [M3.3-SPA-SEO-TEST-PLAN-FINAL.md](./docs/archive/plans/M3.3-SPA-SEO/M3.3-SPA-SEO-TEST-PLAN-FINAL.md) | M3.3 SPA SEO 测试方案终稿（提交批准用） | **历史归档**（仅审计） | M3.3 测试方案演进 | **否** |
 | 37 | [M3.3-SPA-SEO-TEST-PLAN-FINAL-APPROVED-CANDIDATE.md](./docs/archive/plans/M3.3-SPA-SEO/M3.3-SPA-SEO-TEST-PLAN-FINAL-APPROVED-CANDIDATE.md) | M3.3 SPA SEO 测试批准候选稿（基线 `477dc28`） | **历史归档**（仅审计；实际已在 `c7328e2` 落地） | M3.3 测试方案演进 | **否** |
 
-> **数量校验**：根目录与协作入口 4 + `architecture/seo` 1 + `plans`（含 B1 计划）3 + `testing` 9 + `acceptance/M3.3` 1 + `acceptance/M3.3.1` 1 + `acceptance/M3.3.2` 3 + `acceptance/M3.4` 4 + `archive/plans/M3-SEO` 6 + `archive/plans/M3.3-SPA-SEO` 4 = **36 份**。以 `git ls-files "*.md"` 实查为准，正文不硬编码总数。
+> **数量说明**：各分组文件数以 `git ls-files "*.md"` 实查为准，正文不硬编码总数、不汇总算式。
 
 ---
 
@@ -144,12 +144,14 @@
 
 ---
 
-## 3. 后续开发任务“看哪份文件”速查
+## 3. 后续开发任务“看哪份文件”速查（按用途查找）
 
-1. **开始任何新任务**：先读 [AGENTS.md](./AGENTS.md)（协作规则），再读本索引确认文件效力；进度与批次状态一律看 [docs/MIGRATION.md](./docs/MIGRATION.md)。
-2. **评估 M3.4 后续批次启动条件**：读 [M3.4-BUSINESS-MIGRATION-PLAN.md](./docs/plans/business-migration/M3.4-BUSINESS-MIGRATION-PLAN.md) §1.5（已完成前置任务）、§6（风险）、§7.2（框架整体验收门禁）、§7.3（A~F 业务组路线图）、§8（TBD-01~11）。**B1 已实施待整批签收，B2 及以后批次未获准启动**。
-3. **核对 B1 批次状态与逐路由进度**：读 [docs/MIGRATION.md](./docs/MIGRATION.md)（唯一进度表，含 74 条旧路由逐条跟踪）；B1 实施细节对照 [B1-PUBLIC-LAYOUT-AND-11-PAGES-PLAN.md](./docs/plans/B1-PUBLIC-LAYOUT-AND-11-PAGES-PLAN.md)，各 B1.x 轮次证据见 `docs/testing/B1.1 ~ B1.6` 各报告。
+以下仅指路“做某类事前读哪份文件”。当前阶段、批准状态、下一步与未结事项一律看 [docs/MIGRATION.md](./docs/MIGRATION.md)。
+
+1. **开始任何新任务**：先读 [AGENTS.md](./AGENTS.md)（协作规则），再读本索引确认文件效力；批次状态以 [docs/MIGRATION.md](./docs/MIGRATION.md) 为准。
+2. **评估 M3.4 后续批次启动条件 / 查风险与 TBD**：读 [M3.4-BUSINESS-MIGRATION-PLAN.md](./docs/plans/business-migration/M3.4-BUSINESS-MIGRATION-PLAN.md) §1.5、§6、§7.2、§7.3、§8。批次是否获准启动以迁移清单为准。
+3. **核对 B1 批次状态与逐路由进度**：读 [docs/MIGRATION.md](./docs/MIGRATION.md)（唯一进度表，含 74 条旧路由逐条跟踪）；B1 实施细节对照 [B1-PUBLIC-LAYOUT-AND-11-PAGES-PLAN.md](./docs/plans/B1-PUBLIC-LAYOUT-AND-11-PAGES-PLAN.md)，各 B1.x 轮次证据见 `docs/testing/` 各报告。
 4. **做 SEO / 私有页面 `noindex`**：只读唯一现行方案 [M3-SEO-IMPLEMENTATION-PLAN-FINAL-APPROVED.md](./docs/architecture/seo/M3-SEO-IMPLEMENTATION-PLAN-FINAL-APPROVED.md) + `utils/site.ts` 的 `PRIVATE_FIRST_SEGMENTS`；`docs/archive/plans/M3-SEO/` 下 6 份旧稿仅作审计。
 5. **改多站点路由 / 路径拼接**：读 [M3.3-M3.3.1-ACCEPTANCE-SUMMARY.md](./docs/acceptance/M3.3/M3.3-M3.3.1-ACCEPTANCE-SUMMARY.md) + `composables/useSitePath.ts` + [M3.4-0.2-INDEPENDENT-TEST-REPORT.md](./docs/acceptance/M3.4/M3.4-0.2-INDEPENDENT-TEST-REPORT.md)；所有站内跳转必须使用 `sitePath()`。
 6. **部署 / Nginx / Stage C**：读 [M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md](./docs/plans/deployment/M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md)、[M3.3.2-STAGE-A-ACCEPTANCE-REPORT.md](./docs/acceptance/M3.3.2/M3.3.2-STAGE-A-ACCEPTANCE-REPORT.md)；隔离环境验收**不等于**生产上线验收，Stage C 须单独报批。
-7. **跑测试 / 类型检查 / 写验收**：读 [TEST-REPORT.md](./docs/testing/TEST-REPORT.md)；最新整轮独立测试基线为 B1.6 独立报告 163/163（`develop@1892cd7`）及本轮 B1.6-SEO 验收（`gemini@2c2e7ae`，专项 3/3、SSR 组合 12/12、默认回归 163/163）；`typecheck` 必须同时通过 `tsc --noEmit && vue-tsc --noEmit`；严禁对线上后端 `43.130.53.83:8080` 发起写测试。
+7. **跑测试 / 类型检查 / 写验收**：读 [TEST-REPORT.md](./docs/testing/TEST-REPORT.md)；整轮独立测试基线见 B1.6 独立报告（`develop@1892cd7`）及各轮独立报告，本轮两页 SEO 验收见迁移清单；`typecheck` 必须同时通过 `tsc --noEmit && vue-tsc --noEmit`；严禁对线上后端 `43.130.53.83:8080` 发起写测试。
