@@ -20,6 +20,11 @@ import {
   normalizeBrowserSnapshot,
 } from './helpers/head-contract.mjs'
 import { PAGE_TYPE_COUNTS } from './helpers/head-fixtures.mjs'
+import {
+  LEGACY_STATIC_FINGERPRINTS,
+  toLegacyCrlf,
+  assertLegacyFingerprint,
+} from './helpers/legacy-static-fingerprints.mjs'
 import { STATIC_PAGE_DESCRIPTIONS } from '../node_modules/.cache/medwish-tests/static-pages-seo.mjs'
 import { useDialogStore } from '../node_modules/.cache/medwish-tests/dialog-store.mjs'
 
@@ -43,7 +48,18 @@ function resolveLegacyStaticDir() {
   if (existsSync(resolve(candidate, 'privacyPolicy.vue'))) return candidate
   const nested = resolve(candidate, 'src/views/shop/static')
   if (existsSync(resolve(nested, 'privacyPolicy.vue'))) return nested
-  return candidate
+  // 显式指定的来源缺失必须报错，不得退回内置样本
+  throw new Error(`LEGACY_SHOP_DIR 指定的旧站静态目录不存在: ${candidate}`)
+}
+
+// 读取旧站静态源码：内置样本或外部来源统一为 CRLF 计量形式，
+// 并逐份核对固定提交 10733e0af12cd3d5d6d153ae0355d40d6abd74ac 的字节/SHA-256 指纹
+function readLegacyStatic(legacyDir, file) {
+  const buf = readFileSync(resolve(legacyDir, file))
+  const label = `${file} (${LEGACY_SOURCE_LABEL})`
+  const crlf = toLegacyCrlf(buf, label)
+  assertLegacyFingerprint(crlf, label, LEGACY_STATIC_FINGERPRINTS[file])
+  return crlf
 }
 
 const LEGACY_DIR = resolveLegacyStaticDir()
@@ -55,8 +71,8 @@ const POLICY_PAGES = [
   {
     slug: 'privacy-policy',
     legacyFile: 'privacyPolicy.vue',
-    legacyLines: 341,
-    legacyBytes: 13724,
+    legacyLines: 359,
+    legacyBytes: 15050,
     testId: 'static-page-privacy-policy',
     h1: 'Privacy Policy',
     metaTitle: 'Privacy Policy',
@@ -81,8 +97,8 @@ const POLICY_PAGES = [
   {
     slug: 'terms-and-conditions',
     legacyFile: 'termsConditions.vue',
-    legacyLines: 304,
-    legacyBytes: 13146,
+    legacyLines: 322,
+    legacyBytes: 14466,
     testId: 'static-page-terms-and-conditions',
     h1: 'Terms of Service',
     metaTitle: 'Terms And Conditions',
@@ -106,8 +122,8 @@ const POLICY_PAGES = [
   {
     slug: 'shipping-policy',
     legacyFile: 'shippingPolicy.vue',
-    legacyLines: 346,
-    legacyBytes: 14050,
+    legacyLines: 362,
+    legacyBytes: 15243,
     testId: 'static-page-shipping-policy',
     h1: 'Shipping & Delivery Policy',
     metaTitle: 'Shipping Policy',
@@ -133,8 +149,8 @@ const POLICY_PAGES = [
   {
     slug: 'return-and-refund-policy',
     legacyFile: 'returnAndRefundPolicy.vue',
-    legacyLines: 342,
-    legacyBytes: 14607,
+    legacyLines: 358,
+    legacyBytes: 15791,
     testId: 'static-page-return-and-refund-policy',
     h1: 'Return & Refund Policy',
     metaTitle: 'Return And Refund Policy',
@@ -158,8 +174,8 @@ const POLICY_PAGES = [
   {
     slug: 'transaction-rules',
     legacyFile: 'transactionRules.vue',
-    legacyLines: 353,
-    legacyBytes: 14971,
+    legacyLines: 369,
+    legacyBytes: 16162,
     testId: 'static-page-transaction-rules',
     h1: 'Transaction Rules',
     metaTitle: 'Transaction Rules',
@@ -324,9 +340,7 @@ test('B1.2 静态页内容对照：7 个 Nuxt 页面正文/标题/列表/表格�
   t.diagnostic(`Legacy source: ${LEGACY_SOURCE_LABEL}`)
 
   for (const p of POLICY_PAGES) {
-    const legacyPath = resolve(LEGACY_DIR, p.legacyFile)
-    const legacyBuffer = readFileSync(legacyPath)
-    const legacyRaw = legacyBuffer.toString('utf8')
+    const legacyRaw = readLegacyStatic(LEGACY_DIR, p.legacyFile).toString('utf8')
     const nuxtRaw = readFileSync(resolve(rootDir, 'pages', `${p.slug}.vue`), 'utf8')
 
     // 行数与 UTF-8 字节数指纹断言：源文件或基准快照发生任何非预期改动时立即失败

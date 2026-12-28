@@ -108,19 +108,25 @@
 
 <script setup lang="ts">
 import NavBarView from "@/views/common/wrap/navBar.vue";
-import { useMeta } from 'vue-meta';
 const route = useRoute();
 const router = useRouter();
 // seo
-const { meta } = useMeta({
-  title: 'Certifications | Medwish.com',
-  meta: [
-    { name: 'keywords', content: '' },
-    { name: 'description', content: '' }
-  ],
-});
 const seoObj = ref({} as any);
 let schemaScript: HTMLScriptElement | null = null;
+let keywordsMeta: HTMLMetaElement | null = null;
+let descriptionMeta: HTMLMetaElement | null = null;
+// 手动在 <title> 后插入/更新 meta 标签（vue-meta 生成的标签只能追加到 head 末尾）
+const fnUpsertMeta = (name: string, content: string) => {
+  // 先清理 head 中已存在的同名 meta（含其他页面泄漏的），保证全局只有一份
+  document.head.querySelectorAll(`meta[name="${name}"]`).forEach((item) => item.remove());
+  const el = document.createElement('meta');
+  el.name = name;
+  el.setAttribute('data-seo-manual', '1');
+  el.content = content || '';
+  const titleEl = document.head.querySelector('title');
+  document.head.insertBefore(el, titleEl ? titleEl.nextSibling : document.head.firstChild);
+  return el;
+};
 const fnGetSeoData = async () => {
   seoObj.value = {
     pageTittle: '',
@@ -129,11 +135,13 @@ const fnGetSeoData = async () => {
     keyWords: 'Certifications',
   };
   //
-  if(seoObj.value?.pageTittle) meta.title = seoObj.value?.pageTittle + ' | Medwish.com';
-  meta.meta = [
-    { name: 'keywords', content: seoObj.value?.keyWords },
-    { name: 'description', content: seoObj.value?.metaDescription }
-  ];
+  if(seoObj.value?.pageTittle) document.title = seoObj.value?.pageTittle + ' | Medwish.com';
+  else document.title = (route?.meta?.title as string) || 'Medwish.com';
+  // keywords/description 手动插入到 <title> 后面，保证在 head 中位置靠前
+  keywordsMeta?.remove();
+  descriptionMeta?.remove();
+  descriptionMeta = fnUpsertMeta('description', seoObj.value?.metaDescription);
+  keywordsMeta = fnUpsertMeta('keywords', seoObj.value?.keyWords);
   // Schema
   const dynamicSchema: Record<string, any> = {
     "@context": "https://schema.org",
@@ -183,18 +191,26 @@ const fnGetSeoData = async () => {
     ],
   };
 
-  // 手动触发插入Schema
+  // 手动触发插入Schema，放在 description meta 后面
+  schemaScript?.remove();
+  document.head.querySelectorAll('script[type="application/ld+json"][data-seo-manual]').forEach((item) => item.remove());
   schemaScript = document.createElement('script');
   schemaScript.type = 'application/ld+json';
+  schemaScript.setAttribute('data-seo-manual', '1');
   schemaScript.textContent = JSON.stringify(dynamicSchema);
-  document.head.appendChild(schemaScript);
+  document.head.insertBefore(schemaScript, descriptionMeta ? descriptionMeta.nextSibling : null);
 }
 //
 onMounted(async () => {
   await fnGetSeoData();
 });
 onUnmounted(() => {
-  if (schemaScript) schemaScript.remove();
+  keywordsMeta?.remove();
+  descriptionMeta?.remove();
+  schemaScript?.remove();
+  keywordsMeta = null;
+  descriptionMeta = null;
+  schemaScript = null;
 });
 </script>
 

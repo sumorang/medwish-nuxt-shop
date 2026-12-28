@@ -1,0 +1,56 @@
+// B1-SNAPSHOT-01：旧站静态源码快照的换行与字节指纹校验。
+// 外部 LEGACY_SHOP_DIR 只接受两种精确形式：
+//   1) 固定 Git 原文 LF（git cat-file blob / *nix 检出）
+//   2) 同一原文的 Windows 检出 CRLF（core.autocrlf=true 检出）
+// 混合换行（孤立 CR 或 LF 与 CRLF 混排）一律视为被改写，直接报错。
+// 指纹计量沿用内置样本的 CRLF 约定（.gitattributes 对该目录 -text）。
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+
+export const LEGACY_STATIC_EOL = 'CRLF'
+
+// file -> { bytes, sha256 }，对应旧站固定提交 10733e0af12cd3d5d6d153ae0355d40d6abd74ac
+// 的原文经 LF->CRLF 统一后的指纹；行数按 split(/\r?\n/).length 统计见各测试。
+export const LEGACY_STATIC_FINGERPRINTS = {
+  'about.vue': { bytes: 21914, sha256: '44676485eab35316f96324a8565dfa9ef7166b162b867aae3f072f3252f841e6' },
+  'certifications.vue': { bytes: 13895, sha256: '6bac143da2d55da12134b6afc00d4e882f676d55a4f6ebc30c213d0b25a12ad6' },
+  'components/messageForm.vue': { bytes: 6827, sha256: '319d87eaf4e251550cafa072738388bcdb465eed885587090e8702dcdd0de504' },
+  'components/messageFormWrap.vue': { bytes: 8591, sha256: '03c94822740d31aae65dd0e686b6f3d7322f03c13a3b6c3971a5fbdd62ece44e' },
+  'contactUs.vue': { bytes: 14939, sha256: '288a700896264b47847a2f1f4900c90d0a4c54ce9f6f420da77b4364f397a580' },
+  'levelRules.vue': { bytes: 29841, sha256: '8c531939e7c603e1837464a14a07eee6026d49774394e069e9be9a290bca7561' },
+  'logisticsTerms.vue': { bytes: 12066, sha256: 'cbc05bb14eac8af30e73af1b14781666bb22bedf00205ffc2cc032c599eb2958' },
+  'pntellectualPropertyPolicy.vue': { bytes: 9642, sha256: '9a81c4075acc70018a446a5d0129834023a80ebe4e5122bd87da51f628b4932d' },
+  'privacyPolicy.vue': { bytes: 15050, sha256: '73481ef8c2f775517da6e8e1c41ab86537192db78303007ac0a14a9e6255124d' },
+  'returnAndRefundPolicy.vue': { bytes: 15791, sha256: '4bf8bbce63dd3e8908a163aeda5887a3cb18cd4a5dc8feed378d2e4e8e373a3b' },
+  'shippingPolicy.vue': { bytes: 15243, sha256: 'db8c23c89255bd6feb6c25184f21aad3c731e580ec9f9dcf54583723114cefe2' },
+  'termsConditions.vue': { bytes: 14466, sha256: '9b38a74075499da065f89f7e1f013fd9d1254a737afff1e53521ee09ff82f794' },
+  'transactionRules.vue': { bytes: 16162, sha256: '70250ae19d3bec4d0ec459ca530f5a036732dd3fcaa051793639f15638f60b4b' },
+}
+
+// 拒绝孤立 CR 与 LF/CRLF 混合；返回 'CRLF' | 'LF'
+export function detectLegacyEol(buf, label) {
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 0x0d) {
+      assert.ok(buf[i + 1] === 0x0a, `${label} 存在孤立 CR（非 CRLF），拒绝混排换行`)
+      i++
+    }
+  }
+  const hasCRLF = buf.includes('\r\n')
+  const bareLF = /(?<!\r)\n/.test(buf.toString('latin1'))
+  assert.ok(!(hasCRLF && bareLF), `${label} 同时存在 CRLF 与 LF，拒绝混排换行`)
+  return hasCRLF ? 'CRLF' : 'LF'
+}
+
+// 统一为 CRLF 计量形式；仅接受精确 LF 或精确 CRLF 输入
+export function toLegacyCrlf(buf, label) {
+  const eol = detectLegacyEol(buf, label)
+  const lf = eol === 'LF' ? buf.toString('utf8') : buf.toString('utf8').replace(/\r\n/g, '\n')
+  return Buffer.from(lf.replace(/\n/g, '\r\n'), 'utf8')
+}
+
+export function assertLegacyFingerprint(buf, file, { bytes, sha256 }) {
+  const actualBytes = buf.length
+  const actualSha256 = createHash('sha256').update(buf).digest('hex')
+  assert.equal(actualBytes, bytes, `${file} 字节数指纹不一致（实际 ${actualBytes}，期望 ${bytes}）`)
+  assert.equal(actualSha256, sha256, `${file} SHA256 指纹不一致（实际 ${actualSha256}）`)
+}

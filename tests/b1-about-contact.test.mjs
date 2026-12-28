@@ -1,4 +1,4 @@
-import test from 'node:test'
+﻿import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
@@ -22,6 +22,11 @@ import {
   normalizeBrowserSnapshot,
 } from './helpers/head-contract.mjs'
 import { PAGE_TYPE_COUNTS } from './helpers/head-fixtures.mjs'
+import {
+  LEGACY_STATIC_FINGERPRINTS,
+  toLegacyCrlf,
+  assertLegacyFingerprint,
+} from './helpers/legacy-static-fingerprints.mjs'
 
 const chromePath = findChrome()
 const rootDir = resolve(import.meta.dirname, '..')
@@ -61,10 +66,24 @@ function resolveLegacyStaticDir() {
   if (existsSync(resolve(candidate, 'about.vue'))) return candidate
   const nested = resolve(candidate, 'src/views/shop/static')
   if (existsSync(resolve(nested, 'about.vue'))) return nested
-  return candidate
+  // 显式指定的来源缺失必须报错，不得退回内置样本
+  throw new Error(`LEGACY_SHOP_DIR 指定的旧站静态目录不存在: ${candidate}`)
+}
+
+// 读取旧站静态源码：内置样本或外部来源统一为 CRLF 计量形式，
+// 并逐份核对固定提交 10733e0af12cd3d5d6d153ae0355d40d6abd74ac 的字节/SHA-256 指纹
+function readLegacyStatic(legacyDir, file) {
+  const buf = readFileSync(resolve(legacyDir, file))
+  const label = `${file} (${LEGACY_SOURCE_LABEL})`
+  const crlf = toLegacyCrlf(buf, label)
+  assertLegacyFingerprint(crlf, label, LEGACY_STATIC_FINGERPRINTS[file])
+  return crlf
 }
 
 const LEGACY_DIR = resolveLegacyStaticDir()
+const LEGACY_SOURCE_LABEL = LEGACY_DIR === BUNDLED_LEGACY_DIR
+  ? 'bundled-fixture'
+  : `LEGACY_SHOP_DIR (${LEGACY_DIR})`
 const PC_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0 Safari/537.36'
 const H5_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'
 
@@ -152,23 +171,20 @@ function normalizeText(text) {
 
 test('B1.4 内容与结构：About/Contact 逐字对齐旧站源码指纹、标题、段落、链接、表单字段顺序与纯函数校验', async () => {
   await buildTsModules()
-  const aboutLegacy = readFileSync(resolve(LEGACY_DIR, 'about.vue'))
-  const contactLegacy = readFileSync(resolve(LEGACY_DIR, 'contactUs.vue'))
-  const formLegacy = readFileSync(resolve(LEGACY_DIR, 'components/messageForm.vue'))
-  const formWrapLegacy = readFileSync(resolve(LEGACY_DIR, 'components/messageFormWrap.vue'))
+  const aboutLegacy = readLegacyStatic(LEGACY_DIR, 'about.vue')
+  const contactLegacy = readLegacyStatic(LEGACY_DIR, 'contactUs.vue')
+  const formLegacy = readLegacyStatic(LEGACY_DIR, 'components/messageForm.vue')
+  const formWrapLegacy = readLegacyStatic(LEGACY_DIR, 'components/messageFormWrap.vue')
 
-  // 只读旧站源码 SHA256 指纹（LEGACY_SHOP_DIR 指定只读 D:\git\1medwish\shop\src\views\shop\static 时逐字核对）
-  const expectedFingerprints = [
-    [aboutLegacy, 20723, '1fa2ea23d6ca3f41fd555713543c11c01b9ccf02c4678a1da2edcf8cf889d9ff', 'about.vue'],
-    [contactLegacy, 13741, '8e791e98c1f55f54835d381d6e4e3d9089411d3444de33b2596e60a50be69d46', 'contactUs.vue'],
-    [formLegacy, 6827, '319d87eaf4e251550cafa072738388bcdb465eed885587090e8702dcdd0de504', 'messageForm.vue'],
-    [formWrapLegacy, 8591, '03c94822740d31aae65dd0e686b6f3d7322f03c13a3b6c3971a5fbdd62ece44e', 'messageFormWrap.vue'],
-  ]
-  for (const [buf, bytes, sha256, file] of expectedFingerprints) {
-    assert.equal(buf.length, bytes, `${file} 字节数指纹`)
-    assert.equal(createHash('sha256').update(buf).digest('hex'), sha256, `${file} SHA256 指纹`)
+  // 只读旧站源码字节数 + SHA256 指纹（固定提交 10733e0af12cd3d5d6d153ae0355d40d6abd74ac 的 CRLF 计量形式，表单组件指纹保持不变）
+  for (const [buf, file] of [
+    [aboutLegacy, 'about.vue'],
+    [contactLegacy, 'contactUs.vue'],
+    [formLegacy, 'components/messageForm.vue'],
+    [formWrapLegacy, 'components/messageFormWrap.vue'],
+  ]) {
+    assertLegacyFingerprint(buf, file, LEGACY_STATIC_FINGERPRINTS[file])
   }
-
   const aboutText = normalizeText(aboutLegacy.toString('utf8'))
   const nuxtAbout = readFileSync(resolve(rootDir, 'pages/about-medwish.vue'), 'utf8')
   const nuxtAboutText = normalizeText(nuxtAbout)

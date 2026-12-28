@@ -21,6 +21,11 @@ import {
 } from './helpers/head-contract.mjs'
 import { PAGE_TYPE_COUNTS } from './helpers/head-fixtures.mjs'
 import {
+  LEGACY_STATIC_FINGERPRINTS,
+  toLegacyCrlf,
+  assertLegacyFingerprint,
+} from './helpers/legacy-static-fingerprints.mjs'
+import {
   STATIC_PAGE_DESCRIPTIONS,
   STATIC_PAGE_JSONLD_NAMES,
 } from '../node_modules/.cache/medwish-tests/static-pages-seo.mjs'
@@ -44,7 +49,18 @@ function resolveLegacyStaticDir() {
   if (existsSync(resolve(candidate, 'certifications.vue'))) return candidate
   const nested = resolve(candidate, 'src/views/shop/static')
   if (existsSync(resolve(nested, 'certifications.vue'))) return nested
-  return candidate
+  // 显式指定的来源缺失必须报错，不得退回内置样本
+  throw new Error(`LEGACY_SHOP_DIR 指定的旧站静态目录不存在: ${candidate}`)
+}
+
+// 读取旧站静态源码：内置样本或外部来源统一为 CRLF 计量形式，
+// 并逐份核对固定提交 10733e0af12cd3d5d6d153ae0355d40d6abd74ac 的字节/SHA-256 指纹
+function readLegacyStatic(legacyDir, file) {
+  const buf = readFileSync(resolve(legacyDir, file))
+  const label = `${file} (${LEGACY_SOURCE_LABEL})`
+  const crlf = toLegacyCrlf(buf, label)
+  assertLegacyFingerprint(crlf, label, LEGACY_STATIC_FINGERPRINTS[file])
+  return crlf
 }
 
 const LEGACY_DIR = resolveLegacyStaticDir()
@@ -149,12 +165,11 @@ test('B1.3 Certifications 内容对照：正文/标题/4 个认证卡片/联系�
   assert.ok(outDir.includes('medwish-tests'))
   t.diagnostic(`Legacy source: ${LEGACY_SOURCE_LABEL}`)
 
-  const legacyPath = resolve(LEGACY_DIR, 'certifications.vue')
-  const legacyRaw = readFileSync(legacyPath, 'utf8')
+  const legacyRaw = readLegacyStatic(LEGACY_DIR, 'certifications.vue').toString('utf8')
   const nuxtRaw = readFileSync(resolve(rootDir, 'pages/certifications.vue'), 'utf8')
 
-  assert.equal(legacyRaw.split(/\r?\n/).length, 327, '旧站 certifications.vue 行数指纹')
-  assert.equal(Buffer.byteLength(legacyRaw, 'utf8'), 12701, '旧站 certifications.vue UTF-8 字节数指纹')
+  assert.equal(legacyRaw.split(/\r?\n/).length, 343, '旧站 certifications.vue 行数指纹')
+  assert.equal(Buffer.byteLength(legacyRaw, 'utf8'), 13895, '旧站 certifications.vue UTF-8 字节数指纹')
 
   const legacyBody = extractCertificationsBody(legacyRaw)
   const nuxtBody = extractCertificationsBody(nuxtRaw)
@@ -184,11 +199,11 @@ test('B1.3 Certifications 内容对照：正文/标题/4 个认证卡片/联系�
 })
 
 test('B1.3 Level Rules 内容对照：Hero/1~5 星门槛/表格行列/积分获取/兑换/有效期/条款与旧站逐项一致', () => {
-  const legacyRaw = readFileSync(resolve(LEGACY_DIR, 'levelRules.vue'), 'utf8')
+  const legacyRaw = readLegacyStatic(LEGACY_DIR, 'levelRules.vue').toString('utf8')
   const nuxtRaw = readFileSync(resolve(rootDir, 'pages/level-rules.vue'), 'utf8')
 
-  assert.equal(legacyRaw.split(/\r?\n/).length, 612, '旧站 levelRules.vue 行数指纹')
-  assert.equal(Buffer.byteLength(legacyRaw, 'utf8'), 28706, '旧站 levelRules.vue UTF-8 字节数指纹')
+  assert.equal(legacyRaw.split(/\r?\n/).length, 628, '旧站 levelRules.vue 行数指纹')
+  assert.equal(Buffer.byteLength(legacyRaw, 'utf8'), 29841, '旧站 levelRules.vue UTF-8 字节数指纹')
 
   const legacyMain = extractLevelRulesMain(legacyRaw)
   const nuxtMain = extractLevelRulesMain(nuxtRaw)
@@ -274,7 +289,7 @@ test('B1.3 Level Rules 内容对照：Hero/1~5 星门槛/表格行列/积分获�
 })
 
 test('B1.3 Level Rules 全量旧站类名覆盖核对：每个 UnoCSS 原子类均有 scoped CSS 等价物或源码依据', (t) => {
-  const legacyRaw = readFileSync(resolve(LEGACY_DIR, 'levelRules.vue'), 'utf8')
+  const legacyRaw = readLegacyStatic(LEGACY_DIR, 'levelRules.vue').toString('utf8')
   const nuxtRaw = readFileSync(resolve(rootDir, 'pages/level-rules.vue'), 'utf8')
   const nuxtCss = nuxtRaw.slice(nuxtRaw.indexOf('<style scoped>') + '<style scoped>'.length, nuxtRaw.lastIndexOf('</style>'))
   const nuxtMain = extractLevelRulesMain(nuxtRaw)
