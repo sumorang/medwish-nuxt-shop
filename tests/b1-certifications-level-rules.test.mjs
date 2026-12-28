@@ -22,8 +22,8 @@ import {
 import { PAGE_TYPE_COUNTS } from './helpers/head-fixtures.mjs'
 import {
   LEGACY_STATIC_FINGERPRINTS,
-  toLegacyCrlf,
-  assertLegacyFingerprint,
+  readBundledLegacyStatic,
+  readExternalLegacyStatic,
 } from './helpers/legacy-static-fingerprints.mjs'
 import {
   STATIC_PAGE_DESCRIPTIONS,
@@ -41,10 +41,14 @@ const getNuxtAppExpr = `(() => {
 })()`
 
 const BUNDLED_LEGACY_DIR = resolve(rootDir, 'tests/fixtures/legacy-shop-static')
+// 仅测试负向验证用：覆盖内置样本目录路径，默认未设置时无行为变化
+const EFFECTIVE_BUNDLED_LEGACY_DIR = process.env.LEGACY_BUNDLED_DIR_OVERRIDE?.trim()
+  ? resolve(rootDir, process.env.LEGACY_BUNDLED_DIR_OVERRIDE.trim())
+  : BUNDLED_LEGACY_DIR
 
 function resolveLegacyStaticDir() {
   const override = process.env.LEGACY_SHOP_DIR?.trim()
-  if (!override) return BUNDLED_LEGACY_DIR
+  if (!override) return EFFECTIVE_BUNDLED_LEGACY_DIR
   const candidate = isAbsolute(override) ? override : resolve(rootDir, override)
   if (existsSync(resolve(candidate, 'certifications.vue'))) return candidate
   const nested = resolve(candidate, 'src/views/shop/static')
@@ -53,18 +57,16 @@ function resolveLegacyStaticDir() {
   throw new Error(`LEGACY_SHOP_DIR 指定的旧站静态目录不存在: ${candidate}`)
 }
 
-// 读取旧站静态源码：内置样本或外部来源统一为 CRLF 计量形式，
-// 并逐份核对固定提交 10733e0af12cd3d5d6d153ae0355d40d6abd74ac 的字节/SHA-256 指纹
+// 按来源读取旧站静态源码：内置目录严格按原始字节校验；外部目录允许纯 LF/CRLF 并统一为 CRLF 计量
 function readLegacyStatic(legacyDir, file) {
-  const buf = readFileSync(resolve(legacyDir, file))
-  const label = `${file} (${LEGACY_SOURCE_LABEL})`
-  const crlf = toLegacyCrlf(buf, label)
-  assertLegacyFingerprint(crlf, label, LEGACY_STATIC_FINGERPRINTS[file])
-  return crlf
+  if (legacyDir === EFFECTIVE_BUNDLED_LEGACY_DIR) {
+    return readBundledLegacyStatic(legacyDir, file)
+  }
+  return readExternalLegacyStatic(legacyDir, file, LEGACY_SOURCE_LABEL)
 }
 
 const LEGACY_DIR = resolveLegacyStaticDir()
-const LEGACY_SOURCE_LABEL = LEGACY_DIR === BUNDLED_LEGACY_DIR
+const LEGACY_SOURCE_LABEL = LEGACY_DIR === EFFECTIVE_BUNDLED_LEGACY_DIR
   ? 'bundled-fixture'
   : `LEGACY_SHOP_DIR (${LEGACY_DIR})`
 

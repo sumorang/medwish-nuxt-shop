@@ -1,4 +1,6 @@
-// B1-SNAPSHOT-01：旧站静态源码快照的换行与字节指纹校验。
+// B1-SNAPSHOT-01(-R1)：旧站静态源码快照的字节与换行指纹校验。
+// 内置样本严格按原始字节校验，校验前不解码、不转换换行：
+//   内置目录直接对读取到的原始 Buffer 校验长度和 SHA-256，任何字节变化（包括纯 LF 化）都会失败。
 // 外部 LEGACY_SHOP_DIR 只接受两种精确形式：
 //   1) 固定 Git 原文 LF（git cat-file blob / *nix 检出）
 //   2) 同一原文的 Windows 检出 CRLF（core.autocrlf=true 检出）
@@ -6,6 +8,8 @@
 // 指纹计量沿用内置样本的 CRLF 约定（.gitattributes 对该目录 -text）。
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 export const LEGACY_STATIC_EOL = 'CRLF'
 
@@ -48,9 +52,28 @@ export function toLegacyCrlf(buf, label) {
   return Buffer.from(lf.replace(/\n/g, '\r\n'), 'utf8')
 }
 
-export function assertLegacyFingerprint(buf, file, { bytes, sha256 }) {
+export function assertLegacyFingerprint(buf, label, { bytes, sha256 }) {
   const actualBytes = buf.length
   const actualSha256 = createHash('sha256').update(buf).digest('hex')
-  assert.equal(actualBytes, bytes, `${file} 字节数指纹不一致（实际 ${actualBytes}，期望 ${bytes}）`)
-  assert.equal(actualSha256, sha256, `${file} SHA256 指纹不一致（实际 ${actualSha256}）`)
+  assert.equal(actualBytes, bytes, `${label} 字节数指纹不一致（实际 ${actualBytes}，期望 ${bytes}）`)
+  assert.equal(actualSha256, sha256, `${label} SHA256 指纹不一致（实际 ${actualSha256}）`)
+}
+
+// 内置样本严格按原始字节校验：不解码、不转换换行。
+// 即使显式指定的目录解析为内置目录，也按内置规则处理。
+export function readBundledLegacyStatic(bundledDir, file) {
+  const buf = readFileSync(resolve(bundledDir, file))
+  const label = `${file} (bundled-fixture)`
+  assertLegacyFingerprint(buf, label, LEGACY_STATIC_FINGERPRINTS[file])
+  return buf
+}
+
+// 外部旧站目录读取：纯 LF 或纯 CRLF，统一为 CRLF 计量后校验指纹。
+// 显式指定的来源缺失必须报错，不得退回内置样本。
+export function readExternalLegacyStatic(externalDir, file, sourceLabel) {
+  const buf = readFileSync(resolve(externalDir, file))
+  const label = `${file} (${sourceLabel})`
+  const crlf = toLegacyCrlf(buf, label)
+  assertLegacyFingerprint(crlf, label, LEGACY_STATIC_FINGERPRINTS[file])
+  return crlf
 }

@@ -1,6 +1,5 @@
-﻿import test from 'node:test'
+import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { buildTsModules } from './helpers/build-ts.mjs'
@@ -24,8 +23,8 @@ import {
 import { PAGE_TYPE_COUNTS } from './helpers/head-fixtures.mjs'
 import {
   LEGACY_STATIC_FINGERPRINTS,
-  toLegacyCrlf,
-  assertLegacyFingerprint,
+  readBundledLegacyStatic,
+  readExternalLegacyStatic,
 } from './helpers/legacy-static-fingerprints.mjs'
 
 const chromePath = findChrome()
@@ -58,10 +57,14 @@ const getNuxtAppExpr = `(() => {
 })()`
 
 const BUNDLED_LEGACY_DIR = resolve(rootDir, 'tests/fixtures/legacy-shop-static')
+// 仅测试负向验证用：覆盖内置样本目录路径，默认未设置时无行为变化
+const EFFECTIVE_BUNDLED_LEGACY_DIR = process.env.LEGACY_BUNDLED_DIR_OVERRIDE?.trim()
+  ? resolve(rootDir, process.env.LEGACY_BUNDLED_DIR_OVERRIDE.trim())
+  : BUNDLED_LEGACY_DIR
 
 function resolveLegacyStaticDir() {
   const override = process.env.LEGACY_SHOP_DIR?.trim()
-  if (!override) return BUNDLED_LEGACY_DIR
+  if (!override) return EFFECTIVE_BUNDLED_LEGACY_DIR
   const candidate = isAbsolute(override) ? override : resolve(rootDir, override)
   if (existsSync(resolve(candidate, 'about.vue'))) return candidate
   const nested = resolve(candidate, 'src/views/shop/static')
@@ -70,18 +73,16 @@ function resolveLegacyStaticDir() {
   throw new Error(`LEGACY_SHOP_DIR 指定的旧站静态目录不存在: ${candidate}`)
 }
 
-// 读取旧站静态源码：内置样本或外部来源统一为 CRLF 计量形式，
-// 并逐份核对固定提交 10733e0af12cd3d5d6d153ae0355d40d6abd74ac 的字节/SHA-256 指纹
+// 按来源读取旧站静态源码：内置目录严格按原始字节校验；外部目录允许纯 LF/CRLF 并统一为 CRLF 计量
 function readLegacyStatic(legacyDir, file) {
-  const buf = readFileSync(resolve(legacyDir, file))
-  const label = `${file} (${LEGACY_SOURCE_LABEL})`
-  const crlf = toLegacyCrlf(buf, label)
-  assertLegacyFingerprint(crlf, label, LEGACY_STATIC_FINGERPRINTS[file])
-  return crlf
+  if (legacyDir === EFFECTIVE_BUNDLED_LEGACY_DIR) {
+    return readBundledLegacyStatic(legacyDir, file)
+  }
+  return readExternalLegacyStatic(legacyDir, file, LEGACY_SOURCE_LABEL)
 }
 
 const LEGACY_DIR = resolveLegacyStaticDir()
-const LEGACY_SOURCE_LABEL = LEGACY_DIR === BUNDLED_LEGACY_DIR
+const LEGACY_SOURCE_LABEL = LEGACY_DIR === EFFECTIVE_BUNDLED_LEGACY_DIR
   ? 'bundled-fixture'
   : `LEGACY_SHOP_DIR (${LEGACY_DIR})`
 const PC_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0 Safari/537.36'
@@ -176,15 +177,6 @@ test('B1.4 内容与结构：About/Contact 逐字对齐旧站源码指纹、标�
   const formLegacy = readLegacyStatic(LEGACY_DIR, 'components/messageForm.vue')
   const formWrapLegacy = readLegacyStatic(LEGACY_DIR, 'components/messageFormWrap.vue')
 
-  // 只读旧站源码字节数 + SHA256 指纹（固定提交 10733e0af12cd3d5d6d153ae0355d40d6abd74ac 的 CRLF 计量形式，表单组件指纹保持不变）
-  for (const [buf, file] of [
-    [aboutLegacy, 'about.vue'],
-    [contactLegacy, 'contactUs.vue'],
-    [formLegacy, 'components/messageForm.vue'],
-    [formWrapLegacy, 'components/messageFormWrap.vue'],
-  ]) {
-    assertLegacyFingerprint(buf, file, LEGACY_STATIC_FINGERPRINTS[file])
-  }
   const aboutText = normalizeText(aboutLegacy.toString('utf8'))
   const nuxtAbout = readFileSync(resolve(rootDir, 'pages/about-medwish.vue'), 'utf8')
   const nuxtAboutText = normalizeText(nuxtAbout)
