@@ -20,11 +20,7 @@ import {
   normalizeBrowserSnapshot,
 } from './helpers/head-contract.mjs'
 import { PAGE_TYPE_COUNTS } from './helpers/head-fixtures.mjs'
-import {
-  LEGACY_STATIC_FINGERPRINTS,
-  readBundledLegacyStatic,
-  readExternalLegacyStatic,
-} from './helpers/legacy-static-fingerprints.mjs'
+import { readLegacyStaticSource } from './helpers/legacy-static-fingerprints.mjs'
 import { STATIC_PAGE_DESCRIPTIONS } from '../node_modules/.cache/medwish-tests/static-pages-seo.mjs'
 import { useDialogStore } from '../node_modules/.cache/medwish-tests/dialog-store.mjs'
 
@@ -41,33 +37,17 @@ const getNuxtAppExpr = `(() => {
 
 const BUNDLED_LEGACY_DIR = resolve(rootDir, 'tests/fixtures/legacy-shop-static')
 // 仅测试负向验证用：覆盖内置样本目录路径，默认未设置时无行为变化
-const EFFECTIVE_BUNDLED_LEGACY_DIR = process.env.LEGACY_BUNDLED_DIR_OVERRIDE?.trim()
-  ? resolve(rootDir, process.env.LEGACY_BUNDLED_DIR_OVERRIDE.trim())
-  : BUNDLED_LEGACY_DIR
-
-function resolveLegacyStaticDir() {
-  const override = process.env.LEGACY_SHOP_DIR?.trim()
-  if (!override) return EFFECTIVE_BUNDLED_LEGACY_DIR
-  const candidate = isAbsolute(override) ? override : resolve(rootDir, override)
-  if (existsSync(resolve(candidate, 'privacyPolicy.vue'))) return candidate
-  const nested = resolve(candidate, 'src/views/shop/static')
-  if (existsSync(resolve(nested, 'privacyPolicy.vue'))) return nested
-  // 显式指定的来源缺失必须报错，不得退回内置样本
-  throw new Error(`LEGACY_SHOP_DIR 指定的旧站静态目录不存在: ${candidate}`)
-}
+const LEGACY_BUNDLED_DIR_OVERRIDE = process.env.LEGACY_BUNDLED_DIR_OVERRIDE?.trim() || undefined
 
 // 按来源读取旧站静态源码：内置目录严格按原始字节校验；外部目录允许纯 LF/CRLF 并统一为 CRLF 计量
-function readLegacyStatic(legacyDir, file) {
-  if (legacyDir === EFFECTIVE_BUNDLED_LEGACY_DIR) {
-    return readBundledLegacyStatic(legacyDir, file)
-  }
-  return readExternalLegacyStatic(legacyDir, file, LEGACY_SOURCE_LABEL)
+function readLegacyStatic(legacyDirIgnored, file) {
+  return readLegacyStaticSource({
+    rootDir,
+    bundledDir: BUNDLED_LEGACY_DIR,
+    overrideDir: LEGACY_BUNDLED_DIR_OVERRIDE,
+    file,
+  })
 }
-
-const LEGACY_DIR = resolveLegacyStaticDir()
-const LEGACY_SOURCE_LABEL = LEGACY_DIR === EFFECTIVE_BUNDLED_LEGACY_DIR
-  ? 'bundled-fixture'
-  : `LEGACY_SHOP_DIR (${LEGACY_DIR})`
 
 const POLICY_PAGES = [
   {
@@ -339,10 +319,10 @@ function expectedIndexableHead(site, path, title, description) {
 test('B1.2 静态页内容对照：7 个 Nuxt 页面正文/标题/列表/表格与旧站逐字一致', async (t) => {
   const outDir = await buildTsModules()
   assert.ok(outDir.includes('medwish-tests'))
-  t.diagnostic(`Legacy source: ${LEGACY_SOURCE_LABEL}`)
+  t.diagnostic(`Legacy source: bundled-fixture / LEGACY_SHOP_DIR per sameLegacyDir`)
 
   for (const p of POLICY_PAGES) {
-    const legacyRaw = readLegacyStatic(LEGACY_DIR, p.legacyFile).toString('utf8')
+    const legacyRaw = readLegacyStatic(null, p.legacyFile).toString('utf8')
     const nuxtRaw = readFileSync(resolve(rootDir, 'pages', `${p.slug}.vue`), 'utf8')
 
     // 行数与 UTF-8 字节数指纹断言：源文件或基准快照发生任何非预期改动时立即失败

@@ -21,11 +21,7 @@ import {
   normalizeBrowserSnapshot,
 } from './helpers/head-contract.mjs'
 import { PAGE_TYPE_COUNTS } from './helpers/head-fixtures.mjs'
-import {
-  LEGACY_STATIC_FINGERPRINTS,
-  readBundledLegacyStatic,
-  readExternalLegacyStatic,
-} from './helpers/legacy-static-fingerprints.mjs'
+import { readLegacyStaticSource } from './helpers/legacy-static-fingerprints.mjs'
 
 const chromePath = findChrome()
 const rootDir = resolve(import.meta.dirname, '..')
@@ -58,33 +54,17 @@ const getNuxtAppExpr = `(() => {
 
 const BUNDLED_LEGACY_DIR = resolve(rootDir, 'tests/fixtures/legacy-shop-static')
 // 仅测试负向验证用：覆盖内置样本目录路径，默认未设置时无行为变化
-const EFFECTIVE_BUNDLED_LEGACY_DIR = process.env.LEGACY_BUNDLED_DIR_OVERRIDE?.trim()
-  ? resolve(rootDir, process.env.LEGACY_BUNDLED_DIR_OVERRIDE.trim())
-  : BUNDLED_LEGACY_DIR
-
-function resolveLegacyStaticDir() {
-  const override = process.env.LEGACY_SHOP_DIR?.trim()
-  if (!override) return EFFECTIVE_BUNDLED_LEGACY_DIR
-  const candidate = isAbsolute(override) ? override : resolve(rootDir, override)
-  if (existsSync(resolve(candidate, 'about.vue'))) return candidate
-  const nested = resolve(candidate, 'src/views/shop/static')
-  if (existsSync(resolve(nested, 'about.vue'))) return nested
-  // 显式指定的来源缺失必须报错，不得退回内置样本
-  throw new Error(`LEGACY_SHOP_DIR 指定的旧站静态目录不存在: ${candidate}`)
-}
+const LEGACY_BUNDLED_DIR_OVERRIDE = process.env.LEGACY_BUNDLED_DIR_OVERRIDE?.trim() || undefined
 
 // 按来源读取旧站静态源码：内置目录严格按原始字节校验；外部目录允许纯 LF/CRLF 并统一为 CRLF 计量
-function readLegacyStatic(legacyDir, file) {
-  if (legacyDir === EFFECTIVE_BUNDLED_LEGACY_DIR) {
-    return readBundledLegacyStatic(legacyDir, file)
-  }
-  return readExternalLegacyStatic(legacyDir, file, LEGACY_SOURCE_LABEL)
+function readLegacyStatic(legacyDirIgnored, file) {
+  return readLegacyStaticSource({
+    rootDir,
+    bundledDir: BUNDLED_LEGACY_DIR,
+    overrideDir: LEGACY_BUNDLED_DIR_OVERRIDE,
+    file,
+  })
 }
-
-const LEGACY_DIR = resolveLegacyStaticDir()
-const LEGACY_SOURCE_LABEL = LEGACY_DIR === EFFECTIVE_BUNDLED_LEGACY_DIR
-  ? 'bundled-fixture'
-  : `LEGACY_SHOP_DIR (${LEGACY_DIR})`
 const PC_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0 Safari/537.36'
 const H5_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'
 
@@ -172,10 +152,10 @@ function normalizeText(text) {
 
 test('B1.4 内容与结构：About/Contact 逐字对齐旧站源码指纹、标题、段落、链接、表单字段顺序与纯函数校验', async () => {
   await buildTsModules()
-  const aboutLegacy = readLegacyStatic(LEGACY_DIR, 'about.vue')
-  const contactLegacy = readLegacyStatic(LEGACY_DIR, 'contactUs.vue')
-  const formLegacy = readLegacyStatic(LEGACY_DIR, 'components/messageForm.vue')
-  const formWrapLegacy = readLegacyStatic(LEGACY_DIR, 'components/messageFormWrap.vue')
+  const aboutLegacy = readLegacyStatic(null, 'about.vue')
+  const contactLegacy = readLegacyStatic(null, 'contactUs.vue')
+  const formLegacy = readLegacyStatic(null, 'components/messageForm.vue')
+  const formWrapLegacy = readLegacyStatic(null, 'components/messageFormWrap.vue')
 
   const aboutText = normalizeText(aboutLegacy.toString('utf8'))
   const nuxtAbout = readFileSync(resolve(rootDir, 'pages/about-medwish.vue'), 'utf8')

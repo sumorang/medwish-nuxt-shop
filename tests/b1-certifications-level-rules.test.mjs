@@ -20,11 +20,7 @@ import {
   normalizeBrowserSnapshot,
 } from './helpers/head-contract.mjs'
 import { PAGE_TYPE_COUNTS } from './helpers/head-fixtures.mjs'
-import {
-  LEGACY_STATIC_FINGERPRINTS,
-  readBundledLegacyStatic,
-  readExternalLegacyStatic,
-} from './helpers/legacy-static-fingerprints.mjs'
+import { readLegacyStaticSource } from './helpers/legacy-static-fingerprints.mjs'
 import {
   STATIC_PAGE_DESCRIPTIONS,
   STATIC_PAGE_JSONLD_NAMES,
@@ -42,33 +38,17 @@ const getNuxtAppExpr = `(() => {
 
 const BUNDLED_LEGACY_DIR = resolve(rootDir, 'tests/fixtures/legacy-shop-static')
 // 仅测试负向验证用：覆盖内置样本目录路径，默认未设置时无行为变化
-const EFFECTIVE_BUNDLED_LEGACY_DIR = process.env.LEGACY_BUNDLED_DIR_OVERRIDE?.trim()
-  ? resolve(rootDir, process.env.LEGACY_BUNDLED_DIR_OVERRIDE.trim())
-  : BUNDLED_LEGACY_DIR
-
-function resolveLegacyStaticDir() {
-  const override = process.env.LEGACY_SHOP_DIR?.trim()
-  if (!override) return EFFECTIVE_BUNDLED_LEGACY_DIR
-  const candidate = isAbsolute(override) ? override : resolve(rootDir, override)
-  if (existsSync(resolve(candidate, 'certifications.vue'))) return candidate
-  const nested = resolve(candidate, 'src/views/shop/static')
-  if (existsSync(resolve(nested, 'certifications.vue'))) return nested
-  // 显式指定的来源缺失必须报错，不得退回内置样本
-  throw new Error(`LEGACY_SHOP_DIR 指定的旧站静态目录不存在: ${candidate}`)
-}
+const LEGACY_BUNDLED_DIR_OVERRIDE = process.env.LEGACY_BUNDLED_DIR_OVERRIDE?.trim() || undefined
 
 // 按来源读取旧站静态源码：内置目录严格按原始字节校验；外部目录允许纯 LF/CRLF 并统一为 CRLF 计量
-function readLegacyStatic(legacyDir, file) {
-  if (legacyDir === EFFECTIVE_BUNDLED_LEGACY_DIR) {
-    return readBundledLegacyStatic(legacyDir, file)
-  }
-  return readExternalLegacyStatic(legacyDir, file, LEGACY_SOURCE_LABEL)
+function readLegacyStatic(legacyDirIgnored, file) {
+  return readLegacyStaticSource({
+    rootDir,
+    bundledDir: BUNDLED_LEGACY_DIR,
+    overrideDir: LEGACY_BUNDLED_DIR_OVERRIDE,
+    file,
+  })
 }
-
-const LEGACY_DIR = resolveLegacyStaticDir()
-const LEGACY_SOURCE_LABEL = LEGACY_DIR === EFFECTIVE_BUNDLED_LEGACY_DIR
-  ? 'bundled-fixture'
-  : `LEGACY_SHOP_DIR (${LEGACY_DIR})`
 
 const decodeEntities = (text) => text
   .replace(/&amp;/g, '&')
@@ -165,9 +145,9 @@ function expectedIndexableHead(site, path, title, description) {
 test('B1.3 Certifications 内容对照：正文/标题/4 个认证卡片/联系方式/scoped CSS 与旧站逐项一致', async (t) => {
   const outDir = await buildTsModules()
   assert.ok(outDir.includes('medwish-tests'))
-  t.diagnostic(`Legacy source: ${LEGACY_SOURCE_LABEL}`)
+  t.diagnostic(`Legacy source: bundled-fixture / LEGACY_SHOP_DIR per sameLegacyDir`)
 
-  const legacyRaw = readLegacyStatic(LEGACY_DIR, 'certifications.vue').toString('utf8')
+  const legacyRaw = readLegacyStatic(null, 'certifications.vue').toString('utf8')
   const nuxtRaw = readFileSync(resolve(rootDir, 'pages/certifications.vue'), 'utf8')
 
   assert.equal(legacyRaw.split(/\r?\n/).length, 343, '旧站 certifications.vue 行数指纹')
@@ -201,7 +181,7 @@ test('B1.3 Certifications 内容对照：正文/标题/4 个认证卡片/联系�
 })
 
 test('B1.3 Level Rules 内容对照：Hero/1~5 星门槛/表格行列/积分获取/兑换/有效期/条款与旧站逐项一致', () => {
-  const legacyRaw = readLegacyStatic(LEGACY_DIR, 'levelRules.vue').toString('utf8')
+  const legacyRaw = readLegacyStatic(null, 'levelRules.vue').toString('utf8')
   const nuxtRaw = readFileSync(resolve(rootDir, 'pages/level-rules.vue'), 'utf8')
 
   assert.equal(legacyRaw.split(/\r?\n/).length, 628, '旧站 levelRules.vue 行数指纹')
@@ -291,7 +271,7 @@ test('B1.3 Level Rules 内容对照：Hero/1~5 星门槛/表格行列/积分获�
 })
 
 test('B1.3 Level Rules 全量旧站类名覆盖核对：每个 UnoCSS 原子类均有 scoped CSS 等价物或源码依据', (t) => {
-  const legacyRaw = readLegacyStatic(LEGACY_DIR, 'levelRules.vue').toString('utf8')
+  const legacyRaw = readLegacyStatic(null, 'levelRules.vue').toString('utf8')
   const nuxtRaw = readFileSync(resolve(rootDir, 'pages/level-rules.vue'), 'utf8')
   const nuxtCss = nuxtRaw.slice(nuxtRaw.indexOf('<style scoped>') + '<style scoped>'.length, nuxtRaw.lastIndexOf('</style>'))
   const nuxtMain = extractLevelRulesMain(nuxtRaw)

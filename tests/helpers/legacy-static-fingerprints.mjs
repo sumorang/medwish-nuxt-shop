@@ -1,15 +1,11 @@
-// B1-SNAPSHOT-01(-R1)：旧站静态源码快照的字节与换行指纹校验。
-// 内置样本严格按原始字节校验，校验前不解码、不转换换行：
-//   内置目录直接对读取到的原始 Buffer 校验长度和 SHA-256，任何字节变化（包括纯 LF 化）都会失败。
-// 外部 LEGACY_SHOP_DIR 只接受两种精确形式：
-//   1) 固定 Git 原文 LF（git cat-file blob / *nix 检出）
-//   2) 同一原文的 Windows 检出 CRLF（core.autocrlf=true 检出）
-// 混合换行（孤立 CR 或 LF 与 CRLF 混排）一律视为被改写，直接报错。
-// 指纹计量沿用内置样本的 CRLF 约定（.gitattributes 对该目录 -text）。
+﻿// B1-SNAPSHOT-01(-R2)：统一旧站静态源码来源识别。
+// 同一实际目录（内置默认、测试覆盖、独立外部）无论路径写法如何，识别结果必须一致：
+//   按文件系统实际语义（realpath + 规范化）比较存在的目录，不做字符串全等，也不无条件转小写。
+// 内置样本严格按原始字节校验；外部目录仅接受精确 LF 或 CRLF，混合换行直接报错。
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { isAbsolute, resolve } from 'node:path'
 
 export const LEGACY_STATIC_EOL = 'CRLF'
 
@@ -59,8 +55,38 @@ export function assertLegacyFingerprint(buf, label, { bytes, sha256 }) {
   assert.equal(actualSha256, sha256, `${label} SHA256 指纹不一致（实际 ${actualSha256}）`)
 }
 
+// 文件系统实际语义的路径身份：realpath（解析符号链接/8.3/大小写差异）后再规范化分隔符。
+// 仅用于判断“是否同一实际目录”，不做无条件小写。
+export function sameLegacyDir(a, b) {
+  if (a === b) return true
+  let ra
+  let rb
+  try {
+    ra = realpathSync.native(a)
+  } catch {
+    return false
+  }
+  try {
+    rb = realpathSync.native(b)
+  } catch {
+    return false
+  }
+  const na = ra.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const nb = rb.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  return na === nb
+}
+
+// 按存在性解析候选目录（原规则：目录本身含静态文件，或为其下 src/views/shop/static）。
+// 显式指定但缺失时抛错，绝不退回内置样本。
+export function resolveLegacyCandidateDir(rootDir, override) {
+  const candidate = isAbsolute(override) ? override : resolve(rootDir, override)
+  if (existsSync(resolve(candidate, 'about.vue'))) return candidate
+  const nested = resolve(candidate, 'src/views/shop/static')
+  if (existsSync(resolve(nested, 'about.vue'))) return nested
+  throw new Error(`LEGACY_SHOP_DIR 指定的旧站静态目录不存在: ${candidate}`)
+}
+
 // 内置样本严格按原始字节校验：不解码、不转换换行。
-// 即使显式指定的目录解析为内置目录，也按内置规则处理。
 export function readBundledLegacyStatic(bundledDir, file) {
   const buf = readFileSync(resolve(bundledDir, file))
   const label = `${file} (bundled-fixture)`
@@ -69,11 +95,35 @@ export function readBundledLegacyStatic(bundledDir, file) {
 }
 
 // 外部旧站目录读取：纯 LF 或纯 CRLF，统一为 CRLF 计量后校验指纹。
-// 显式指定的来源缺失必须报错，不得退回内置样本。
 export function readExternalLegacyStatic(externalDir, file, sourceLabel) {
   const buf = readFileSync(resolve(externalDir, file))
   const label = `${file} (${sourceLabel})`
   const crlf = toLegacyCrlf(buf, label)
   assertLegacyFingerprint(crlf, label, LEGACY_STATIC_FINGERPRINTS[file])
   return crlf
+}
+
+// 集中来源识别并读取：默认内置、测试覆盖、独立外部。
+// 同一实际目录无论路径写法（末尾分隔符、\.、正/反斜杠、Windows 大小写）都按内置规则处理。
+export function readLegacyStaticSource({ rootDir, bundledDir, overrideDir, file }) {
+  let dir = bundledDir
+  let kind = 'bundled'
+  if (overrideDir?.trim()) {
+    dir = resolve(rootDir, overrideDir.trim())
+    kind = 'override'
+  }
+  const external = process.env.LEGACY_SHOP_DIR?.trim()
+  if (external) {
+    dir = resolveLegacyCandidateDir(rootDir, external)
+    kind = 'external'
+  }
+  // 覆盖目录与默认内置指向同一实际目录时，仍按内置规则识别
+  const isBundledLike = sameLegacyDir(dir, bundledDir)
+  if (isBundledLike) {
+    return readBundledLegacyStatic(dir, file)
+  }
+  const label = kind === 'external'
+    ? `LEGACY_SHOP_DIR (${dir})`
+    : `LEGACY_BUNDLED_DIR_OVERRIDE (${dir})`
+  return readExternalLegacyStatic(dir, file, label)
 }
