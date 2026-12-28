@@ -21,7 +21,7 @@ import {
   normalizeBrowserSnapshot,
 } from './helpers/head-contract.mjs'
 import { PAGE_TYPE_COUNTS } from './helpers/head-fixtures.mjs'
-import { readLegacyStaticSource } from './helpers/legacy-static-fingerprints.mjs'
+import { readLegacyStaticSource, resolveLegacySourceKind } from './helpers/legacy-static-fingerprints.mjs'
 
 const chromePath = findChrome()
 const rootDir = resolve(import.meta.dirname, '..')
@@ -56,7 +56,13 @@ const BUNDLED_LEGACY_DIR = resolve(rootDir, 'tests/fixtures/legacy-shop-static')
 // 仅测试负向验证用：覆盖内置样本目录路径，默认未设置时无行为变化
 const LEGACY_BUNDLED_DIR_OVERRIDE = process.env.LEGACY_BUNDLED_DIR_OVERRIDE?.trim() || undefined
 
-// 按来源读取旧站静态源码：内置目录严格按原始字节校验；外部目录允许纯 LF/CRLF 并统一为 CRLF 计量
+// 按来源读取旧站静态源码：内置/覆盖目录严格按原始字节校验；外部目录允许纯 LF/CRLF 并统一为 CRLF 计量
+const LEGACY_SOURCE_KIND = resolveLegacySourceKind({
+  rootDir,
+  bundledDir: BUNDLED_LEGACY_DIR,
+  overrideDir: LEGACY_BUNDLED_DIR_OVERRIDE,
+})
+
 function readLegacyStatic(legacyDirIgnored, file) {
   return readLegacyStaticSource({
     rootDir,
@@ -150,7 +156,8 @@ function normalizeText(text) {
   return decodeEntities(text).replace(/\s+/g, ' ').trim()
 }
 
-test('B1.4 内容与结构：About/Contact 逐字对齐旧站源码指纹、标题、段落、链接、表单字段顺序与纯函数校验', async () => {
+test('B1.4 内容与结构：About/Contact 逐字对齐旧站源码指纹、标题、段落、链接、表单字段顺序与纯函数校验', async (t) => {
+  t.diagnostic(`Legacy source kind: ${LEGACY_SOURCE_KIND}`)
   await buildTsModules()
   const aboutLegacy = readLegacyStatic(null, 'about.vue')
   const contactLegacy = readLegacyStatic(null, 'contactUs.vue')

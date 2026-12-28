@@ -20,7 +20,7 @@ import {
   normalizeBrowserSnapshot,
 } from './helpers/head-contract.mjs'
 import { PAGE_TYPE_COUNTS } from './helpers/head-fixtures.mjs'
-import { readLegacyStaticSource } from './helpers/legacy-static-fingerprints.mjs'
+import { readLegacyStaticSource, resolveLegacySourceKind } from './helpers/legacy-static-fingerprints.mjs'
 import {
   STATIC_PAGE_DESCRIPTIONS,
   STATIC_PAGE_JSONLD_NAMES,
@@ -40,7 +40,13 @@ const BUNDLED_LEGACY_DIR = resolve(rootDir, 'tests/fixtures/legacy-shop-static')
 // 仅测试负向验证用：覆盖内置样本目录路径，默认未设置时无行为变化
 const LEGACY_BUNDLED_DIR_OVERRIDE = process.env.LEGACY_BUNDLED_DIR_OVERRIDE?.trim() || undefined
 
-// 按来源读取旧站静态源码：内置目录严格按原始字节校验；外部目录允许纯 LF/CRLF 并统一为 CRLF 计量
+// 按来源读取旧站静态源码：内置/覆盖目录严格按原始字节校验；外部目录允许纯 LF/CRLF 并统一为 CRLF 计量
+const LEGACY_SOURCE_KIND = resolveLegacySourceKind({
+  rootDir,
+  bundledDir: BUNDLED_LEGACY_DIR,
+  overrideDir: LEGACY_BUNDLED_DIR_OVERRIDE,
+})
+
 function readLegacyStatic(legacyDirIgnored, file) {
   return readLegacyStaticSource({
     rootDir,
@@ -145,7 +151,7 @@ function expectedIndexableHead(site, path, title, description) {
 test('B1.3 Certifications 内容对照：正文/标题/4 个认证卡片/联系方式/scoped CSS 与旧站逐项一致', async (t) => {
   const outDir = await buildTsModules()
   assert.ok(outDir.includes('medwish-tests'))
-  t.diagnostic(`Legacy source: bundled-fixture / LEGACY_SHOP_DIR per sameLegacyDir`)
+  t.diagnostic(`Legacy source kind: ${LEGACY_SOURCE_KIND}`)
 
   const legacyRaw = readLegacyStatic(null, 'certifications.vue').toString('utf8')
   const nuxtRaw = readFileSync(resolve(rootDir, 'pages/certifications.vue'), 'utf8')

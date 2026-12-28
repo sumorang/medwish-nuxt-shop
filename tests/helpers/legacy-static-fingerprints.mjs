@@ -55,8 +55,8 @@ export function assertLegacyFingerprint(buf, label, { bytes, sha256 }) {
   assert.equal(actualSha256, sha256, `${label} SHA256 指纹不一致（实际 ${actualSha256}）`)
 }
 
-// 文件系统实际语义的路径身份：realpath（解析符号链接/8.3/大小写差异）后再规范化分隔符。
-// 仅用于判断“是否同一实际目录”，不做无条件小写。
+// 文件系统实际语义的路径身份：以 realpath 解析结果为准（Windows 下同目录不同写法
+// 会被解析到同一实际路径；区分大小写的文件系统上不同目录保持独立）。不做无条件小写。
 export function sameLegacyDir(a, b) {
   if (a === b) return true
   let ra
@@ -71,9 +71,7 @@ export function sameLegacyDir(a, b) {
   } catch {
     return false
   }
-  const na = ra.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-  const nb = rb.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-  return na === nb
+  return ra === rb
 }
 
 // 按存在性解析候选目录（原规则：目录本身含静态文件，或为其下 src/views/shop/static）。
@@ -86,10 +84,10 @@ export function resolveLegacyCandidateDir(rootDir, override) {
   throw new Error(`LEGACY_SHOP_DIR 指定的旧站静态目录不存在: ${candidate}`)
 }
 
-// 内置样本严格按原始字节校验：不解码、不转换换行。
-export function readBundledLegacyStatic(bundledDir, file) {
+// 内置/覆盖样本严格按原始字节校验：不解码、不转换换行。label 标记实际身份。
+export function readBundledLegacyStatic(bundledDir, file, kind = 'bundled') {
   const buf = readFileSync(resolve(bundledDir, file))
-  const label = `${file} (bundled-fixture)`
+  const label = `${file} (${kind})`
   assertLegacyFingerprint(buf, label, LEGACY_STATIC_FINGERPRINTS[file])
   return buf
 }
@@ -103,27 +101,42 @@ export function readExternalLegacyStatic(externalDir, file, sourceLabel) {
   return crlf
 }
 
-// 集中来源识别并读取：默认内置、测试覆盖、独立外部。
-// 同一实际目录无论路径写法（末尾分隔符、\.、正/反斜杠、Windows 大小写）都按内置规则处理。
+// 集中来源识别并读取：唯一判定规则为 —— 先按 E > O > B 选读取目录 D，
+// 再独立判定 D 的实际身份（bundled / override / external），读取、错误与诊断共用该结果。
 export function readLegacyStaticSource({ rootDir, bundledDir, overrideDir, file }) {
-  let dir = bundledDir
-  let kind = 'bundled'
-  if (overrideDir?.trim()) {
-    dir = resolve(rootDir, overrideDir.trim())
-    kind = 'override'
-  }
+  // 保留原始 B 与解析后的 O
+  const B = bundledDir
+  const O = overrideDir?.trim() ? resolve(rootDir, overrideDir.trim()) : null
+  // 选 D：E 优先，其次 O，最后 B；E 显式指定但缺失/缺文件必须报错，绝不退回内置
+  let D = B
   const external = process.env.LEGACY_SHOP_DIR?.trim()
   if (external) {
-    dir = resolveLegacyCandidateDir(rootDir, external)
-    kind = 'external'
+    D = resolveLegacyCandidateDir(rootDir, external)
+  } else if (O) {
+    D = O
   }
-  // 覆盖目录与默认内置指向同一实际目录时，仍按内置规则识别
-  const isBundledLike = sameLegacyDir(dir, bundledDir)
-  if (isBundledLike) {
-    return readBundledLegacyStatic(dir, file)
+  // 独立判定身份：依次比较 D 与 B、D 与 O
+  if (sameLegacyDir(D, B)) {
+    return readBundledLegacyStatic(D, file, 'bundled')
   }
-  const label = kind === 'external'
-    ? `LEGACY_SHOP_DIR (${dir})`
-    : `LEGACY_BUNDLED_DIR_OVERRIDE (${dir})`
-  return readExternalLegacyStatic(dir, file, label)
+  if (O && sameLegacyDir(D, O)) {
+    return readBundledLegacyStatic(D, file, 'override')
+  }
+  return readExternalLegacyStatic(D, file, 'external')
+}
+
+// 返回本次实际选择的来源身份（bundled / override / external），供诊断使用。
+export function resolveLegacySourceKind({ rootDir, bundledDir, overrideDir }) {
+  const B = bundledDir
+  const O = overrideDir?.trim() ? resolve(rootDir, overrideDir.trim()) : null
+  let D = B
+  const external = process.env.LEGACY_SHOP_DIR?.trim()
+  if (external) {
+    D = resolveLegacyCandidateDir(rootDir, external)
+  } else if (O) {
+    D = O
+  }
+  if (sameLegacyDir(D, B)) return 'bundled'
+  if (O && sameLegacyDir(D, O)) return 'override'
+  return 'external'
 }
