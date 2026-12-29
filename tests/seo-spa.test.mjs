@@ -322,55 +322,346 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
     await t.test('C6. 异步 chunk 加载失败中断导航：rejection 瞬间 URL 与 12 类 Head 保持原页面状态，无半更新', async (st) => {
       const siteOnlyChunkFile = findPageChunkFile('site-only')
       assert.ok(siteOnlyChunkFile, 'C6 must locate site-only page chunk in .output')
+      const t0 = Date.now()
+      const relMs = () => Date.now() - t0
+      const sanitizeUrlPath = (rawUrl) => {
+        try {
+          const u = new URL(String(rawUrl || ''))
+          return `${u.pathname}${u.search}`
+        } catch {
+          return String(rawUrl || '')
+        }
+      }
+
+      const createC6ChunkFaultController = ({ targetChunkFile, send }) => {
+        let armed = false
+        let faultConsumed = false
+        let expectedMainFrameId = null
+        let matchedCount = 0
+        let preArmContinuedCount = 0
+        let failedCount = 0
+        let failedConfirmedCount = 0
+        let continuedCount = 0
+        let continuedConfirmedCount = 0
+        const handledRequestIds = new Set()
+        const pendingCommands = []
+        const commandErrors = []
+        const events = []
+
+        const isTargetChunkUrl = (rawUrl) => {
+          const pathOnly = sanitizeUrlPath(rawUrl).split('?')[0]
+          return pathOnly.endsWith(`/_nuxt/${targetChunkFile}`)
+        }
+
+        const isPrefetchRequest = (params) => {
+          const headers = params?.request?.headers || {}
+          const purpose = String(headers.Purpose || headers.purpose || headers['Sec-Purpose'] || headers['sec-purpose'] || '').toLowerCase()
+          return purpose.includes('prefetch')
+        }
+
+        const isEligibleTargetRequest = (params) => {
+          if (!isTargetChunkUrl(params?.request?.url)) return false
+          if (isPrefetchRequest(params)) return false
+          if (params?.resourceType && params.resourceType !== 'Script') return false
+          if (expectedMainFrameId && params?.frameId && params.frameId !== expectedMainFrameId) return false
+          return true
+        }
+
+        const onRequestPaused = (params) => {
+          const reqId = params?.requestId
+          if (!reqId || handledRequestIds.has(reqId)) return
+          handledRequestIds.add(reqId)
+
+          const urlPath = sanitizeUrlPath(params?.request?.url)
+          const matchesUrl = isTargetChunkUrl(params?.request?.url)
+          const eligible = isEligibleTargetRequest(params)
+          let command
+          let payload
+          let phase
+
+          // 关键：在发出任何异步 CDP 命令前同步消费故障标记，杜绝并发/竞态双注入
+          if (armed && !faultConsumed && eligible) {
+            faultConsumed = true
+            matchedCount += 1
+            failedCount += 1
+            phase = 'inject-fault'
+            command = 'Fetch.failRequest'
+            payload = { requestId: reqId, errorReason: 'Failed' }
+          } else {
+            if (matchesUrl) {
+              matchedCount += 1
+              if (!armed) preArmContinuedCount += 1
+            }
+            continuedCount += 1
+            phase = !armed
+              ? 'pre-arm-continue'
+              : (faultConsumed ? 'post-fault-continue' : 'non-target-continue')
+            command = 'Fetch.continueRequest'
+            payload = { requestId: reqId }
+          }
+
+          const ev = {
+            tMs: relMs(),
+            requestId: reqId,
+            phase,
+            command,
+            resourceType: params?.resourceType ?? 'unknown',
+            frameId: params?.frameId ?? 'unknown',
+            urlPath,
+            confirmed: false,
+            error: null
+          }
+          events.push(ev)
+
+          const p = Promise.resolve()
+            .then(() => send(command, payload))
+            .then(() => {
+              ev.confirmed = true
+              if (command === 'Fetch.failRequest') failedConfirmedCount += 1
+              else continuedConfirmedCount += 1
+            })
+            .catch((err) => {
+              const msg = err?.message || String(err)
+              ev.error = msg
+              commandErrors.push({ command, requestId: reqId, phase, urlPath, error: msg })
+            })
+          pendingCommands.push(p)
+        }
+
+        const settlePendingCommands = async (timeoutMs = 3000) => {
+          if (pendingCommands.length === 0) return
+          const snapshot = [...pendingCommands]
+          await Promise.race([
+            Promise.allSettled(snapshot),
+            new Promise((r) => setTimeout(r, timeoutMs))
+          ])
+        }
+
+        const getStats = () => ({
+          armed,
+          faultConsumed,
+          expectedMainFrameId,
+          matchedCount,
+          preArmContinuedCount,
+          failedCount,
+          failedConfirmedCount,
+          continuedCount,
+          continuedConfirmedCount,
+          commandErrors: [...commandErrors],
+          events: [...events]
+        })
+
+        const assertSingleInjectionSucceeded = async (label) => {
+          await settlePendingCommands()
+          const s = getStats()
+          if (s.commandErrors.length > 0) {
+            const first = s.commandErrors[0]
+            assert.fail(`${label}: CDP ${first.command} failed (requestId=${first.requestId}, phase=${first.phase}): ${first.error}; stats=${JSON.stringify(s)}`)
+          }
+          assert.equal(s.failedCount, 1, `${label}: expected exactly 1 target chunk fault injection, got ${s.failedCount}; stats=${JSON.stringify(s)}`)
+          assert.equal(s.failedConfirmedCount, 1, `${label}: expected 1 confirmed Fetch.failRequest, got ${s.failedConfirmedCount}; stats=${JSON.stringify(s)}`)
+          return s
+        }
+
+        const assertNoCommandErrors = async (label) => {
+          await settlePendingCommands()
+          const s = getStats()
+          if (s.commandErrors.length > 0) {
+            const first = s.commandErrors[0]
+            assert.fail(`${label}: CDP ${first.command} failed (requestId=${first.requestId}, phase=${first.phase}): ${first.error}; stats=${JSON.stringify(s)}`)
+          }
+          return s
+        }
+
+        return {
+          arm: (mainFrameId = null) => {
+            expectedMainFrameId = mainFrameId || null
+            armed = true
+          },
+          disarm: () => {
+            armed = false
+          },
+          onRequestPaused,
+          settlePendingCommands,
+          getStats,
+          assertSingleInjectionSucceeded,
+          assertNoCommandErrors
+        }
+      }
+
+      const verifyC6AutoReloadResult = (reloadedState, baseline, diagSummary) => {
+        assert.ok(reloadedState, `C6 auto-reload state missing; diag=${diagSummary}`)
+        assert.equal(reloadedState.pathname, '/site-only', `C6 auto-reload must land on /site-only, got ${JSON.stringify(reloadedState.pathname)}; diag=${diagSummary}`)
+        assert.ok(String(reloadedState.title || '').includes('仅 useSite'), `C6 auto-reload title mismatch: ${JSON.stringify(reloadedState.title)}; diag=${diagSummary}`)
+        assert.equal(reloadedState.hasSiteOnlyMarker, true, `C6 auto-reload must render real [data-testid="site-only-state"] marker; diag=${diagSummary}`)
+        assert.equal(reloadedState.interactiveReady, true, `C6 auto-reload new document must finish hydration (isHydrating=false); diag=${diagSummary}`)
+        assert.notEqual(reloadedState.timeOrigin, baseline.timeOrigin, `C6 automatic chunk-reload must perform a full document reload (timeOrigin unchanged=${reloadedState.timeOrigin}); diag=${diagSummary}`)
+        const baseLoaderId = baseline?.docState?.loaderId
+        assert.ok(typeof baseLoaderId === 'string' && baseLoaderId.length > 0, `C6 baseline main-frame loaderId must be valid; diag=${diagSummary}`)
+        assert.ok(
+          typeof reloadedState.loaderId === 'string' && reloadedState.loaderId.length > 0 && reloadedState.loaderId !== baseLoaderId,
+          `C6 auto-reload must switch main-frame loaderId (before=${JSON.stringify(baseLoaderId)}, after=${JSON.stringify(reloadedState.loaderId ?? null)}); diag=${diagSummary}`
+        )
+      }
+
       await browser.send('Network.enable')
       await browser.send('Network.setCacheDisabled', { cacheDisabled: true })
-      let failCount = 0
-      let failChunk = true
+      const controller = createC6ChunkFaultController({ targetChunkFile: siteOnlyChunkFile, send: browser.send })
+      const mainDocTimeline = []
+      const frameNavTimeline = []
+
       await browser.send('Fetch.enable', { patterns: [{ urlPattern: `*/_nuxt/${siteOnlyChunkFile}`, requestStage: 'Request' }] })
-      const offPaused = browser.onEvent('Fetch.requestPaused', (params) => {
-        failCount += 1
-        if (failChunk) {
-          browser.send('Fetch.failRequest', { requestId: params.requestId, errorReason: 'Failed' }).catch(() => {})
-        } else {
-          browser.send('Fetch.continueRequest', { requestId: params.requestId }).catch(() => {})
+      const offPaused = browser.onEvent('Fetch.requestPaused', controller.onRequestPaused)
+      const offReqSent = browser.onEvent('Network.requestWillBeSent', (params) => {
+        if (params?.type === 'Document') {
+          mainDocTimeline.push({ tMs: relMs(), ev: 'req', urlPath: sanitizeUrlPath(params.request?.url), frameId: params.frameId ?? 'unknown' })
         }
       })
+      const offResRecv = browser.onEvent('Network.responseReceived', (params) => {
+        if (params?.type === 'Document') {
+          mainDocTimeline.push({ tMs: relMs(), ev: 'res', status: params.response?.status ?? null, urlPath: sanitizeUrlPath(params.response?.url), frameId: params.frameId ?? 'unknown' })
+        }
+      })
+      const offFrameNav = browser.onEvent('Page.frameNavigated', (params) => {
+        if (!params?.frame?.parentId) {
+          frameNavTimeline.push({ tMs: relMs(), urlPath: sanitizeUrlPath(params.frame?.url), loaderId: params.frame?.loaderId ?? null })
+        }
+      })
+
+      let primaryError = null
+      let baseline = null
+      let navResult = null
       try {
         await browser.navigate('http://www.medwish.com/')
-        const baseline = await captureSpaBaseline(browser, proxy)
-        const before = await assertBrowserHead(browser, buildExpectedHead({ path: '/', routeKind: 'home' }), 'C6-before')
-        const navResult = await browser.evalInPage(`(async () => {
+        await browser.waitOrThrow(() => browser.evalInPage(`(() => {
           const app = ${getNuxtAppExpr};
+          return document.readyState === 'complete' && Boolean(app && app.isHydrating === false && app.$router?.currentRoute?.value?.name === 'index');
+        })()`), 'C6 home hydrated and interactive')
+        baseline = await captureSpaBaseline(browser, proxy)
+        assert.ok(typeof baseline.docState?.loaderId === 'string' && baseline.docState.loaderId.length > 0, 'C6 home baseline loaderId must be valid')
+        const before = await assertBrowserHead(browser, buildExpectedHead({ path: '/', routeKind: 'home' }), 'C6-before')
+
+        // 紧邻唯一一次 router.push('/site-only') 开启单次故障注入
+        controller.arm(baseline.docState.mainFrameId)
+        navResult = await browser.evalInPage(`(async () => {
+          const app = ${getNuxtAppExpr};
+          const readNuxtReloadMeta = () => {
+            try {
+              const raw = sessionStorage.getItem('nuxt:reload');
+              if (!raw) return null;
+              const parsed = JSON.parse(raw);
+              return { path: typeof parsed?.path === 'string' ? parsed.path : null, expired: typeof parsed?.expires === 'number' ? parsed.expires < Date.now() : null };
+            } catch {
+              return { parseError: true };
+            }
+          };
           try {
             await app.$router.push('/site-only');
-            return { rejected: false };
+            return { rejected: false, nuxtReload: readNuxtReloadMeta() };
           } catch (err) {
             return {
               rejected: true,
               message: String(err?.message ?? err),
               hrefNow: location.href,
               timeOrigin: performance.timeOrigin,
-              head: window.__snapshotHead('after-chunk-reject')
+              head: window.__snapshotHead('after-chunk-reject'),
+              nuxtReload: readNuxtReloadMeta()
             };
           }
         })()`)
-        assert.ok(failCount >= 1, 'C6 must intercept the target async chunk request')
+
+        await controller.assertSingleInjectionSucceeded('C6-reject')
         assert.equal(navResult.rejected, true, `C6 router.push must reject on failed chunk: ${JSON.stringify(navResult)}`)
         assert.equal(navResult.hrefNow, 'http://www.medwish.com/', 'C6 URL must stay on original page at chunk rejection')
         assert.equal(navResult.timeOrigin, baseline.timeOrigin, 'C6 timeOrigin must stay unchanged at chunk rejection')
         assert.deepEqual(normalizeBrowserSnapshot(navResult.head), before, 'C6 failed chunk rejection must not leave half-updated head')
 
-        // 首次失败已确认；解除拦截，让 Nuxt 默认 chunk-reload 自动整页重载能够成功拉取 chunk 并恢复目标页
-        failChunk = false
-        await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === '/site-only' && document.title.includes('仅 useSite') && Boolean(document.querySelector('#__nuxt')?.__vue_app__)`), 'C6 Nuxt auto chunk-reload settled')
-        const reloadedOrigin = await browser.readTimeOrigin()
-        assert.notEqual(reloadedOrigin, baseline.timeOrigin, 'Nuxt automatic chunk-reload performs a full document reload')
+        const readReloadedState = async () => {
+          const curDoc = browser.getDocState()
+          const pageSnap = await browser.evalInPage(`(() => {
+            const app = ${getNuxtAppExpr};
+            let nuxtReload = null;
+            try {
+              const raw = sessionStorage.getItem('nuxt:reload');
+              if (raw) {
+                const parsed = JSON.parse(raw);
+                nuxtReload = { path: typeof parsed?.path === 'string' ? parsed.path : null, expired: typeof parsed?.expires === 'number' ? parsed.expires < Date.now() : null };
+              }
+            } catch {}
+            return {
+              pathname: location.pathname,
+              title: document.title,
+              hasSiteOnlyMarker: Boolean(document.querySelector('[data-testid="site-only-state"]')),
+              interactiveReady: Boolean(document.readyState === 'complete' && app && app.isHydrating === false && app.$router?.currentRoute?.value),
+              isHydrating: app ? Boolean(app.isHydrating) : null,
+              timeOrigin: performance.timeOrigin,
+              nuxtReload
+            };
+          })()`)
+          return {
+            ...pageSnap,
+            loaderId: curDoc?.loaderId ?? null,
+            mainFrameNavigations: curDoc?.mainFrameNavigations ?? null
+          }
+        }
+
+        const buildDiagSummary = (finalSnap = null) => JSON.stringify({
+          chunkFile: siteOnlyChunkFile,
+          homeBaseline: baseline ? { timeOrigin: baseline.timeOrigin, loaderId: baseline.docState?.loaderId ?? null, docReqs: baseline.documentRequests } : null,
+          faultStats: controller.getStats(),
+          rejection: navResult ? { rejected: navResult.rejected, message: navResult.message ?? null, hrefNow: navResult.hrefNow ?? null, timeOrigin: navResult.timeOrigin ?? null, nuxtReload: navResult.nuxtReload ?? null } : null,
+          mainDocTimeline,
+          frameNavTimeline,
+          finalDocState: browser.getDocState(),
+          finalDocRequestsDelta: baseline ? proxy.getDocumentRequests() - baseline.documentRequests : null,
+          finalPage: finalSnap
+        })
+
+        let reloadedState = null
+        try {
+          reloadedState = await browser.waitOrThrow(async () => {
+            const s = await readReloadedState()
+            if (
+              s.pathname === '/site-only'
+              && s.title.includes('仅 useSite')
+              && s.hasSiteOnlyMarker
+              && s.interactiveReady
+              && s.timeOrigin !== baseline.timeOrigin
+              && s.loaderId
+              && s.loaderId !== baseline.docState.loaderId
+            ) {
+              return s
+            }
+            return null
+          }, 'C6 Nuxt auto chunk-reload settled')
+        } catch (waitErr) {
+          const finalSnap = await readReloadedState().catch((e) => ({ evalError: e.message }))
+          throw new Error(`${waitErr.message}; C6-diag=${buildDiagSummary(finalSnap)}`)
+        }
+
+        await controller.assertNoCommandErrors('C6-after-auto-reload')
+        const diagSummary = buildDiagSummary(reloadedState)
+        verifyC6AutoReloadResult(reloadedState, baseline, diagSummary)
         await assertBrowserHead(browser, buildExpectedHead({ path: '/site-only', routeKind: 'site-only' }), 'C6-after-auto-reload')
-        st.diagnostic('C6: chunk rejection 时 URL/timeOrigin/12 类 Head 均不变；Nuxt 默认 emitRouteChunkError=automatic 随后触发整页重载至 /site-only')
+
+        const stats = controller.getStats()
+        st.diagnostic(`C6 summary: chunk=${siteOnlyChunkFile} matched=${stats.matchedCount} failed=${stats.failedCount}/${stats.failedConfirmedCount} continued=${stats.continuedCount}/${stats.continuedConfirmedCount} mainDocs=${mainDocTimeline.length} frameNavs=${frameNavTimeline.length} loaderSwitched=${baseline.docState.loaderId !== reloadedState.loaderId}`)
+      } catch (err) {
+        primaryError = err
+        throw err
       } finally {
+        controller.disarm()
         offPaused()
-        await browser.send('Fetch.disable')
-        await browser.send('Network.setCacheDisabled', { cacheDisabled: false })
+        offReqSent()
+        offResRecv()
+        offFrameNav()
+        const cleanupErrors = []
+        try { await controller.settlePendingCommands(2000) } catch (e) { cleanupErrors.push(`settle: ${e.message}`) }
+        try { await browser.send('Fetch.disable') } catch (e) { cleanupErrors.push(`Fetch.disable: ${e.message}`) }
+        try { await browser.send('Network.setCacheDisabled', { cacheDisabled: false }) } catch (e) { cleanupErrors.push(`setCacheDisabled: ${e.message}`) }
+        if (!primaryError && cleanupErrors.length > 0) {
+          throw new Error(`C6 cleanup failed: ${cleanupErrors.join('; ')}`)
+        }
       }
 
       // 解除拦截后重新加载首页，Head 恢复正常
