@@ -333,6 +333,8 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
         }
       }
 
+      const getNullableNuxtAppExpr = "(window.useNuxtApp?.() ?? document.querySelector('#__nuxt')?.__vue_app__?.$nuxt ?? null)"
+
       const createC6ChunkFaultController = ({ targetChunkFile, send }) => {
         let armed = false
         let faultConsumed = false
@@ -344,7 +346,7 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
         let continuedCount = 0
         let continuedConfirmedCount = 0
         const handledRequestIds = new Set()
-        const pendingCommands = []
+        const inFlightCommands = new Set()
         const commandErrors = []
         const events = []
 
@@ -359,11 +361,13 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
           return purpose.includes('prefetch')
         }
 
+        // 严格目标筛选：必须具备已知非空主框架 ID、请求 frameId 严格相等、resourceType 严格为 Script、命中目标文件且非预取
         const isEligibleTargetRequest = (params) => {
+          if (typeof expectedMainFrameId !== 'string' || expectedMainFrameId.length === 0) return false
+          if (typeof params?.frameId !== 'string' || params.frameId !== expectedMainFrameId) return false
+          if (params?.resourceType !== 'Script') return false
           if (!isTargetChunkUrl(params?.request?.url)) return false
           if (isPrefetchRequest(params)) return false
-          if (params?.resourceType && params.resourceType !== 'Script') return false
-          if (expectedMainFrameId && params?.frameId && params.frameId !== expectedMainFrameId) return false
           return true
         }
 
@@ -413,7 +417,9 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
           }
           events.push(ev)
 
-          const p = Promise.resolve()
+          const entry = { command, requestId: reqId, phase, urlPath, promise: null }
+          inFlightCommands.add(entry)
+          entry.promise = Promise.resolve()
             .then(() => send(command, payload))
             .then(() => {
               ev.confirmed = true
@@ -425,16 +431,36 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
               ev.error = msg
               commandErrors.push({ command, requestId: reqId, phase, urlPath, error: msg })
             })
-          pendingCommands.push(p)
+            .finally(() => {
+              inFlightCommands.delete(entry)
+            })
         }
 
         const settlePendingCommands = async (timeoutMs = 3000) => {
-          if (pendingCommands.length === 0) return
-          const snapshot = [...pendingCommands]
-          await Promise.race([
-            Promise.allSettled(snapshot),
-            new Promise((r) => setTimeout(r, timeoutMs))
-          ])
+          const deadline = Date.now() + timeoutMs
+          while (inFlightCommands.size > 0) {
+            const remaining = deadline - Date.now()
+            if (remaining <= 0) break
+            const batch = Array.from(inFlightCommands, (entry) => entry.promise)
+            let timerId = null
+            try {
+              await Promise.race([
+                Promise.allSettled(batch),
+                new Promise((r) => {
+                  timerId = setTimeout(r, remaining)
+                })
+              ])
+            } finally {
+              if (timerId !== null) clearTimeout(timerId)
+            }
+          }
+          const pending = Array.from(inFlightCommands, ({ command, requestId, phase, urlPath }) => ({
+            command,
+            requestId,
+            phase,
+            urlPath
+          }))
+          return { timedOut: pending.length > 0, pending }
         }
 
         const getStats = () => ({
@@ -447,35 +473,48 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
           failedConfirmedCount,
           continuedCount,
           continuedConfirmedCount,
+          pendingCount: inFlightCommands.size,
+          pendingCommands: Array.from(inFlightCommands, ({ command, requestId, phase, urlPath }) => ({
+            command,
+            requestId,
+            phase,
+            urlPath
+          })),
           commandErrors: [...commandErrors],
           events: [...events]
         })
 
-        const assertSingleInjectionSucceeded = async (label) => {
-          await settlePendingCommands()
+        const assertCommandsSettledAndValid = async (label, timeoutMs = 3000) => {
+          const settled = await settlePendingCommands(timeoutMs)
           const s = getStats()
+          if (settled.timedOut || s.pendingCount > 0) {
+            assert.fail(`${label}: unconfirmed CDP Fetch commands timed out (${JSON.stringify(settled.pending)}); stats=${JSON.stringify(s)}`)
+          }
           if (s.commandErrors.length > 0) {
             const first = s.commandErrors[0]
             assert.fail(`${label}: CDP ${first.command} failed (requestId=${first.requestId}, phase=${first.phase}): ${first.error}; stats=${JSON.stringify(s)}`)
           }
+          assert.equal(s.continuedConfirmedCount, s.continuedCount, `${label}: expected all continueRequest commands confirmed (${s.continuedConfirmedCount}/${s.continuedCount}); stats=${JSON.stringify(s)}`)
+          return s
+        }
+
+        const assertSingleInjectionSucceeded = async (label, timeoutMs = 3000) => {
+          const s = await assertCommandsSettledAndValid(label, timeoutMs)
           assert.equal(s.failedCount, 1, `${label}: expected exactly 1 target chunk fault injection, got ${s.failedCount}; stats=${JSON.stringify(s)}`)
           assert.equal(s.failedConfirmedCount, 1, `${label}: expected 1 confirmed Fetch.failRequest, got ${s.failedConfirmedCount}; stats=${JSON.stringify(s)}`)
           return s
         }
 
-        const assertNoCommandErrors = async (label) => {
-          await settlePendingCommands()
-          const s = getStats()
-          if (s.commandErrors.length > 0) {
-            const first = s.commandErrors[0]
-            assert.fail(`${label}: CDP ${first.command} failed (requestId=${first.requestId}, phase=${first.phase}): ${first.error}; stats=${JSON.stringify(s)}`)
-          }
+        const assertNoCommandErrors = async (label, timeoutMs = 3000) => {
+          const s = await assertCommandsSettledAndValid(label, timeoutMs)
+          assert.equal(s.failedCount, 1, `${label}: expected total 1 fault injection, got ${s.failedCount}; stats=${JSON.stringify(s)}`)
+          assert.equal(s.failedConfirmedCount, 1, `${label}: expected 1 confirmed fault injection, got ${s.failedConfirmedCount}; stats=${JSON.stringify(s)}`)
           return s
         }
 
         return {
           arm: (mainFrameId = null) => {
-            expectedMainFrameId = mainFrameId || null
+            expectedMainFrameId = typeof mainFrameId === 'string' && mainFrameId.length > 0 ? mainFrameId : null
             armed = true
           },
           disarm: () => {
@@ -534,7 +573,7 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
       try {
         await browser.navigate('http://www.medwish.com/')
         await browser.waitOrThrow(() => browser.evalInPage(`(() => {
-          const app = ${getNuxtAppExpr};
+          const app = ${getNullableNuxtAppExpr};
           return document.readyState === 'complete' && Boolean(app && app.isHydrating === false && app.$router?.currentRoute?.value?.name === 'index');
         })()`), 'C6 home hydrated and interactive')
         baseline = await captureSpaBaseline(browser, proxy)
@@ -579,7 +618,7 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
         const readReloadedState = async () => {
           const curDoc = browser.getDocState()
           const pageSnap = await browser.evalInPage(`(() => {
-            const app = ${getNuxtAppExpr};
+            const app = ${getNullableNuxtAppExpr};
             let nuxtReload = null;
             try {
               const raw = sessionStorage.getItem('nuxt:reload');
@@ -598,12 +637,25 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
               nuxtReload
             };
           })()`)
+          if (!pageSnap) return null
           return {
             ...pageSnap,
             loaderId: curDoc?.loaderId ?? null,
             mainFrameNavigations: curDoc?.mainFrameNavigations ?? null
           }
         }
+
+        const isReloadedStateReady = (s, base) => Boolean(
+          s
+          && s.pathname === '/site-only'
+          && String(s.title || '').includes('仅 useSite')
+          && s.hasSiteOnlyMarker
+          && s.interactiveReady
+          && s.timeOrigin !== base.timeOrigin
+          && typeof s.loaderId === 'string'
+          && s.loaderId.length > 0
+          && s.loaderId !== base.docState.loaderId
+        )
 
         const buildDiagSummary = (finalSnap = null) => JSON.stringify({
           chunkFile: siteOnlyChunkFile,
@@ -621,21 +673,11 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
         try {
           reloadedState = await browser.waitOrThrow(async () => {
             const s = await readReloadedState()
-            if (
-              s.pathname === '/site-only'
-              && s.title.includes('仅 useSite')
-              && s.hasSiteOnlyMarker
-              && s.interactiveReady
-              && s.timeOrigin !== baseline.timeOrigin
-              && s.loaderId
-              && s.loaderId !== baseline.docState.loaderId
-            ) {
-              return s
-            }
-            return null
+            return isReloadedStateReady(s, baseline) ? s : null
           }, 'C6 Nuxt auto chunk-reload settled')
         } catch (waitErr) {
           const finalSnap = await readReloadedState().catch((e) => ({ evalError: e.message }))
+          await controller.settlePendingCommands(2000).catch(() => {})
           throw new Error(`${waitErr.message}; C6-diag=${buildDiagSummary(finalSnap)}`)
         }
 
@@ -645,7 +687,7 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
         await assertBrowserHead(browser, buildExpectedHead({ path: '/site-only', routeKind: 'site-only' }), 'C6-after-auto-reload')
 
         const stats = controller.getStats()
-        st.diagnostic(`C6 summary: chunk=${siteOnlyChunkFile} matched=${stats.matchedCount} failed=${stats.failedCount}/${stats.failedConfirmedCount} continued=${stats.continuedCount}/${stats.continuedConfirmedCount} mainDocs=${mainDocTimeline.length} frameNavs=${frameNavTimeline.length} loaderSwitched=${baseline.docState.loaderId !== reloadedState.loaderId}`)
+        st.diagnostic(`C6 summary: chunk=${siteOnlyChunkFile} matched=${stats.matchedCount} failed=${stats.failedCount}/${stats.failedConfirmedCount} continued=${stats.continuedCount}/${stats.continuedConfirmedCount} pending=${stats.pendingCount} mainDocs=${mainDocTimeline.length} frameNavs=${frameNavTimeline.length} loaderSwitched=${baseline.docState.loaderId !== reloadedState.loaderId}`)
       } catch (err) {
         primaryError = err
         throw err
@@ -659,7 +701,12 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
         try { await controller.settlePendingCommands(2000) } catch (e) { cleanupErrors.push(`settle: ${e.message}`) }
         try { await browser.send('Fetch.disable') } catch (e) { cleanupErrors.push(`Fetch.disable: ${e.message}`) }
         try { await browser.send('Network.setCacheDisabled', { cacheDisabled: false }) } catch (e) { cleanupErrors.push(`setCacheDisabled: ${e.message}`) }
-        if (!primaryError && cleanupErrors.length > 0) {
+        if (primaryError) {
+          try { await browser.navigate('http://www.medwish.com/') } catch (e) { cleanupErrors.push(`recoverHome: ${e.message}`) }
+          if (cleanupErrors.length > 0 && primaryError instanceof Error) {
+            primaryError.message = `${primaryError.message} [cleanupErrors: ${cleanupErrors.join('; ')}]`
+          }
+        } else if (cleanupErrors.length > 0) {
           throw new Error(`C6 cleanup failed: ${cleanupErrors.join('; ')}`)
         }
       }
