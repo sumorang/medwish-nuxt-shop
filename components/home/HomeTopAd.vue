@@ -1,0 +1,163 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import type { HomeBannerItem, HomeSectionFetchStatus } from '~/types/home'
+import { useShopNavigation } from '~/composables/useShopNavigation'
+import { useSitePath } from '~/composables/useSitePath'
+
+const props = defineProps<{
+  advertisement: HomeBannerItem | null
+  status: HomeSectionFetchStatus
+  isPc: boolean
+}>()
+
+const { navigateOrDefer, openExternal, openSiteEntry } = useShopNavigation()
+const { sitePath } = useSitePath()
+const imgBroken = ref(false)
+
+const showAdImage = computed(() => Boolean(props.advertisement?.imgUrl) && !imgBroken.value)
+
+const resolvedAdHref = computed<string | undefined>(() => {
+  const url = props.advertisement?.url
+  if (!url) return undefined
+  if (url.startsWith('http://') || url.startsWith('https://')) return url
+  if (url.startsWith('/')) return sitePath(url)
+  return undefined
+})
+
+const handleAdClick = () => {
+  const url = props.advertisement?.url
+  if (!url) return
+  if (url.startsWith('/')) {
+    void navigateOrDefer({ path: url }, 'category')
+    return
+  }
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    openExternal(url)
+  }
+}
+
+const handleFallbackClick = () => {
+  void openSiteEntry({ path: '/contact-us' }, 'account')
+}
+</script>
+
+<template>
+  <div
+    class="home-top-ad"
+    :class="{ 'is-mobile': !isPc }"
+    data-testid="home-top-ad"
+  >
+    <a
+      v-if="showAdImage && resolvedAdHref"
+      :href="resolvedAdHref"
+      class="ad-link"
+      :target="advertisement?.url?.startsWith('http') ? '_blank' : undefined"
+      :rel="advertisement?.url?.startsWith('http') ? 'noopener noreferrer' : undefined"
+      data-testid="home-top-ad-link"
+      @click.prevent="handleAdClick"
+    >
+      <img
+        :src="advertisement!.imgUrl"
+        :alt="advertisement!.alt || advertisement!.title || 'Medwish Featured Offer'"
+        :width="isPc ? 260 : 750"
+        :height="isPc ? 168 : 132"
+        decoding="async"
+        class="ad-img"
+        data-testid="home-top-ad-img"
+        @error="imgBroken = true"
+      />
+    </a>
+    <div
+      v-else-if="showAdImage"
+      class="ad-link"
+      data-testid="home-top-ad-link"
+      @click="handleAdClick"
+    >
+      <img
+        :src="advertisement!.imgUrl"
+        :alt="advertisement!.alt || advertisement!.title || 'Medwish Featured Offer'"
+        :width="isPc ? 260 : 750"
+        :height="isPc ? 168 : 132"
+        decoding="async"
+        class="ad-img"
+        data-testid="home-top-ad-img"
+        @error="imgBroken = true"
+      />
+    </div>
+    <a
+      v-else
+      :href="sitePath('/contact-us')"
+      class="ad-fallback"
+      data-testid="home-top-ad-fallback"
+      @click.prevent="handleFallbackClick"
+    >
+      <span class="ad-fallback-tag">Hospital Sourcing</span>
+      <strong class="ad-fallback-title">Upload Medical Equipment List</strong>
+      <span class="ad-fallback-cta">Get Fast Quotation ›</span>
+    </a>
+  </div>
+</template>
+
+<style scoped>
+.home-top-ad {
+  width: 100%;
+  height: 168px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid #e6ece7;
+  background: #f6faf7;
+  box-sizing: border-box;
+}
+
+.home-top-ad.is-mobile {
+  height: 120px;
+  margin: 8px 12px 0;
+  width: auto;
+}
+
+.ad-link {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+
+.ad-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ad-fallback {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  height: 100%;
+  padding: 16px;
+  box-sizing: border-box;
+  text-decoration: none;
+  background: linear-gradient(135deg, #f3faf4 0%, #e4f3e7 100%);
+  color: #1c3120;
+}
+
+.ad-fallback-tag {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #008016;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ad-fallback-title {
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.ad-fallback-cta {
+  font-size: 13px;
+  font-weight: 600;
+  color: #008016;
+}
+</style>

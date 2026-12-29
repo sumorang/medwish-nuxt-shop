@@ -40,7 +40,8 @@ const result = spawnSync(process.execPath, [
   'tests/b1-category-currency-browser.test.mjs',
   'tests/b1-static-routes.test.mjs',
   'tests/b1-ssr-isolation.test.mjs',
-  'tests/b1-unmigrated-entries.test.mjs'
+  'tests/b1-unmigrated-entries.test.mjs',
+  'tests/b2-home-above-fold.test.mjs'
 ], {
   cwd: rootDir,
   stdio: 'inherit',
