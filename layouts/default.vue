@@ -11,20 +11,23 @@ const appStore = useAppStore()
 const { loadNavTree, loadArticleCategories, navTreeList, articleCategoryList } =
   useShopCategories()
 
-// B1.5（验收修正版）：分类树与 Footer 文章分类经 useAsyncData 在 SSR 阶段获取。
+// B1.5（验收修正版）+ SSR-PERF-01：分类树与 Footer 文章分类经 useAsyncData 在 SSR 阶段并行获取。
+// setup 中同步发起两次 useAsyncData 再统一 await Promise.all，避免无依赖接口串行等待；
 // key 为含 siteCode 的 getter：SPA 站点切换生成全新 key，天然按站点隔离缓存，
 // 不使用“固定 key + watch 触发重取”的伪隔离写法。
 // SSR 后端不可达（空数组降级）时由 onMounted 单飞补偿，缓存命中时用该站点缓存 list 恢复 Store。
-const { data: navTreeData } = await useAsyncData(
-  () => `nav-tree-${currentSiteCode.value}`,
-  () => loadNavTree(currentSiteCode.value),
-  { watch: [currentSiteCode] }
-)
-const { data: articleCategoryData } = await useAsyncData(
-  () => `article-category-${currentSiteCode.value}`,
-  () => loadArticleCategories(currentSiteCode.value),
-  { watch: [currentSiteCode] }
-)
+const [{ data: navTreeData }, { data: articleCategoryData }] = await Promise.all([
+  useAsyncData(
+    () => `nav-tree-${currentSiteCode.value}`,
+    () => loadNavTree(currentSiteCode.value),
+    { watch: [currentSiteCode] }
+  ),
+  useAsyncData(
+    () => `article-category-${currentSiteCode.value}`,
+    () => loadArticleCategories(currentSiteCode.value),
+    { watch: [currentSiteCode] }
+  ),
+])
 
 // 客户端兜底：SSR 后端不可达（空数组降级）时，经 onMounted 单飞请求恢复分类导航（防重复请求）
 if (import.meta.client) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import test from 'node:test'
-import { extractSiteState, startNitroServer } from './helpers/http.mjs'
+import { extractSiteState, httpRequest, startNitroServer } from './helpers/http.mjs'
 import { runBoundBatch } from './helpers/concurrency-barrier.mjs'
 
 /**
@@ -218,4 +219,306 @@ test('B1.6 SSR 并发隔离：静态页 + 混合路径并发互不污染、Token
     assert.ok(!res.body.includes(`${TOKEN_COOKIE}=`), `[${label}] 不回显 ${TOKEN_COOKIE} Cookie 原文`)
     assert.ok(!/window is not defined|document is not defined/.test(res.body), `[${label}] 并发下无运行时错误`)
   }
+})
+
+// ---------------------------------------------------------------------------
+// SSR-PERF-01：公共布局两组分类数据并行获取 & 单侧失败独立降级回归
+// ---------------------------------------------------------------------------
+
+const NAV_TREE_PATH = '/shop/pm/productType/ProductTypeTree'
+const ARTICLE_CAT_PATH = '/shop/pm/articleCategory/listTree'
+
+/** 启动仅监听 127.0.0.1 的临时分类 Mock 服务，确保测试结束后可靠释放连接、定时器与端口 */
+const startCategoryMockServer = async (handler) => {
+  const timers = new Set()
+  const sockets = new Set()
+  const openResponses = new Set()
+
+  const schedule = (fn, ms) => {
+    const id = setTimeout(() => {
+      timers.delete(id)
+      fn()
+    }, ms)
+    timers.add(id)
+    return id
+  }
+
+  const cancelTimer = (id) => {
+    if (id != null) {
+      clearTimeout(id)
+      timers.delete(id)
+    }
+  }
+
+  const server = http.createServer((req, res) => {
+    openResponses.add(res)
+    res.once('close', () => openResponses.delete(res))
+    res.once('finish', () => openResponses.delete(res))
+    const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname
+    handler({ req, res, pathname, schedule, cancelTimer })
+  })
+
+  server.on('connection', (socket) => {
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+  })
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+
+  const { port } = server.address()
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    close: async () => {
+      for (const id of timers) clearTimeout(id)
+      timers.clear()
+      for (const res of openResponses) {
+        if (!res.writableEnded) {
+          res.statusCode = 503
+          res.end()
+        }
+      }
+      openResponses.clear()
+      for (const s of sockets) s.destroy()
+      sockets.clear()
+      await new Promise((resolve) => server.close(resolve))
+    },
+  }
+}
+
+const sendJson = (res, statusCode, payload) => {
+  if (res.writableEnded) return
+  res.writeHead(statusCode, { 'content-type': 'application/json; charset=utf-8' })
+  res.end(JSON.stringify(payload))
+}
+
+/** 从 SSR HTML 的 devalue __NUXT_DATA__ 精确读取 useAsyncData 序列化结果 */
+const extractSerializedAsyncData = (body, key) => {
+  const parsed = parseNuxtPayload(body)
+  if (!parsed) return undefined
+  const { pool, resolve } = parsed
+  const resolveDeep = (ref, depth = 0) => {
+    if (depth > 8) return ref
+    const val = resolve(ref)
+    if (Array.isArray(val)) return val.map((item) => resolveDeep(item, depth + 1))
+    if (val && typeof val === 'object') {
+      const out = {}
+      for (const [k, v] of Object.entries(val)) out[k] = resolveDeep(v, depth + 1)
+      return out
+    }
+    return val
+  }
+  for (const item of pool) {
+    if (item && typeof item === 'object' && !Array.isArray(item) && Object.prototype.hasOwnProperty.call(item, key)) {
+      return resolveDeep(item[key])
+    }
+  }
+  return undefined
+}
+
+const extractSection = (html, startRe, endTag) => {
+  const m = startRe.exec(html)
+  if (!m) return ''
+  const endIdx = html.indexOf(endTag, m.index)
+  return endIdx > m.index ? html.slice(m.index, endIdx + endTag.length) : html.slice(m.index)
+}
+
+test('SSR-PERF-01 并行预取：同一次 SSR 的商品分类与文章分类在首份响应发出前均已到达，首屏按钮与序列化一致', async (t) => {
+  const navLabel = 'SSR_PERF_NAV_DIAGNOSTICS'
+  const articleLabel = 'SSR_PERF_ARTICLE_GUIDES'
+
+  const events = {
+    navArrivals: [],
+    articleArrivals: [],
+    firstReleaseAt: null,
+    bothArrivedBeforeFirstResponse: false,
+    timedOutWaitingPeer: false,
+  }
+  let pending = []
+  let barrierTimer = null
+
+  const releaseAll = (timedOut) => {
+    if (barrierTimer) {
+      clearTimeout(barrierTimer)
+      barrierTimer = null
+    }
+    if (pending.length === 0) return
+    const batch = pending
+    pending = []
+    if (timedOut) {
+      events.timedOutWaitingPeer = true
+    } else if (events.navArrivals.length >= 1 && events.articleArrivals.length >= 1) {
+      events.bothArrivedBeforeFirstResponse = true
+    }
+    if (events.firstReleaseAt === null) events.firstReleaseAt = Date.now()
+    for (const item of batch) {
+      if (item.kind === 'nav') {
+        sendJson(item.res, 200, {
+          code: 200,
+          msg: 'ok',
+          data: [{ id: 9101, label: navLabel, langCode: 'diagnostics', children: [] }],
+        })
+      } else {
+        sendJson(item.res, 200, {
+          code: 200,
+          msg: 'ok',
+          data: [{ id: 9201, label: articleLabel, langCode: 'guides' }],
+        })
+      }
+    }
+  }
+
+  const mock = await startCategoryMockServer(({ res, pathname, schedule, cancelTimer }) => {
+    if (pathname === NAV_TREE_PATH || pathname === ARTICLE_CAT_PATH) {
+      const kind = pathname === NAV_TREE_PATH ? 'nav' : 'article'
+      const now = Date.now()
+      if (kind === 'nav') events.navArrivals.push(now)
+      else events.articleArrivals.push(now)
+
+      pending.push({ kind, res })
+      const hasNav = pending.some((p) => p.kind === 'nav')
+      const hasArticle = pending.some((p) => p.kind === 'article')
+
+      if (hasNav && hasArticle) {
+        cancelTimer(barrierTimer)
+        barrierTimer = null
+        releaseAll(false)
+      } else if (!barrierTimer) {
+        // 限时保护：串行旧实现下第二个接口不会先到达，超时后放行并明确判失败
+        barrierTimer = schedule(() => releaseAll(true), 1500)
+      }
+      return
+    }
+    sendJson(res, 404, { code: 404, msg: 'unexpected mock path' })
+  })
+  t.after(() => mock.close())
+
+  const server = await startNitroServer({
+    NUXT_MX_HOSTS: 'mx.medwish.test',
+    NUXT_API_INTERNAL_BASE: mock.baseUrl,
+  })
+  t.after(() => server.stop())
+
+  const res = await httpRequest(server.port, '/about-medwish', {
+    host: 'www.medwish.com',
+    'user-agent': UA.desktop,
+  })
+
+  assert.equal(res.status, 200, '主站 /about-medwish 返回 HTTP 200')
+  assert.equal(events.navArrivals.length, 1, '同一次 SSR 商品分类仅请求 1 次')
+  assert.equal(events.articleArrivals.length, 1, '同一次 SSR 文章分类仅请求 1 次')
+  assert.equal(events.timedOutWaitingPeer, false, '两个分类接口必须并行重叠到达，不得因串行等待触发限时释放')
+  assert.equal(events.bothArrivedBeforeFirstResponse, true, '首份响应发出前两个分类请求均已到达')
+  assert.ok(
+    events.firstReleaseAt !== null &&
+      events.firstReleaseAt >= Math.max(events.navArrivals[0], events.articleArrivals[0]),
+    '首份响应释放时间不早于第二个接口到达时间'
+  )
+
+  // 验证页面正文、导航按钮与页脚按钮（非仅整页字符串搜索）
+  assert.ok(res.body.includes('data-testid="static-page-about-medwish"'), 'SSR 输出 About 页面正文')
+  const navOneHtml = extractSection(res.body, /<div[^>]*class="[^"]*\bnav-one\b[^"]*"[^>]*>/, '</div>')
+  assert.match(
+    navOneHtml,
+    new RegExp(`<button[^>]*class="[^"]*\\bnav-one-item\\b[^"]*"[^>]*>\\s*${navLabel}\\s*</button>`),
+    'LayoutNavOne 导航按钮包含商品分类名'
+  )
+  const footerHtml = extractSection(res.body, /<footer[^>]*class="[^"]*\bfooter-box\b[^"]*"[^>]*>/, '</footer>')
+  assert.match(
+    footerHtml,
+    new RegExp(`<button[^>]*class="[^"]*\\blink-box\\b[^"]*"[^>]*>\\s*${articleLabel}\\s*</button>`),
+    'LayoutPcFooter 页脚按钮包含文章分类名'
+  )
+
+  // 验证 Nuxt Payload 序列化结果
+  const serializedNav = extractSerializedAsyncData(res.body, 'nav-tree-main')
+  const serializedArticle = extractSerializedAsyncData(res.body, 'article-category-main')
+  assert.ok(Array.isArray(serializedNav) && serializedNav.some((n) => n.label === navLabel), '序列化 nav-tree-main 包含商品分类')
+  assert.ok(Array.isArray(serializedArticle) && serializedArticle.some((n) => n.label === articleLabel), '序列化 article-category-main 包含文章分类')
+})
+
+test('SSR-PERF-01 单侧失败独立降级：商品分类失败与文章分类失败互不影响，且不残留上一请求数据', async (t) => {
+  let mode = 'both-ok'
+  const hits = { nav: 0, article: 0 }
+
+  const mock = await startCategoryMockServer(({ res, pathname }) => {
+    if (pathname === NAV_TREE_PATH) {
+      hits.nav += 1
+      if (mode === 'nav-fail') {
+        sendJson(res, 500, { code: 500, msg: 'simulated nav failure' })
+        return
+      }
+      const label = mode === 'both-ok' ? 'PREV_REQ_NAV_STALE' : 'SSR_PERF_NAV_SURVIVED'
+      sendJson(res, 200, { code: 200, msg: 'ok', data: [{ id: 9301, label, langCode: 'nav-ok', children: [] }] })
+      return
+    }
+    if (pathname === ARTICLE_CAT_PATH) {
+      hits.article += 1
+      if (mode === 'article-fail') {
+        sendJson(res, 500, { code: 500, msg: 'simulated article failure' })
+        return
+      }
+      const label = mode === 'both-ok' ? 'PREV_REQ_ARTICLE_STALE' : 'SSR_PERF_ARTICLE_SURVIVED'
+      sendJson(res, 200, { code: 200, msg: 'ok', data: [{ id: 9401, label, langCode: 'article-ok' }] })
+      return
+    }
+    sendJson(res, 404, { code: 404, msg: 'unexpected mock path' })
+  })
+  t.after(() => mock.close())
+
+  const server = await startNitroServer({
+    NUXT_MX_HOSTS: 'mx.medwish.test',
+    NUXT_API_INTERNAL_BASE: mock.baseUrl,
+  })
+  t.after(() => server.stop())
+
+  // 预热 1 次双成功请求，确保后续失败场景验证不残留上一请求数据
+  const warmRes = await httpRequest(server.port, '/about-medwish', {
+    host: 'www.medwish.com',
+    'user-agent': UA.desktop,
+  })
+  assert.equal(warmRes.status, 200)
+  assert.ok(warmRes.body.includes('PREV_REQ_NAV_STALE'))
+  assert.ok(warmRes.body.includes('PREV_REQ_ARTICLE_STALE'))
+
+  // 场景 1：商品分类失败（HTTP 500），文章分类成功
+  mode = 'nav-fail'
+  hits.nav = 0
+  hits.article = 0
+  const navFailRes = await httpRequest(server.port, '/about-medwish', {
+    host: 'www.medwish.com',
+    'user-agent': UA.desktop,
+  })
+  assert.equal(navFailRes.status, 200, '商品分类失败时页面仍返回 HTTP 200')
+  assert.ok(navFailRes.body.includes('data-testid="static-page-about-medwish"'), '商品分类失败时保留正文')
+  // 区分逻辑调用与 HTTP 500 重试：成功侧仅请求 1 次，失败侧至少请求 1 次（含 ofetch GET 5xx 重试）
+  assert.equal(hits.article, 1, '文章分类成功侧仅 1 次 HTTP 请求')
+  assert.ok(hits.nav >= 1, `商品分类失败侧产生 HTTP 请求（实测 ${hits.nav} 次，含 ofetch 5xx 重试）`)
+  const footerAfterNavFail = extractSection(navFailRes.body, /<footer[^>]*class="[^"]*\bfooter-box\b[^"]*"[^>]*>/, '</footer>')
+  assert.match(footerAfterNavFail, /<button[^>]*class="[^"]*\blink-box\b[^"]*"[^>]*>\s*SSR_PERF_ARTICLE_SURVIVED\s*<\/button>/, '文章分类按钮正常输出')
+  assert.ok(!navFailRes.body.includes('PREV_REQ_NAV_STALE'), '不残留上一请求的商品分类数据')
+  assert.deepEqual(extractSerializedAsyncData(navFailRes.body, 'nav-tree-main'), [], '失败侧 nav-tree-main 降级为空数组')
+  const artDataAfterNavFail = extractSerializedAsyncData(navFailRes.body, 'article-category-main')
+  assert.ok(Array.isArray(artDataAfterNavFail) && artDataAfterNavFail.some((n) => n.label === 'SSR_PERF_ARTICLE_SURVIVED'), '成功侧 article-category-main 序列化保留')
+
+  // 场景 2：文章分类失败（HTTP 500），商品分类成功
+  mode = 'article-fail'
+  hits.nav = 0
+  hits.article = 0
+  const artFailRes = await httpRequest(server.port, '/about-medwish', {
+    host: 'www.medwish.com',
+    'user-agent': UA.desktop,
+  })
+  assert.equal(artFailRes.status, 200, '文章分类失败时页面仍返回 HTTP 200')
+  assert.ok(artFailRes.body.includes('data-testid="static-page-about-medwish"'), '文章分类失败时保留正文')
+  assert.equal(hits.nav, 1, '商品分类成功侧仅 1 次 HTTP 请求')
+  assert.ok(hits.article >= 1, `文章分类失败侧产生 HTTP 请求（实测 ${hits.article} 次，含 ofetch 5xx 重试）`)
+  const navAfterArtFail = extractSection(artFailRes.body, /<div[^>]*class="[^"]*\bnav-one\b[^"]*"[^>]*>/, '</div>')
+  assert.match(navAfterArtFail, /<button[^>]*class="[^"]*\bnav-one-item\b[^"]*"[^>]*>\s*SSR_PERF_NAV_SURVIVED\s*<\/button>/, '商品分类导航按钮正常输出')
+  assert.ok(!artFailRes.body.includes('PREV_REQ_ARTICLE_STALE') && !artFailRes.body.includes('SSR_PERF_ARTICLE_SURVIVED'), '不残留上一请求的文章分类数据')
+  assert.deepEqual(extractSerializedAsyncData(artFailRes.body, 'article-category-main'), [], '失败侧 article-category-main 降级为空数组')
+  const navDataAfterArtFail = extractSerializedAsyncData(artFailRes.body, 'nav-tree-main')
+  assert.ok(Array.isArray(navDataAfterArtFail) && navDataAfterArtFail.some((n) => n.label === 'SSR_PERF_NAV_SURVIVED'), '成功侧 nav-tree-main 序列化保留')
 })
