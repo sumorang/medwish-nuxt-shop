@@ -1,9 +1,99 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, cpSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import http from 'node:http'
+
+const require = createRequire(import.meta.url)
+const devalueEntry = require.resolve('devalue', { paths: [dirname(require.resolve('@nuxt/devalue'))] })
+const { unflatten } = await import(pathToFileURL(devalueEntry).href)
+
+const parseStrictRequestSiteContext = (html) => {
+  const match = html.match(/<script[^>]*id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/)
+  if (!match) throw new Error('SSR HTML 缺少 __NUXT_DATA__ 序列化脚本')
+  const payload = unflatten(JSON.parse(match[1]), {
+    ShallowReactive: (value) => value,
+    Reactive: (value) => value,
+    Ref: (value) => value,
+    Set: (value) => new Set(value),
+    Map: (value) => new Map(value),
+    NuxtError: (value) => value
+  })
+  const ctx = payload?.state?.['$srequest-site-context']
+  if (!ctx || typeof ctx !== 'object') {
+    throw new Error('__NUXT_DATA__ 缺少严格的 state["$srequest-site-context"]（不得回退 $ssite）')
+  }
+  const legacySite = payload?.state?.['$ssite']
+  if (!legacySite || typeof legacySite !== 'object') {
+    throw new Error('__NUXT_DATA__ 缺少 state["$ssite"]')
+  }
+  return { ctx, legacySite }
+}
+
+const stripNonVisibleHtml = (html) => html
+  .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+  .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+  .replace(/<!--[\s\S]*?-->/g, '')
+
+const assertRealHomeSsrHtml = (html, expected, label) => {
+  const { ctx, legacySite } = parseStrictRequestSiteContext(html)
+  const checks = [
+    ['siteCode', ctx.siteCode, expected.siteCode],
+    ['siteId', ctx.siteId, expected.siteId],
+    ['matchedBy', ctx.matchedBy, expected.matchedBy],
+    ['requestBasePath', ctx.requestBasePath, expected.requestBasePath],
+    ['logicalPath', ctx.logicalPath, '/'],
+    ['language', ctx.language, expected.language],
+    ['currency', ctx.currency, expected.currency],
+    ['canonicalUrl', ctx.canonicalUrl, expected.canonicalUrl],
+    ['$ssite.siteCode', legacySite.siteCode, expected.siteCode],
+    ['$ssite.siteId', legacySite.siteId, expected.siteId],
+    ['$ssite.language', legacySite.language, expected.language],
+    ['$ssite.currency', legacySite.currency, expected.currency]
+  ]
+  for (const [field, actual, exp] of checks) {
+    if (actual !== exp) {
+      throw new Error(`${label} ${field} 期望 ${JSON.stringify(exp)}，实际 ${JSON.stringify(actual)}`)
+    }
+  }
+
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+  const actualTitle = titleMatch ? titleMatch[1].replace(/&amp;/g, '&').trim() : ''
+  if (actualTitle !== expected.title) {
+    throw new Error(`${label} <title> 期望 ${JSON.stringify(expected.title)}，实际 ${JSON.stringify(actualTitle)}`)
+  }
+  const canonicalMatch = html.match(/<link[^>]*rel="canonical"[^>]*href="([^"]+)"[^>]*>/i)
+    ?? html.match(/<link[^>]*href="([^"]+)"[^>]*rel="canonical"[^>]*>/i)
+  if (canonicalMatch?.[1] !== expected.canonicalUrl) {
+    throw new Error(`${label} canonical 期望 ${JSON.stringify(expected.canonicalUrl)}，实际 ${JSON.stringify(canonicalMatch?.[1] ?? null)}`)
+  }
+
+  const visible = stripNonVisibleHtml(html)
+  if (!/<div\b[^>]*\bid="__nuxt"[^>]*>/i.test(visible)) {
+    throw new Error(`${label} 缺少真实 #__nuxt 根节点`)
+  }
+  if (!/<div\b[^>]*\bclass="[^"]*\blayout-box\b[^"]*"[^>]*>/i.test(visible)) {
+    throw new Error(`${label} 缺少公共布局 .layout-box`)
+  }
+  const mainMatch = visible.match(/<main\b[^>]*\bclass="[^"]*\bcontent-box\b[^"]*"[^>]*>([\s\S]*?)<\/main>/i)
+  if (!mainMatch) {
+    throw new Error(`${label} 缺少主内容区 <main class="content-box">`)
+  }
+  const mainText = mainMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+  if (!mainText) {
+    throw new Error(`${label} 主内容区 <main> 未输出可见页面正文`)
+  }
+  if (visible.includes('data-testid="error-site-context"') || visible.includes('data-testid="site-context"')) {
+    throw new Error(`${label} 命中了错误页或调试页而非真实首页`)
+  }
+  const footerContactMatch = visible.match(/<a\b[^>]*data-testid="footer-contact-us"[^>]*>/i)
+  const footerHref = footerContactMatch?.[0]?.match(/\bhref="([^"]+)"/i)?.[1] ?? null
+  if (footerHref !== expected.footerContactHref) {
+    throw new Error(`${label} PC 页脚 footer-contact-us href 期望 ${JSON.stringify(expected.footerContactHref)}，实际 ${JSON.stringify(footerHref)}`)
+  }
+}
 
 const rootDir = resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
 const serverDir = join(rootDir, '.output', 'server')
@@ -145,10 +235,58 @@ try {
 
   await waitForServer(port, child)
 
+  const MAIN_HOME_TITLE = 'One-Stop Hospital Project Solutions Provider | Buy Medical Equipment List Online & Buy Hospital Furniture Platform'
+  const MX_HOME_TITLE = 'Medwish Mexico: One-Stop Hospital Project Solutions Provider | Buy Medical Equipment & Hospital Furniture'
+
   const cases = [
-    { path: '/', host: 'www.medwish.com', status: 200, includes: 'data-testid="site-state"' },
-    { path: '/mx/', host: 'www.medwish.com', status: 200, includes: 'data-testid="site-state"' },
-    { path: '/', host: 'mx.medwish.test', status: 200, includes: 'data-testid="site-state"' },
+    {
+      path: '/',
+      host: 'www.medwish.com',
+      status: 200,
+      home: {
+        siteCode: 'main',
+        siteId: 0,
+        matchedBy: 'main-host',
+        requestBasePath: '',
+        language: 'en',
+        currency: 'USD',
+        canonicalUrl: 'https://www.medwish.com/',
+        title: MAIN_HOME_TITLE,
+        footerContactHref: '/contact-us'
+      }
+    },
+    {
+      path: '/mx/',
+      host: 'www.medwish.com',
+      status: 200,
+      home: {
+        siteCode: 'mx',
+        siteId: 1,
+        matchedBy: 'mx-path',
+        requestBasePath: '/mx',
+        language: 'es',
+        currency: 'MXN',
+        canonicalUrl: 'https://www.medwish.com/mx/',
+        title: MX_HOME_TITLE,
+        footerContactHref: '/mx/contact-us'
+      }
+    },
+    {
+      path: '/',
+      host: 'mx.medwish.test',
+      status: 200,
+      home: {
+        siteCode: 'mx',
+        siteId: 1,
+        matchedBy: 'mx-host',
+        requestBasePath: '',
+        language: 'es',
+        currency: 'MXN',
+        canonicalUrl: 'https://www.medwish.com/mx/',
+        title: MX_HOME_TITLE,
+        footerContactHref: '/contact-us'
+      }
+    },
     { path: '/ssr-test', host: 'www.medwish.com', status: 200, includes: 'data-testid="site-context"' },
     { path: '/non-exist-page-test', host: 'www.medwish.com', status: 404 },
     { path: '/api/health', host: 'www.medwish.com', status: 200, json: true }
@@ -158,6 +296,9 @@ try {
     const res = await httpRequest(port, tc.path, tc.host)
     if (res.status !== tc.status) {
       throw new Error(`GET ${tc.path} (${tc.host}) 期望 ${tc.status}，实际 ${res.status}：\n${res.body.slice(0, 600)}`)
+    }
+    if (tc.home) {
+      assertRealHomeSsrHtml(res.body, tc.home, `GET ${tc.path} (${tc.host})`)
     }
     if (tc.includes && !res.body.includes(tc.includes)) {
       throw new Error(`GET ${tc.path} (${tc.host}) SSR HTML 缺少 ${tc.includes}`)

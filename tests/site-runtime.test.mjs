@@ -75,10 +75,33 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
       const server = await startNitroServer({ NUXT_PUBLIC_SITE_ENV: 'prod', NUXT_MX_HOSTS: 'mx.medwish.test' })
       sub.after(async () => server.stop())
 
-      await withHostProxy(server.port, async () => {
+      await withHostProxy(server.port, async (proxy) => {
         const browser = await launchBrowserSession(chromePath)
         sub.after(async () => browser.close())
         const { send, evalInPage, waitOrThrow, consoleErrors } = browser
+
+        await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+
+        const readLiveState = () => evalInPage(`(() => {
+          const app = window.useNuxtApp?.() ?? document.querySelector('#__nuxt')?.__vue_app__?.$nuxt;
+          const router = app?.$router ?? document.querySelector('#__nuxt')?.__vue_app__?.config?.globalProperties?.$router;
+          const ctx = app?.payload?.state?.['$srequest-site-context'] ?? null;
+          const legacySite = app?.payload?.state?.['$ssite'] ?? null;
+          const siteEnv = app?.payload?.state?.['$ssite-env'] ?? null;
+          const footerLink = document.querySelector('[data-testid="footer-contact-us"]');
+          const footer = document.querySelector('footer.footer-box');
+          return {
+            mounted: Boolean(document.querySelector('#__nuxt')?.__vue_app__ && app && router),
+            pathname: location.pathname,
+            routeName: router?.currentRoute?.value?.name ?? null,
+            footerVisible: Boolean(footer && getComputedStyle(footer).display !== 'none'),
+            footerContactHref: footerLink?.getAttribute('href') ?? null,
+            timeOrigin: performance.timeOrigin,
+            siteEnv,
+            ctx: ctx ? JSON.parse(JSON.stringify(ctx)) : null,
+            legacySite: legacySite ? JSON.parse(JSON.stringify(legacySite)) : null
+          };
+        })()`)
 
         await send('Page.navigate', { url: 'http://www.medwish.com/site-only' })
         const readOnlyState = () => evalInPage(`JSON.parse(document.querySelector('[data-testid="site-only-state"]')?.textContent || '{}')`)
@@ -94,6 +117,8 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
         assert.equal(await evalInPage(`document.querySelector('[data-testid="site-only-ssr"]').getAttribute('href')`), '/ssr-test')
 
         // 注册全局守卫取消所有进入 /mx/ 的导航，验证 afterEach 收到 failure 时不更新上下文
+        const initialTimeOrigin = await evalInPage('performance.timeOrigin')
+        const initialDocReqs = proxy.getDocumentRequests()
         await evalInPage(`window.__spaMarker = 'alive'`)
         await evalInPage(`(() => {
           const router = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router;
@@ -103,22 +128,31 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
         await waitOrThrow(() => evalInPage(`window.__cancelFailureType !== undefined && window.__cancelFailureType !== null`), 'navigation cancelled')
         await new Promise((r) => setTimeout(r, 150))
         const afterCancel = await readOnlyState()
+        const afterCancelLive = await readLiveState()
         assert.equal(await evalInPage('location.pathname'), '/site-only', 'URL must stay /site-only after cancelled navigation')
         assert.equal(afterCancel.siteCode, 'main')
         assert.equal(afterCancel.requestBasePath, '')
         assert.equal(afterCancel.legacySite.siteCode, 'main')
+        assert.equal(afterCancelLive.ctx.siteCode, 'main')
+        assert.equal(afterCancelLive.legacySite.siteCode, 'main')
 
-        // 移除取消守卫，验证正常 SPA 进入 /mx/（命中首页 SiteInfoCard）并返回 /site-only
+        // 移除取消守卫，验证正常 SPA 进入 /mx/（通过实时 payload.state 与真实页脚链接校验，不依赖占位卡）并返回 /site-only
         await evalInPage(`window.__removeCancelGuard()`)
         await evalInPage(`document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/mx/')`)
-        const readHomeState = () => evalInPage(`JSON.parse(document.querySelector('[data-testid="site-state"]')?.textContent || '{}')`)
         const inMx = await waitOrThrow(async () => {
-          const s = await readHomeState()
-          return s.siteCode === 'mx' && s.requestBasePath === '/mx' && s.homeLink === '/mx/' ? s : null
+          const s = await readLiveState()
+          return s.pathname === '/mx/' && s.routeName === 'mx-index' && s.ctx?.siteCode === 'mx' && s.ctx?.requestBasePath === '/mx' && s.footerVisible ? s : null
         }, 'SPA enter /mx/')
-        assert.equal(inMx.language, 'es')
-        assert.equal(inMx.currency, 'MXN')
+        assert.equal(inMx.ctx.language, 'es')
+        assert.equal(inMx.ctx.currency, 'MXN')
+        assert.equal(inMx.legacySite.siteCode, 'mx')
+        assert.equal(inMx.legacySite.language, 'es')
+        assert.equal(inMx.legacySite.currency, 'MXN')
+        assert.equal(inMx.legacySite.basePath, '/mx')
+        assert.equal(inMx.footerContactHref, '/mx/contact-us')
         assert.equal(await evalInPage('window.__spaMarker'), 'alive')
+        assert.equal(await evalInPage('performance.timeOrigin'), initialTimeOrigin)
+        assert.equal(proxy.getDocumentRequests(), initialDocReqs)
 
         await evalInPage(`document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/site-only')`)
         const backSiteOnly = await waitOrThrow(async () => {
@@ -132,13 +166,18 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
 
         // 再从 /site-only 进入 /mx/ 后 push('/')，验证双向切换回到主站首页
         await evalInPage(`document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/mx/')`)
-        await waitOrThrow(async () => (await readHomeState()).siteCode === 'mx', 'second SPA enter /mx/')
+        await waitOrThrow(async () => (await readLiveState()).ctx?.siteCode === 'mx', 'second SPA enter /mx/')
         await evalInPage(`document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/')`)
-        await waitOrThrow(async () => {
-          const s = await readHomeState()
-          return s.siteCode === 'main' && s.requestBasePath === '' && s.homeLink === '/' ? s : null
+        const backMainHome = await waitOrThrow(async () => {
+          const s = await readLiveState()
+          return s.pathname === '/' && s.routeName === 'index' && s.ctx?.siteCode === 'main' && s.ctx?.requestBasePath === '' && s.footerVisible ? s : null
         }, 'second SPA back to /')
+        assert.equal(backMainHome.legacySite.siteCode, 'main')
+        assert.equal(backMainHome.legacySite.basePath, '')
+        assert.equal(backMainHome.footerContactHref, '/contact-us')
         assert.equal(await evalInPage('window.__spaMarker'), 'alive')
+        assert.equal(await evalInPage('performance.timeOrigin'), initialTimeOrigin)
+        assert.equal(proxy.getDocumentRequests(), initialDocReqs)
 
         // 从 MX 独立域名进入同一页面：不调用 useSitePath() 也保持 MX 与空 requestBasePath
         await send('Page.navigate', { url: 'http://mx.medwish.test/site-only' })
@@ -147,16 +186,25 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
           return s.matchedBy === 'mx-host' && s.requestBasePath === ''
         }, 'SSR /site-only on MX host')
         await waitOrThrow(() => evalInPage(`Boolean(document.querySelector('#__nuxt')?.__vue_app__)`), 'vue app mounted on MX host /site-only')
+        const mxTimeOrigin = await evalInPage('performance.timeOrigin')
+        const mxDocReqs = proxy.getDocumentRequests()
         await evalInPage(`window.__mxMarker = 'alive'`)
-        await evalInPage(`document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/ssr-test')`)
+        assert.equal(await evalInPage(`document.querySelector('[data-testid="site-only-ssr"]').getAttribute('href')`), '/ssr-test')
+        await evalInPage(`document.querySelector('[data-testid="site-only-ssr"]').click()`)
         await waitOrThrow(() => evalInPage(`location.pathname === '/ssr-test'`), 'MX host SPA to /ssr-test')
         await evalInPage(`document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/site-only')`)
         const mxBack = await waitOrThrow(async () => {
           const s = await readOnlyState()
           return s.siteCode === 'mx' && s.matchedBy === 'mx-host' && s.requestBasePath === '' ? s : null
         }, 'MX host SPA back to /site-only')
+        const mxBackLive = await readLiveState()
         assert.equal(mxBack.legacySite.siteCode, 'mx')
+        assert.equal(mxBackLive.ctx.matchedBy, 'mx-host')
+        assert.equal(mxBackLive.legacySite.siteCode, 'mx')
+        assert.equal(mxBackLive.legacySite.basePath, '')
         assert.equal(await evalInPage('window.__mxMarker'), 'alive')
+        assert.equal(await evalInPage('performance.timeOrigin'), mxTimeOrigin)
+        assert.equal(proxy.getDocumentRequests(), mxDocReqs)
         assert.equal(await evalInPage(`document.querySelector('[data-testid="site-only-home"]').getAttribute('href')`), '/')
         assert.equal(await evalInPage(`document.querySelector('[data-testid="site-only-ssr"]').getAttribute('href')`), '/ssr-test')
         assert.deepEqual(await evalInPage('window.__vueWarnings || []'), [])
@@ -168,33 +216,71 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
       const server = await startNitroServer({ NUXT_PUBLIC_SITE_ENV: 'staging', NUXT_MX_HOSTS: 'mx.medwish.test' })
       sub.after(async () => server.stop())
 
-      await withHostProxy(server.port, async () => {
+      await withHostProxy(server.port, async (proxy) => {
         const browser = await launchBrowserSession(chromePath)
         sub.after(async () => browser.close())
         const { send, evalInPage, waitOrThrow, consoleErrors } = browser
 
-        await send('Page.navigate', { url: 'http://staging.medwish.com/' })
-        const readState = () => evalInPage(`JSON.parse(document.querySelector('[data-testid="site-state"]')?.textContent || '{}')`)
-        await waitOrThrow(() => evalInPage(`document.querySelector('[data-testid="site-env"]')?.textContent === 'staging'`), 'SSR siteEnv=staging')
-        await waitOrThrow(() => evalInPage(`Boolean(document.querySelector('#__nuxt')?.__vue_app__)`), 'vue app mounted')
-        // 页面通过 useSite().siteEnv（useState('site-env')）读取运行时环境，与 SSR 序列化值一致
-        assert.equal(await evalInPage(`document.querySelector('[data-testid="site-env"]')?.textContent`), 'staging')
+        await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
 
+        const readLiveState = () => evalInPage(`(() => {
+          const app = window.useNuxtApp?.() ?? document.querySelector('#__nuxt')?.__vue_app__?.$nuxt;
+          const router = app?.$router ?? document.querySelector('#__nuxt')?.__vue_app__?.config?.globalProperties?.$router;
+          const ctx = app?.payload?.state?.['$srequest-site-context'] ?? null;
+          const legacySite = app?.payload?.state?.['$ssite'] ?? null;
+          const siteEnv = app?.payload?.state?.['$ssite-env'] ?? null;
+          const footerLink = document.querySelector('[data-testid="footer-contact-us"]');
+          return {
+            mounted: Boolean(document.querySelector('#__nuxt')?.__vue_app__ && app && router),
+            pathname: location.pathname,
+            routeName: router?.currentRoute?.value?.name ?? null,
+            footerContactHref: footerLink?.getAttribute('href') ?? null,
+            timeOrigin: performance.timeOrigin,
+            siteEnv,
+            ctx: ctx ? JSON.parse(JSON.stringify(ctx)) : null,
+            legacySite: legacySite ? JSON.parse(JSON.stringify(legacySite)) : null
+          };
+        })()`)
+
+        await send('Page.navigate', { url: 'http://staging.medwish.com/' })
+        const initialStaging = await waitOrThrow(async () => {
+          const s = await readLiveState()
+          return s.mounted && s.siteEnv === 'staging' && s.ctx?.siteCode === 'main' ? s : null
+        }, 'SSR staging home')
+        assert.equal(initialStaging.siteEnv, 'staging')
+        assert.equal(initialStaging.ctx.isStagingHost, true)
+        assert.equal(initialStaging.legacySite.siteCode, 'main')
+        assert.equal(initialStaging.footerContactHref, '/contact-us')
+
+        const stagingTimeOrigin = initialStaging.timeOrigin
+        const stagingDocReqs = proxy.getDocumentRequests()
         await evalInPage(`window.__spaMarker = 'alive'`)
-        await evalInPage(`document.querySelector('[data-testid="goto-mx-btn"]').click()`)
-        await waitOrThrow(async () => (await readState()).siteCode === 'mx', 'SPA to /mx/')
-        assert.equal(await evalInPage(`document.querySelector('[data-testid="site-env"]')?.textContent`), 'staging')
+        await evalInPage(`document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/mx/')`)
+        const stagingMx = await waitOrThrow(async () => {
+          const s = await readLiveState()
+          return s.pathname === '/mx/' && s.routeName === 'mx-index' && s.ctx?.siteCode === 'mx' ? s : null
+        }, 'SPA to /mx/')
+        assert.equal(stagingMx.siteEnv, 'staging')
+        assert.equal(stagingMx.legacySite.siteCode, 'mx')
+        assert.equal(stagingMx.legacySite.basePath, '/mx')
+        assert.equal(stagingMx.footerContactHref, '/mx/contact-us')
+
         await evalInPage(`document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/')`)
-        await waitOrThrow(async () => {
-          const s = await readState()
-          return s.siteCode === 'main' && s.requestBasePath === ''
+        const stagingMain = await waitOrThrow(async () => {
+          const s = await readLiveState()
+          return s.pathname === '/' && s.routeName === 'index' && s.ctx?.siteCode === 'main' && s.ctx?.requestBasePath === '' ? s : null
         }, 'SPA back to /')
-        assert.equal(await evalInPage(`document.querySelector('[data-testid="site-env"]')?.textContent`), 'staging')
+        assert.equal(stagingMain.siteEnv, 'staging')
+        assert.equal(stagingMain.legacySite.siteCode, 'main')
+        assert.equal(stagingMain.footerContactHref, '/contact-us')
+
         await evalInPage(`document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/site-only')`)
         await waitOrThrow(() => evalInPage(`document.querySelector('[data-testid="site-only-env"]')?.textContent === 'staging'`), 'SPA /site-only siteEnv=staging')
         const stagingOnlyState = await evalInPage(`JSON.parse(document.querySelector('[data-testid="site-only-state"]').textContent)`)
         assert.equal(stagingOnlyState.siteEnv, 'staging')
         assert.equal(await evalInPage('window.__spaMarker'), 'alive')
+        assert.equal(await evalInPage('performance.timeOrigin'), stagingTimeOrigin)
+        assert.equal(proxy.getDocumentRequests(), stagingDocReqs)
         assert.deepEqual(await evalInPage('window.__vueWarnings || []'), [])
         assert.deepEqual(consoleErrors.filter((line) => /hydration|mismatch|vue-router|warn/i.test(line)), [])
       })

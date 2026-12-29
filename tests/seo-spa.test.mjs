@@ -133,18 +133,37 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
       await assertBrowserHead(browser, buildExpectedHead({ host: 'mx.medwish.test', path: '/', siteCode: 'mx', routeKind: 'home' }), 'A-mx-start')
 
       const mxSteps = [
-        { target: '/ssr-test', routeKind: 'ssr-test' },
-        { target: '/site-only', routeKind: 'site-only' },
-        { target: '/ssr-test', routeKind: 'ssr-test' },
-        { target: '/', routeKind: 'home' }
+        { target: '/ssr-test', routeKind: 'ssr-test', logicalPath: '/ssr-test' },
+        { target: '/site-only', routeKind: 'site-only', logicalPath: '/site-only' },
+        { target: '/ssr-test', routeKind: 'ssr-test', logicalPath: '/ssr-test' },
+        { target: '/', routeKind: 'home', logicalPath: '/' }
       ]
       for (const step of mxSteps) {
         await spaPush(browser, proxy, baseline, step.target, `A-mx ${step.target}`)
         await browser.waitOrThrow(() => browser.evalInPage(`location.pathname === ${JSON.stringify(step.target)}`), `A-mx url ${step.target}`)
-        const siteState = await browser.evalInPage(`(() => { const el = document.querySelector('[data-testid="site-state"]'); return el ? JSON.parse(el.textContent) : null })()`)
-        if (siteState) {
-          assert.equal(siteState.siteCode, 'mx', 'MX standalone host must keep siteCode=mx across SPA navigation')
-          assert.equal(siteState.requestBasePath, '', 'MX standalone host requestBasePath must stay empty')
+        const liveState = await browser.evalInPage(`(() => {
+          const app = window.useNuxtApp?.() ?? document.querySelector('#__nuxt')?.__vue_app__?.$nuxt;
+          const ctx = app?.payload?.state?.['$srequest-site-context'] ?? null;
+          const legacySite = app?.payload?.state?.['$ssite'] ?? null;
+          const siteOnlyEl = document.querySelector('[data-testid="site-only-state"]');
+          return {
+            ctx: ctx ? JSON.parse(JSON.stringify(ctx)) : null,
+            legacySite: legacySite ? JSON.parse(JSON.stringify(legacySite)) : null,
+            siteOnlyState: siteOnlyEl ? JSON.parse(siteOnlyEl.textContent) : null
+          };
+        })()`)
+        assert.ok(liveState.ctx, `A-mx ${step.target} must have live $srequest-site-context`)
+        assert.ok(liveState.legacySite, `A-mx ${step.target} must have live $ssite`)
+        assert.equal(liveState.ctx.siteCode, 'mx', 'MX standalone host must keep siteCode=mx across SPA navigation')
+        assert.equal(liveState.ctx.matchedBy, 'mx-host', 'MX standalone host must keep matchedBy=mx-host')
+        assert.equal(liveState.ctx.requestBasePath, '', 'MX standalone host requestBasePath must stay empty')
+        assert.equal(liveState.ctx.logicalPath, step.logicalPath, `MX standalone host logicalPath for ${step.target}`)
+        assert.equal(liveState.legacySite.siteCode, 'mx', 'MX standalone host $ssite.siteCode must stay mx')
+        assert.equal(liveState.legacySite.basePath, '', 'MX standalone host $ssite.basePath must stay empty')
+        if (step.routeKind === 'site-only') {
+          assert.ok(liveState.siteOnlyState, 'A-mx /site-only must render site-only-state DOM')
+          assert.equal(liveState.siteOnlyState.siteCode, 'mx')
+          assert.equal(liveState.siteOnlyState.requestBasePath, '')
         }
         const expected = buildExpectedHead({ host: 'mx.medwish.test', path: step.target, siteCode: 'mx', routeKind: step.routeKind })
         await assertBrowserHead(browser, expected, `A-mx ${step.target}`)
@@ -763,13 +782,29 @@ test('M33-D1 回归：MX 独立域名 /mx/ 的 Canonical、Title 与 SPA 往返�
       }), `M33-D1-spa-mx-standalone-${step.path}`)
       assert.ok(!snap.canonical?.includes('/mx/mx'), `SPA ${step.path} canonical must not contain /mx/mx`)
       assert.ok(!snap.og.url?.includes('/mx/mx'), `SPA ${step.path} og:url must not contain /mx/mx`)
-      const publicState = await browser.evalInPage(`(() => {
-        const el = document.querySelector('[data-testid="site-state"], [data-testid="site-only-state"]');
-        return el ? JSON.parse(el.textContent) : null;
+      const liveStep = await browser.evalInPage(`(() => {
+        const app = window.useNuxtApp?.() ?? document.querySelector('#__nuxt')?.__vue_app__?.$nuxt;
+        const ctx = app?.payload?.state?.['$srequest-site-context'] ?? null;
+        const legacySite = app?.payload?.state?.['$ssite'] ?? null;
+        const siteOnlyEl = document.querySelector('[data-testid="site-only-state"]');
+        return {
+          ctx: ctx ? JSON.parse(JSON.stringify(ctx)) : null,
+          legacySite: legacySite ? JSON.parse(JSON.stringify(legacySite)) : null,
+          siteOnlyState: siteOnlyEl ? JSON.parse(siteOnlyEl.textContent) : null
+        };
       })()`)
-      if (publicState) {
-        assert.equal(publicState.siteCode, 'mx', `SPA ${step.path} public state siteCode`)
-        assert.equal(publicState.requestBasePath, '', `SPA ${step.path} public state requestBasePath must stay ''`)
+      assert.ok(liveStep.ctx, `SPA ${step.path} must have live $srequest-site-context`)
+      assert.ok(liveStep.legacySite, `SPA ${step.path} must have live $ssite`)
+      assert.equal(liveStep.ctx.siteCode, 'mx', `SPA ${step.path} live ctx.siteCode`)
+      assert.equal(liveStep.ctx.matchedBy, 'mx-host', `SPA ${step.path} live ctx.matchedBy`)
+      assert.equal(liveStep.ctx.requestBasePath, '', `SPA ${step.path} live ctx.requestBasePath must stay ''`)
+      assert.equal(liveStep.ctx.logicalPath, step.logicalPath, `SPA ${step.path} live ctx.logicalPath`)
+      assert.equal(liveStep.legacySite.siteCode, 'mx', `SPA ${step.path} live $ssite.siteCode`)
+      assert.equal(liveStep.legacySite.basePath, '', `SPA ${step.path} live $ssite.basePath`)
+      if (step.routeKind === 'site-only') {
+        assert.ok(liveStep.siteOnlyState, `SPA ${step.path} must render site-only-state DOM`)
+        assert.equal(liveStep.siteOnlyState.siteCode, 'mx')
+        assert.equal(liveStep.siteOnlyState.requestBasePath, '')
       }
     }
     // 从 Nuxt payload.state 读取当前客户端上下文（SPA 导航时 useState 同步更新该对象）
