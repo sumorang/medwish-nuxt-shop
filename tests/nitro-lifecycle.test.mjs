@@ -150,17 +150,16 @@ const assertRealHomeSsr = (html, expected) => {
   const visible = extractVisibleBody(noComments)
   let hasNuxtRoot = false
   let hasLayoutBox = false
-  let footerHref = null
+  let totalFooterContactCount = 0
   for (const m of visible.matchAll(/<([a-z][a-z0-9-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?\s*>/gi)) {
-    const tag = m[1].toLowerCase()
     const attrs = parseTagAttrs(m[2])
     if (attrs.id === '__nuxt') hasNuxtRoot = true
     if (hasHtmlClass(attrs, 'layout-box')) hasLayoutBox = true
     if (typeof attrs['data-testid'] === 'string' && FORBIDDEN_HOME_TESTIDS.has(attrs['data-testid'])) {
       assert.fail(`Home must not render error/debug page marker data-testid="${attrs['data-testid']}"`)
     }
-    if (tag === 'a' && attrs['data-testid'] === 'footer-contact-us' && footerHref === null) {
-      footerHref = typeof attrs.href === 'string' ? attrs.href : null
+    if (attrs['data-testid'] === 'footer-contact-us') {
+      totalFooterContactCount += 1
     }
   }
   assert.ok(hasNuxtRoot, 'SSR HTML must contain real id="__nuxt" root element')
@@ -178,6 +177,28 @@ const assertRealHomeSsr = (html, expected) => {
   assert.ok(mainText.length > 0, '<main class="content-box"> must render non-empty home content')
   assert.doesNotMatch(visible, /Medwish 墨西哥站（Nuxt SSR 基础框架）/, 'Must not contain removed hardcoded pages/mx/index.vue copy')
   if (expected.footerContactHref !== undefined) {
+    const realFooters = []
+    for (const m of visible.matchAll(/<footer\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/footer>/gi)) {
+      const attrs = parseTagAttrs(m[1])
+      if (hasHtmlClass(attrs, 'footer-box')) realFooters.push(m[2])
+    }
+    assert.ok(realFooters.length > 0, 'SSR HTML must contain real <footer class="footer-box"> container')
+    assert.equal(totalFooterContactCount, 1, `data-testid="footer-contact-us" must be unique across page (found ${totalFooterContactCount})`)
+    let inFooterTestIdCount = 0
+    const inFooterAnchors = []
+    for (const footerInner of realFooters) {
+      for (const m of footerInner.matchAll(/<([a-z][a-z0-9-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?\s*>/gi)) {
+        const tag = m[1].toLowerCase()
+        const attrs = parseTagAttrs(m[2])
+        if (attrs['data-testid'] === 'footer-contact-us') {
+          inFooterTestIdCount += 1
+          if (tag === 'a') inFooterAnchors.push(attrs)
+        }
+      }
+    }
+    assert.equal(inFooterTestIdCount, 1, 'data-testid="footer-contact-us" must reside inside <footer class="footer-box">')
+    assert.equal(inFooterAnchors.length, 1, 'data-testid="footer-contact-us" inside <footer class="footer-box"> must be a real <a> element')
+    const footerHref = typeof inFooterAnchors[0].href === 'string' ? inFooterAnchors[0].href : null
     assert.equal(footerHref, expected.footerContactHref, 'PC footer-contact-us href')
   }
   return { ctx, legacySite, visible }
@@ -227,7 +248,9 @@ const assertSyncedSite = (state, expected, label) => {
     }
   }
   if (expected.footerContactHref !== undefined) {
-    assert.equal(state.footerVisible, true, `${label}: PC footer must be visible`)
+    assert.equal(state.footerVisible, true, `${label}: PC footer.footer-box must be visible`)
+    assert.equal(state.footerContactTotalCount, 1, `${label}: data-testid="footer-contact-us" must be unique across page`)
+    assert.equal(state.footerContactInFooterCount, 1, `${label}: footer.footer-box must contain unique real <a>[data-testid="footer-contact-us"]`)
     assert.equal(state.footerContactHref, expected.footerContactHref, `${label}: footer-contact-us href`)
   }
 }
@@ -552,6 +575,11 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
 
       let seq = 0
       const pending = new Map()
+      const docState = {
+        mainFrameId: null,
+        loaderId: null,
+        mainFrameNavigations: 0
+      }
 
       ws.on('message', (raw) => {
         const msg = JSON.parse(raw.toString())
@@ -559,6 +587,10 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
           const { resolve: ok, reject: fail } = pending.get(msg.id)
           pending.delete(msg.id)
           msg.error ? fail(new Error(msg.error.message)) : ok(msg.result)
+        } else if (msg.method === 'Page.frameNavigated' && !msg.params.frame.parentId) {
+          docState.mainFrameId = msg.params.frame.id
+          docState.loaderId = msg.params.frame.loaderId
+          docState.mainFrameNavigations += 1
         } else if (msg.method === 'Runtime.exceptionThrown') {
           consoleErrors.push(msg.params.exceptionDetails?.text || 'exception')
         } else if (msg.method === 'Runtime.consoleAPICalled' && ['error', 'warning'].includes(msg.params.type)) {
@@ -618,35 +650,215 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         mobile: false
       })
 
-      const readLiveState = () => evalInPage(`(() => {
+      const readLiveState = (markerKey = null) => evalInPage(`(() => {
         const app = window.useNuxtApp?.() ?? document.querySelector('#__nuxt')?.__vue_app__?.$nuxt;
         const router = app?.$router ?? document.querySelector('#__nuxt')?.__vue_app__?.config?.globalProperties?.$router;
         const ctx = app?.payload?.state?.['$srequest-site-context'] ?? null;
         const legacySite = app?.payload?.state?.['$ssite'] ?? null;
-        const footerLink = document.querySelector('[data-testid="footer-contact-us"]');
+        const allFooterContacts = Array.from(document.querySelectorAll('[data-testid="footer-contact-us"]'));
+        const inFooterAnchors = Array.from(document.querySelectorAll('footer.footer-box a[data-testid="footer-contact-us"]'));
         const footer = document.querySelector('footer.footer-box');
+        const footerRect = footer ? footer.getBoundingClientRect() : null;
         const mainEl = document.querySelector('main.content-box');
+        const mk = ${JSON.stringify(markerKey)};
         return {
-          mounted: Boolean(document.querySelector('#__nuxt')?.__vue_app__ && app && router),
+          readyState: document.readyState,
+          host: location.host,
           pathname: location.pathname,
+          hasApp: Boolean(app),
+          hasRouter: Boolean(router && router.currentRoute?.value),
+          isHydrating: app ? Boolean(app.isHydrating) : null,
+          interactiveReady: Boolean(document.readyState === 'complete' && app && app.isHydrating === false && router && router.currentRoute?.value?.name),
+          mounted: Boolean(document.querySelector('#__nuxt')?.__vue_app__ && app && router),
           routeName: router?.currentRoute?.value?.name ?? null,
           canonical: document.querySelector('link[rel="canonical"]')?.getAttribute('href') ?? null,
-          footerVisible: Boolean(footer && getComputedStyle(footer).display !== 'none'),
-          footerContactHref: footerLink?.getAttribute('href') ?? null,
+          footerVisible: Boolean(footer && getComputedStyle(footer).display !== 'none' && footerRect && footerRect.width > 0 && footerRect.height > 0),
+          footerContactTotalCount: allFooterContacts.length,
+          footerContactInFooterCount: inFooterAnchors.length,
+          footerContactHref: inFooterAnchors.length === 1 ? inFooterAnchors[0].getAttribute('href') : null,
           hasContactPage: Boolean(document.querySelector('[data-testid="static-page-contact-us"]')),
           homeMainText: (mainEl?.innerText ?? '').replace(/\\s+/g, ' ').trim(),
+          windowMarker: mk ? (window[mk] ?? null) : null,
           timeOrigin: performance.timeOrigin,
           ctx: ctx ? JSON.parse(JSON.stringify(ctx)) : null,
           legacySite: legacySite ? JSON.parse(JSON.stringify(legacySite)) : null
         };
       })()`)
 
-      const routerPush = (target) => evalInPage(`(window.useNuxtApp?.() ?? document.querySelector('#__nuxt').__vue_app__.$nuxt).$router.push(${JSON.stringify(target)})`)
+      const captureDiagnostic = async (label, before, extra = {}) => {
+        let after = null
+        try {
+          after = await readLiveState(before?.markerKey ?? null)
+        } catch (err) {
+          after = { evalError: err.message }
+        }
+        return JSON.stringify({
+          label,
+          before: before ? {
+            host: before.host,
+            pathname: before.pathname,
+            routeName: before.routeName,
+            isHydrating: before.isHydrating,
+            targetHref: before.targetHref ?? null,
+            markerKey: before.markerKey ?? null,
+            timeOrigin: before.timeOrigin,
+            docRequests: before.docRequests,
+            loaderId: before.loaderId
+          } : null,
+          after: after && !after.evalError ? {
+            host: after.host,
+            pathname: after.pathname,
+            routeName: after.routeName,
+            isHydrating: after.isHydrating,
+            footerContactHref: after.footerContactHref,
+            windowMarker: after.windowMarker,
+            timeOrigin: after.timeOrigin,
+            docRequestsDelta: before ? documentRequests - before.docRequests : null,
+            loaderId: docState.loaderId
+          } : { ...after, docRequestsDelta: before ? documentRequests - before.docRequests : null, loaderId: docState.loaderId },
+          ...extra
+        })
+      }
+
+      const checkSameDocViolation = async (baseline, label, liveState = null) => {
+        const s = liveState ?? await readLiveState(baseline.markerKey)
+        const reasons = []
+        if (s.windowMarker !== 'alive') reasons.push(`window.${baseline.markerKey}=${JSON.stringify(s.windowMarker)} (expected "alive")`)
+        if (s.timeOrigin !== baseline.timeOrigin) reasons.push(`timeOrigin=${s.timeOrigin} (expected ${baseline.timeOrigin})`)
+        if (documentRequests !== baseline.docRequests) reasons.push(`docRequestsDelta=${documentRequests - baseline.docRequests} (expected 0)`)
+        if (baseline.loaderId && docState.loaderId && docState.loaderId !== baseline.loaderId) {
+          reasons.push(`loaderId=${docState.loaderId} (expected ${baseline.loaderId})`)
+        }
+        if (reasons.length > 0) {
+          const diag = await captureDiagnostic(label, baseline, { sameDocReasons: reasons })
+          assert.fail(`${label}: unexpected document navigation detected (${reasons.join('; ')}); diag=${diag}`)
+        }
+      }
+
+      const waitForInteractive = async ({ host, pathname, expected, label, selector = null }) => {
+        const state = await waitOrThrow(async () => {
+          const s = await readLiveState()
+          if (s.host !== host || s.pathname !== pathname) return null
+          if (!s.interactiveReady) return null
+          if (expected && !isClickTransitionReady(s, expected)) return null
+          if (selector) {
+            const ok = await evalInPage(`(() => {
+              const els = document.querySelectorAll(${JSON.stringify(selector)});
+              if (els.length !== 1) return false;
+              const r = els[0].getBoundingClientRect();
+              return r.width > 0 && r.height > 0;
+            })()`)
+            if (!ok) return null
+          }
+          return s
+        }, label)
+        // 等待一个渲染帧确保水合后的事件绑定已提交
+        await evalInPage(`new Promise((r) => requestAnimationFrame(() => r(true)))`)
+        return state
+      }
+
+      const clickElementWithMouse = async (selector, baseline, label) => {
+        const prep = await evalInPage(`(() => {
+          const els = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
+          if (els.length !== 1) return { ok: false, reason: 'expected 1 element, found ' + els.length };
+          const el = els[0];
+          const style = getComputedStyle(el);
+          if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') {
+            return { ok: false, reason: 'element not visible/interactive' };
+          }
+          el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return { ok: false, reason: 'zero bounding rect' };
+          const x = rect.left + rect.width / 2;
+          const y = rect.top + rect.height / 2;
+          const hit = document.elementFromPoint(x, y);
+          const hitMatched = Boolean(hit && (hit === el || el.contains(hit)));
+          window.__lastMouseClick = null;
+          window.addEventListener('click', (e) => {
+            window.__lastMouseClick = {
+              isTrusted: Boolean(e.isTrusted),
+              targetMatched: Boolean(e.target && (e.target === el || el.contains(e.target)))
+            };
+          }, { capture: true, once: true });
+          return {
+            ok: true,
+            x,
+            y,
+            hitMatched,
+            hitTag: hit ? hit.tagName : null,
+            href: el.getAttribute('href')
+          };
+        })()`)
+        assert.equal(prep.ok, true, `${label}: target ${selector} not ready (${prep.reason})`)
+        assert.equal(prep.hitMatched, true, `${label}: elementFromPoint(${prep.x}, ${prep.y}) hit ${prep.hitTag} instead of ${selector}`)
+        baseline.targetHref = prep.href
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: prep.x, y: prep.y, button: 'none' })
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: prep.x, y: prep.y, button: 'left', clickCount: 1 })
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: prep.x, y: prep.y, button: 'left', clickCount: 1 })
+        let clickMeta = null
+        try {
+          clickMeta = await evalInPage('window.__lastMouseClick')
+        } catch {}
+        if (clickMeta) {
+          assert.equal(clickMeta.isTrusted, true, `${label}: real mouse click must be isTrusted=true`)
+          assert.equal(clickMeta.targetMatched, true, `${label}: real mouse click must hit target ${selector}`)
+        }
+        return prep
+      }
+
+      let navOpSeq = 0
+      const routerPushTracked = async (target, baseline, stepLabel) => {
+        const opId = `nav_${++navOpSeq}`
+        const started = await evalInPage(`(() => {
+          const app = window.useNuxtApp?.() ?? document.querySelector('#__nuxt')?.__vue_app__?.$nuxt;
+          const router = app?.$router ?? document.querySelector('#__nuxt')?.__vue_app__?.config?.globalProperties?.$router;
+          if (!router) return { ok: false, reason: 'router unavailable' };
+          window.__navOps = window.__navOps || {};
+          const from = location.pathname;
+          const op = { id: ${JSON.stringify(opId)}, step: ${JSON.stringify(stepLabel)}, from, to: ${JSON.stringify(target)}, status: 'pending', failureType: null, error: null, promise: null };
+          window.__navOps[op.id] = op;
+          op.promise = Promise.resolve(router.push(${JSON.stringify(target)})).then(
+            (failure) => {
+              op.status = failure ? 'cancelled' : 'resolved';
+              op.failureType = failure?.type ?? null;
+            },
+            (err) => {
+              op.status = 'rejected';
+              op.error = err?.message || String(err);
+            }
+          );
+          return { ok: true, id: op.id, from, to: op.to };
+        })()`)
+        assert.equal(started.ok, true, `${stepLabel}: failed to start router.push(${target}): ${started.reason}`)
+        const result = await waitOrThrow(async () => {
+          await checkSameDocViolation(baseline, `${stepLabel} (during router.push)`)
+          const st = await evalInPage(`(() => {
+            const op = window.__navOps?.[${JSON.stringify(opId)}];
+            return op ? { status: op.status, failureType: op.failureType, error: op.error, from: op.from, to: op.to } : null;
+          })()`)
+          if (!st || st.status === 'pending') return null
+          return st
+        }, `${stepLabel}: router.push(${target}) settle`)
+        await evalInPage(`delete window.__navOps?.[${JSON.stringify(opId)}]`).catch(() => {})
+        assert.equal(result.status, 'resolved', `${stepLabel}: router.push(${result.from} -> ${result.to}) expected resolved, got ${JSON.stringify(result)}`)
+        return result
+      }
+
+      const waitTransitionSameDoc = async (baseline, predicate, label) => {
+        const deadline = Date.now() + 8000
+        let lastState = null
+        while (Date.now() < deadline) {
+          lastState = await readLiveState(baseline.markerKey)
+          await checkSameDocViolation(baseline, label, lastState)
+          if (predicate(lastState)) return lastState
+          await new Promise((r) => setTimeout(r, 50))
+        }
+        const diag = await captureDiagnostic(label, baseline, { timeout: true })
+        assert.fail(`CSR transition timed out: ${label}; diag=${diag}`)
+      }
 
       const assertSameDoc = async (baseline, label) => {
-        assert.equal(await evalInPage(`window[${JSON.stringify(baseline.markerKey)}]`), 'alive', `${label}: must preserve window marker`)
-        assert.equal(await evalInPage('performance.timeOrigin'), baseline.timeOrigin, `${label}: performance.timeOrigin must not change`)
-        assert.equal(documentRequests, baseline.docRequests, `${label}: must not issue new HTML document request`)
+        await checkSameDocViolation(baseline, label)
       }
 
       // 0. 直访主站首页 www.medwish.com/
@@ -667,17 +879,29 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         footerContactHref: '/contact-us',
         expectContactPage: false
       }
-      const initialMain = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return s.mounted && s.footerVisible && isClickTransitionReady(s, initialMainExpected) ? s : null
-      }, 'main home mounted')
+      const initialMain = await waitForInteractive({
+        host: 'www.medwish.com',
+        pathname: '/',
+        expected: initialMainExpected,
+        selector: 'footer.footer-box a[data-testid="footer-contact-us"]',
+        label: 'main home interactive'
+      })
       assertSyncedSite(initialMain, initialMainExpected, 'initial main /')
 
       await evalInPage(`window.__spaMarker = 'alive'`)
-      const mainBaseline = { markerKey: '__spaMarker', timeOrigin: initialMain.timeOrigin, docRequests: documentRequests }
+      const mainBaseline = {
+        markerKey: '__spaMarker',
+        host: initialMain.host,
+        pathname: initialMain.pathname,
+        routeName: initialMain.routeName,
+        isHydrating: initialMain.isHydrating,
+        timeOrigin: initialMain.timeOrigin,
+        docRequests: documentRequests,
+        loaderId: docState.loaderId
+      }
 
-      // 0b. 真实点击 PC 页脚 Contact Us -> 内页真实点击 Logo 返回首页（goHome -> /index）
-      await evalInPage(`document.querySelector('[data-testid="footer-contact-us"]').click()`)
+      // 0b. 真实鼠标点击 PC 页脚 Contact Us -> 内页真实鼠标点击 Logo 返回首页（goHome -> /index）
+      await clickElementWithMouse('footer.footer-box a[data-testid="footer-contact-us"]', mainBaseline, 'Main footer-contact-us click')
       const mainContactExpected = {
         pathname: '/contact-us',
         routeName: 'contact-us',
@@ -694,14 +918,11 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         footerContactHref: '/contact-us',
         expectContactPage: true
       }
-      const afterContactMain = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return isClickTransitionReady(s, mainContactExpected) ? s : null
-      }, 'Main click footer contact-us')
+      const afterContactMain = await waitTransitionSameDoc(mainBaseline, (s) => isClickTransitionReady(s, mainContactExpected), 'Main click footer contact-us')
       await assertSameDoc(mainBaseline, 'Main footer-contact-us click')
       assertSyncedSite(afterContactMain, mainContactExpected, 'Main click footer contact-us')
 
-      await evalInPage(`document.querySelector('button.layout-logo').click()`)
+      await clickElementWithMouse('button.layout-logo', mainBaseline, 'Main Logo goHome click')
       const mainLogoExpected = {
         pathname: '/index',
         routeName: 'index',
@@ -718,15 +939,12 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         footerContactHref: '/contact-us',
         expectContactPage: false
       }
-      const afterLogoMain = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return isClickTransitionReady(s, mainLogoExpected) ? s : null
-      }, 'Main Logo click goHome -> /index')
+      const afterLogoMain = await waitTransitionSameDoc(mainBaseline, (s) => isClickTransitionReady(s, mainLogoExpected), 'Main Logo click goHome -> /index')
       await assertSameDoc(mainBaseline, 'Main Logo goHome')
       assertSyncedSite(afterLogoMain, mainLogoExpected, 'Main Logo -> /index')
 
-      // 1. 通过真实 router.push('/mx/') 无刷新进入 MX 子路径
-      await routerPush('/mx/')
+      // 1. 通过受控 router.push('/mx/') 无刷新进入 MX 子路径
+      await routerPushTracked('/mx/', mainBaseline, 'Main /index -> /mx/')
       const mxHomeExpected = {
         pathname: '/mx/',
         routeName: 'mx-index',
@@ -743,15 +961,12 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         footerContactHref: '/mx/contact-us',
         expectContactPage: false
       }
-      const afterPushMx = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return isClickTransitionReady(s, mxHomeExpected) ? s : null
-      }, 'router.push /mx/ updates site context')
+      const afterPushMx = await waitTransitionSameDoc(mainBaseline, (s) => isClickTransitionReady(s, mxHomeExpected), 'router.push /mx/ updates site context')
       await assertSameDoc(mainBaseline, 'router.push /mx/')
       assertSyncedSite(afterPushMx, mxHomeExpected, 'SPA /mx/')
 
-      // 1b. MX 子路径下真实点击页脚 Contact Us -> 点击 Logo 返回 /mx/index
-      await evalInPage(`document.querySelector('[data-testid="footer-contact-us"]').click()`)
+      // 1b. MX 子路径下真实鼠标点击页脚 Contact Us -> 点击 Logo 返回 /mx/index
+      await clickElementWithMouse('footer.footer-box a[data-testid="footer-contact-us"]', mainBaseline, 'MX footer-contact-us click')
       const mxContactExpected = {
         pathname: '/mx/contact-us',
         routeName: 'mx-contact-us',
@@ -768,14 +983,11 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         footerContactHref: '/mx/contact-us',
         expectContactPage: true
       }
-      const afterContactMx = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return isClickTransitionReady(s, mxContactExpected) ? s : null
-      }, 'MX click footer contact-us')
+      const afterContactMx = await waitTransitionSameDoc(mainBaseline, (s) => isClickTransitionReady(s, mxContactExpected), 'MX click footer contact-us')
       await assertSameDoc(mainBaseline, 'MX footer-contact-us click')
       assertSyncedSite(afterContactMx, mxContactExpected, 'MX click footer contact-us')
 
-      await evalInPage(`document.querySelector('button.layout-logo').click()`)
+      await clickElementWithMouse('button.layout-logo', mainBaseline, 'MX Logo goHome click')
       const mxLogoExpected = {
         pathname: '/mx/index',
         routeName: 'mx-index',
@@ -792,73 +1004,76 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         footerContactHref: '/mx/contact-us',
         expectContactPage: false
       }
-      const afterLogoMx = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return isClickTransitionReady(s, mxLogoExpected) ? s : null
-      }, 'MX Logo click goHome -> /mx/index')
+      const afterLogoMx = await waitTransitionSameDoc(mainBaseline, (s) => isClickTransitionReady(s, mxLogoExpected), 'MX Logo click goHome -> /mx/index')
       await assertSameDoc(mainBaseline, 'MX Logo goHome')
       assertSyncedSite(afterLogoMx, mxLogoExpected, 'MX Logo -> /mx/index')
 
       // 2. 在 /mx/ 下通过 router.push('/') 返回主站，验证上下文恢复
-      await routerPush('/')
-      const afterBackMain = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return isClickTransitionReady(s, initialMainExpected) ? s : null
-      }, 'SPA back to / restores main context')
+      await routerPushTracked('/', mainBaseline, 'MX /mx/index -> /')
+      const afterBackMain = await waitTransitionSameDoc(mainBaseline, (s) => isClickTransitionReady(s, initialMainExpected), 'SPA back to / restores main context')
       await assertSameDoc(mainBaseline, 'SPA back to /')
       assertSyncedSite(afterBackMain, initialMainExpected, 'SPA back to /')
 
-      // 3. 主站 / -> router.push('/ssr-test') -> 真实点击 /ssr-test 返回首页链接 -> /，另验证 /site-only 调试链接
-      await routerPush('/ssr-test')
-      await waitOrThrow(() => evalInPage(`location.pathname === '/ssr-test' && document.querySelector('h1')?.textContent === 'SSR 测试页'`), 'ssr-test h1')
-      await assertSameDoc(mainBaseline, 'SPA to /ssr-test')
-      await evalInPage(`document.querySelector('.nav-links a[href="/"]').click()`)
+      // 3. 主站 / -> router.push('/ssr-test') -> 真实鼠标点击 /ssr-test 返回首页链接 -> /，另验证 /site-only 调试链接
+      await routerPushTracked('/ssr-test', mainBaseline, 'Main / -> /ssr-test')
       await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return s.pathname === '/' && s.routeName === 'index' && s.ctx?.siteCode === 'main'
-      }, 'ssr-test link click back to /')
+        await checkSameDocViolation(mainBaseline, 'SPA to /ssr-test')
+        return evalInPage(`location.pathname === '/ssr-test' && document.querySelector('h1')?.textContent === 'SSR 测试页' && Boolean(document.querySelector('.nav-links a[href="/"]'))`)
+      }, 'ssr-test h1')
+      await assertSameDoc(mainBaseline, 'SPA to /ssr-test')
+      await clickElementWithMouse('.nav-links a[href="/"]', mainBaseline, 'ssr-test link back to /')
+      await waitTransitionSameDoc(mainBaseline, (s) => isClickTransitionReady(s, initialMainExpected), 'ssr-test link click back to /')
       await assertSameDoc(mainBaseline, 'ssr-test link back to /')
 
-      await routerPush('/site-only')
-      await waitOrThrow(() => evalInPage(`location.pathname === '/site-only' && Boolean(document.querySelector('[data-testid="site-only-ssr"]'))`), 'Main /site-only')
+      await routerPushTracked('/site-only', mainBaseline, 'Main / -> /site-only')
+      await waitOrThrow(async () => {
+        await checkSameDocViolation(mainBaseline, 'Main /site-only')
+        return evalInPage(`location.pathname === '/site-only' && Boolean(document.querySelector('[data-testid="site-only-ssr"]'))`)
+      }, 'Main /site-only')
       assert.equal(await evalInPage(`document.querySelector('[data-testid="site-only-ssr"]')?.getAttribute('href')`), '/ssr-test')
-      await evalInPage(`document.querySelector('[data-testid="site-only-ssr"]').click()`)
-      await waitOrThrow(() => evalInPage(`location.pathname === '/ssr-test' && document.querySelector('h1')?.textContent === 'SSR 测试页'`), 'site-only-ssr link click')
+      await clickElementWithMouse('[data-testid="site-only-ssr"]', mainBaseline, 'Main site-only-ssr click')
+      await waitOrThrow(async () => {
+        await checkSameDocViolation(mainBaseline, 'Main site-only-ssr click')
+        return evalInPage(`location.pathname === '/ssr-test' && document.querySelector('h1')?.textContent === 'SSR 测试页'`)
+      }, 'site-only-ssr link click')
       await assertSameDoc(mainBaseline, 'Main site-only-ssr click')
-      await routerPush('/')
-      await waitOrThrow(async () => (await readLiveState()).pathname === '/', 'back to / before second round')
+      await routerPushTracked('/', mainBaseline, 'Main /ssr-test -> /')
+      await waitTransitionSameDoc(mainBaseline, (s) => isClickTransitionReady(s, initialMainExpected), 'back to / before second round')
 
       // 4. 再次通过 router.push('/mx/') 进入 MX 后返回 /
-      await routerPush('/mx/')
-      await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return s.ctx?.siteCode === 'mx' && s.routeName === 'mx-index' && s.footerContactHref === '/mx/contact-us'
-      }, 'second enter /mx/')
-      await routerPush('/')
-      await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return s.ctx?.siteCode === 'main' && s.ctx?.requestBasePath === '' && s.routeName === 'index' && s.footerContactHref === '/contact-us'
-      }, 'second back to /')
+      await routerPushTracked('/mx/', mainBaseline, 'Second round / -> /mx/')
+      await waitTransitionSameDoc(mainBaseline, (s) => isClickTransitionReady(s, mxHomeExpected), 'second enter /mx/')
+      await routerPushTracked('/', mainBaseline, 'Second round /mx/ -> /')
+      await waitTransitionSameDoc(mainBaseline, (s) => isClickTransitionReady(s, initialMainExpected), 'second back to /')
       await assertSameDoc(mainBaseline, 'second round /mx/ <-> /')
 
       // 5. 整页刷新验证 /mx/ SSR 首屏上下文与客户端一致，随后 SPA 返回主站 /
       await send('Page.navigate', { url: 'http://www.medwish.com/mx/' })
-      const ssrMx = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return s.mounted && s.footerVisible && isClickTransitionReady(s, mxHomeExpected) ? s : null
-      }, 'SSR /mx/ home')
+      const ssrMx = await waitForInteractive({
+        host: 'www.medwish.com',
+        pathname: '/mx/',
+        expected: mxHomeExpected,
+        selector: 'footer.footer-box a[data-testid="footer-contact-us"]',
+        label: 'SSR /mx/ home interactive'
+      })
       assertSyncedSite(ssrMx, mxHomeExpected, 'full reload /mx/')
       await evalInPage(`window.__mxReloadMarker = 'alive'`)
-      const mxReloadBaseline = { markerKey: '__mxReloadMarker', timeOrigin: ssrMx.timeOrigin, docRequests: documentRequests }
-      await routerPush('/')
-      const afterReloadBackMain = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return isClickTransitionReady(s, initialMainExpected) ? s : null
-      }, 'SPA /mx/ -> /')
+      const mxReloadBaseline = {
+        markerKey: '__mxReloadMarker',
+        host: ssrMx.host,
+        pathname: ssrMx.pathname,
+        routeName: ssrMx.routeName,
+        isHydrating: ssrMx.isHydrating,
+        timeOrigin: ssrMx.timeOrigin,
+        docRequests: documentRequests,
+        loaderId: docState.loaderId
+      }
+      await routerPushTracked('/', mxReloadBaseline, 'After reload /mx/ -> /')
+      const afterReloadBackMain = await waitTransitionSameDoc(mxReloadBaseline, (s) => isClickTransitionReady(s, initialMainExpected), 'SPA /mx/ -> /')
       await assertSameDoc(mxReloadBaseline, 'SPA /mx/ -> / after reload')
       assertSyncedSite(afterReloadBackMain, initialMainExpected, 'SPA /mx/ -> / after reload')
 
-      // 6. MX 独立域名 mx.medwish.test/ 正常入口进入，保持 MX 且站内链接不带 /mx，SPA 跳转与 Logo 返回后仍保持 MX
+      // 6. MX 独立域名 mx.medwish.test/ 正常入口进入，保持 MX 且站内链接不带 /mx，真实鼠标点击跳转与 Logo 返回后仍保持 MX
       await send('Page.navigate', { url: 'http://mx.medwish.test/' })
       const mxHostHomeExpected = {
         pathname: '/',
@@ -876,17 +1091,29 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         footerContactHref: '/contact-us',
         expectContactPage: false
       }
-      const mxHostState = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return s.mounted && s.footerVisible && isClickTransitionReady(s, mxHostHomeExpected) ? s : null
-      }, 'MX host home')
+      const mxHostState = await waitForInteractive({
+        host: 'mx.medwish.test',
+        pathname: '/',
+        expected: mxHostHomeExpected,
+        selector: 'footer.footer-box a[data-testid="footer-contact-us"]',
+        label: 'MX host home interactive'
+      })
       assertSyncedSite(mxHostState, mxHostHomeExpected, 'MX host direct /')
 
       await evalInPage(`window.__mxMarker = 'alive'`)
-      const mxHostBaseline = { markerKey: '__mxMarker', timeOrigin: mxHostState.timeOrigin, docRequests: documentRequests }
+      const mxHostBaseline = {
+        markerKey: '__mxMarker',
+        host: mxHostState.host,
+        pathname: mxHostState.pathname,
+        routeName: mxHostState.routeName,
+        isHydrating: mxHostState.isHydrating,
+        timeOrigin: mxHostState.timeOrigin,
+        docRequests: documentRequests,
+        loaderId: docState.loaderId
+      }
 
-      // 6b. MX 独立域名真实点击页脚 Contact Us -> 点击 Logo 返回首页，严格校验路径、路由名、正文与 canonical
-      await evalInPage(`document.querySelector('[data-testid="footer-contact-us"]').click()`)
+      // 6b. MX 独立域名真实鼠标点击页脚 Contact Us -> 点击 Logo 返回首页，严格校验路径、路由名、正文与 canonical
+      await clickElementWithMouse('footer.footer-box a[data-testid="footer-contact-us"]', mxHostBaseline, 'MX host footer-contact-us click')
       const mxHostContactExpected = {
         pathname: '/mx/contact-us',
         routeName: 'mx-contact-us',
@@ -903,14 +1130,11 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         footerContactHref: '/contact-us',
         expectContactPage: true
       }
-      const mxHostAfterContact = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return isClickTransitionReady(s, mxHostContactExpected) ? s : null
-      }, 'MX host footer contact-us click')
+      const mxHostAfterContact = await waitTransitionSameDoc(mxHostBaseline, (s) => isClickTransitionReady(s, mxHostContactExpected), 'MX host footer contact-us click')
       await assertSameDoc(mxHostBaseline, 'MX host footer-contact-us click')
       assertSyncedSite(mxHostAfterContact, mxHostContactExpected, 'MX host footer-contact-us click')
 
-      await evalInPage(`document.querySelector('button.layout-logo').click()`)
+      await clickElementWithMouse('button.layout-logo', mxHostBaseline, 'MX host Logo goHome click')
       const mxHostLogoExpected = {
         pathname: '/mx/index',
         routeName: 'mx-index',
@@ -927,26 +1151,26 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         footerContactHref: '/contact-us',
         expectContactPage: false
       }
-      const mxHostAfterLogo = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return isClickTransitionReady(s, mxHostLogoExpected) ? s : null
-      }, 'MX host Logo goHome -> /mx/index (mx-index)')
+      const mxHostAfterLogo = await waitTransitionSameDoc(mxHostBaseline, (s) => isClickTransitionReady(s, mxHostLogoExpected), 'MX host Logo goHome -> /mx/index (mx-index)')
       await assertSameDoc(mxHostBaseline, 'MX host Logo goHome')
       assert.ok(!mxHostAfterLogo.pathname.includes('/mx/mx'), 'MX host Logo pathname must not contain /mx/mx')
       assertSyncedSite(mxHostAfterLogo, mxHostLogoExpected, 'MX host Logo goHome')
 
-      // 6c. MX 独立域名 /site-only 真实点击 site-only-ssr -> /ssr-test -> 真实点击返回首页 -> /
-      await routerPush('/site-only')
-      await waitOrThrow(() => evalInPage(`location.pathname === '/site-only' && Boolean(document.querySelector('[data-testid="site-only-ssr"]'))`), 'MX host /site-only')
+      // 6c. MX 独立域名 /site-only 真实鼠标点击 site-only-ssr -> /ssr-test -> 真实鼠标点击返回首页 -> /
+      await routerPushTracked('/site-only', mxHostBaseline, 'MX host /mx/index -> /site-only')
+      await waitOrThrow(async () => {
+        await checkSameDocViolation(mxHostBaseline, 'MX host /site-only')
+        return evalInPage(`location.pathname === '/site-only' && Boolean(document.querySelector('[data-testid="site-only-ssr"]'))`)
+      }, 'MX host /site-only')
       assert.equal(await evalInPage(`document.querySelector('[data-testid="site-only-ssr"]')?.getAttribute('href')`), '/ssr-test')
-      await evalInPage(`document.querySelector('[data-testid="site-only-ssr"]').click()`)
-      await waitOrThrow(() => evalInPage(`location.pathname === '/ssr-test' && document.querySelector('h1')?.textContent === 'SSR 测试页'`), 'MX host site-only-ssr click')
+      await clickElementWithMouse('[data-testid="site-only-ssr"]', mxHostBaseline, 'MX host site-only-ssr click')
+      await waitOrThrow(async () => {
+        await checkSameDocViolation(mxHostBaseline, 'MX host site-only-ssr click')
+        return evalInPage(`location.pathname === '/ssr-test' && document.querySelector('h1')?.textContent === 'SSR 测试页' && Boolean(document.querySelector('.nav-links a[href="/"]'))`)
+      }, 'MX host site-only-ssr click')
       await assertSameDoc(mxHostBaseline, 'MX host site-only-ssr click')
-      await evalInPage(`document.querySelector('.nav-links a[href="/"]').click()`)
-      const mxHostAfterNav = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return isClickTransitionReady(s, mxHostHomeExpected) ? s : null
-      }, 'MX host SPA back to /')
+      await clickElementWithMouse('.nav-links a[href="/"]', mxHostBaseline, 'MX host ssr-test back to /')
+      const mxHostAfterNav = await waitTransitionSameDoc(mxHostBaseline, (s) => isClickTransitionReady(s, mxHostHomeExpected), 'MX host SPA back to /')
       await assertSameDoc(mxHostBaseline, 'MX host SPA back to /')
       assertSyncedSite(mxHostAfterNav, mxHostHomeExpected, 'MX host back to /')
       assert.deepEqual(await evalInPage('window.__vueWarnings || []'), [], 'No Vue hydration warnings across all SPA transitions')

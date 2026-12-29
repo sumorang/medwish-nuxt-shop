@@ -137,17 +137,16 @@ const assertRealHomeSsrHtml = (html, expected, label) => {
   const visible = extractVisibleBody(noComments)
   let hasNuxtRoot = false
   let hasLayoutBox = false
-  let footerHref = null
+  let totalFooterContactCount = 0
   for (const m of visible.matchAll(/<([a-z][a-z0-9-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?\s*>/gi)) {
-    const tag = m[1].toLowerCase()
     const attrs = parseTagAttrs(m[2])
     if (attrs.id === '__nuxt') hasNuxtRoot = true
     if (hasHtmlClass(attrs, 'layout-box')) hasLayoutBox = true
     if (typeof attrs['data-testid'] === 'string' && FORBIDDEN_HOME_TESTIDS.has(attrs['data-testid'])) {
       throw new Error(`${label} 命中了错误页或调试页标记 data-testid="${attrs['data-testid']}" 而非真实首页`)
     }
-    if (tag === 'a' && attrs['data-testid'] === 'footer-contact-us' && footerHref === null) {
-      footerHref = typeof attrs.href === 'string' ? attrs.href : null
+    if (attrs['data-testid'] === 'footer-contact-us') {
+      totalFooterContactCount += 1
     }
   }
   if (!hasNuxtRoot) {
@@ -171,6 +170,39 @@ const assertRealHomeSsrHtml = (html, expected, label) => {
   if (!mainText) {
     throw new Error(`${label} 主内容区 <main> 未输出可见页面正文`)
   }
+  const realFooters = []
+  for (const m of visible.matchAll(/<footer\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/footer>/gi)) {
+    const attrs = parseTagAttrs(m[1])
+    if (hasHtmlClass(attrs, 'footer-box')) realFooters.push(m[2])
+  }
+  if (realFooters.length === 0) {
+    throw new Error(`${label} 缺少真实页脚容器 <footer class="footer-box">`)
+  }
+  if (totalFooterContactCount === 0) {
+    throw new Error(`${label} 缺少 data-testid="footer-contact-us"`)
+  }
+  if (totalFooterContactCount > 1) {
+    throw new Error(`${label} 全页 data-testid="footer-contact-us" 不唯一（实际 ${totalFooterContactCount} 个，要求 1 个）`)
+  }
+  let inFooterTestIdCount = 0
+  const inFooterAnchors = []
+  for (const footerInner of realFooters) {
+    for (const m of footerInner.matchAll(/<([a-z][a-z0-9-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?\s*>/gi)) {
+      const tag = m[1].toLowerCase()
+      const attrs = parseTagAttrs(m[2])
+      if (attrs['data-testid'] === 'footer-contact-us') {
+        inFooterTestIdCount += 1
+        if (tag === 'a') inFooterAnchors.push(attrs)
+      }
+    }
+  }
+  if (inFooterTestIdCount === 0) {
+    throw new Error(`${label} data-testid="footer-contact-us" 位于 <footer class="footer-box"> 之外`)
+  }
+  if (inFooterAnchors.length !== 1) {
+    throw new Error(`${label} <footer class="footer-box"> 内的 data-testid="footer-contact-us" 必须是唯一真实 <a> 标签`)
+  }
+  const footerHref = typeof inFooterAnchors[0].href === 'string' ? inFooterAnchors[0].href : null
   if (footerHref !== expected.footerContactHref) {
     throw new Error(`${label} PC 页脚 footer-contact-us href 期望 ${JSON.stringify(expected.footerContactHref)}，实际 ${JSON.stringify(footerHref)}`)
   }
