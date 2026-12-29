@@ -720,18 +720,40 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         })
       }
 
+      const waitValidLoaderId = async (label) => waitOrThrow(() => {
+        const id = docState.loaderId
+        return typeof id === 'string' && id.length > 0 ? id : null
+      }, `${label}: valid main-frame loaderId`)
+
       const checkSameDocViolation = async (baseline, label, liveState = null) => {
-        const s = liveState ?? await readLiveState(baseline.markerKey)
+        const currentLoaderId = docState.loaderId ?? null
+        let s = liveState
+        let readErr = null
+        if (!s) {
+          try {
+            s = await readLiveState(baseline.markerKey)
+          } catch (err) {
+            readErr = err
+            s = { evalError: err.message }
+          }
+        }
         const reasons = []
-        if (s.windowMarker !== 'alive') reasons.push(`window.${baseline.markerKey}=${JSON.stringify(s.windowMarker)} (expected "alive")`)
-        if (s.timeOrigin !== baseline.timeOrigin) reasons.push(`timeOrigin=${s.timeOrigin} (expected ${baseline.timeOrigin})`)
+        if (readErr) reasons.push(`readLiveState threw: ${readErr.message}`)
+        else {
+          if (s.windowMarker !== 'alive') reasons.push(`window.${baseline.markerKey}=${JSON.stringify(s.windowMarker)} (expected "alive")`)
+          if (s.timeOrigin !== baseline.timeOrigin) reasons.push(`timeOrigin=${s.timeOrigin} (expected ${baseline.timeOrigin})`)
+        }
         if (documentRequests !== baseline.docRequests) reasons.push(`docRequestsDelta=${documentRequests - baseline.docRequests} (expected 0)`)
-        if (baseline.loaderId && docState.loaderId && docState.loaderId !== baseline.loaderId) {
-          reasons.push(`loaderId=${docState.loaderId} (expected ${baseline.loaderId})`)
+        if (typeof baseline?.loaderId !== 'string' || baseline.loaderId.length === 0) {
+          reasons.push(`baseline loaderId missing (${JSON.stringify(baseline?.loaderId ?? null)})`)
+        } else if (typeof currentLoaderId !== 'string' || currentLoaderId.length === 0) {
+          reasons.push(`current loaderId missing (${JSON.stringify(currentLoaderId)})`)
+        } else if (currentLoaderId !== baseline.loaderId) {
+          reasons.push(`loaderId=${currentLoaderId} (expected ${baseline.loaderId})`)
         }
         if (reasons.length > 0) {
-          const diag = await captureDiagnostic(label, baseline, { sameDocReasons: reasons })
-          assert.fail(`${label}: unexpected document navigation detected (${reasons.join('; ')}); diag=${diag}`)
+          const diag = await captureDiagnostic(label, baseline, { sameDocReasons: reasons, currentLoaderId })
+          assert.fail(`${label}: unexpected document navigation or invalid loaderId (${reasons.join('; ')}); diag=${diag}`)
         }
       }
 
@@ -795,13 +817,39 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: prep.x, y: prep.y, button: 'none' })
         await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: prep.x, y: prep.y, button: 'left', clickCount: 1 })
         await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: prep.x, y: prep.y, button: 'left', clickCount: 1 })
-        let clickMeta = null
-        try {
-          clickMeta = await evalInPage('window.__lastMouseClick')
-        } catch {}
-        if (clickMeta) {
-          assert.equal(clickMeta.isTrusted, true, `${label}: real mouse click must be isTrusted=true`)
-          assert.equal(clickMeta.targetMatched, true, `${label}: real mouse click must hit target ${selector}`)
+
+        let clickMeta
+        let readError = null
+        const deadline = Date.now() + 500
+        while (true) {
+          try {
+            clickMeta = await evalInPage('window.__lastMouseClick')
+          } catch (err) {
+            readError = err
+            break
+          }
+          if (clickMeta !== null && clickMeta !== undefined) break
+          if (Date.now() >= deadline) break
+          await new Promise((r) => setTimeout(r, 25))
+        }
+
+        if (readError || !clickMeta || clickMeta.isTrusted !== true || clickMeta.targetMatched !== true) {
+          const diag = await captureDiagnostic(label, baseline, {
+            selector,
+            targetHref: prep.href ?? null,
+            clickMeta: clickMeta ?? null,
+            readError: readError ? readError.message : null
+          })
+          if (readError) {
+            assert.fail(`${label}: failed to read click evidence (${readError.message}); diag=${diag}`)
+          }
+          if (!clickMeta) {
+            assert.fail(`${label}: missing click evidence (window.__lastMouseClick=${JSON.stringify(clickMeta)}); diag=${diag}`)
+          }
+          if (clickMeta.isTrusted !== true) {
+            assert.fail(`${label}: real mouse click must be isTrusted=true (actual ${JSON.stringify(clickMeta.isTrusted)}); diag=${diag}`)
+          }
+          assert.fail(`${label}: real mouse click must hit target ${selector} (targetMatched=${JSON.stringify(clickMeta.targetMatched)}); diag=${diag}`)
         }
         return prep
       }
@@ -897,7 +945,7 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         isHydrating: initialMain.isHydrating,
         timeOrigin: initialMain.timeOrigin,
         docRequests: documentRequests,
-        loaderId: docState.loaderId
+        loaderId: await waitValidLoaderId('main home /')
       }
 
       // 0b. 真实鼠标点击 PC 页脚 Contact Us -> 内页真实鼠标点击 Logo 返回首页（goHome -> /index）
@@ -1066,7 +1114,7 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         isHydrating: ssrMx.isHydrating,
         timeOrigin: ssrMx.timeOrigin,
         docRequests: documentRequests,
-        loaderId: docState.loaderId
+        loaderId: await waitValidLoaderId('full reload /mx/')
       }
       await routerPushTracked('/', mxReloadBaseline, 'After reload /mx/ -> /')
       const afterReloadBackMain = await waitTransitionSameDoc(mxReloadBaseline, (s) => isClickTransitionReady(s, initialMainExpected), 'SPA /mx/ -> /')
@@ -1109,7 +1157,7 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         isHydrating: mxHostState.isHydrating,
         timeOrigin: mxHostState.timeOrigin,
         docRequests: documentRequests,
-        loaderId: docState.loaderId
+        loaderId: await waitValidLoaderId('MX host direct /')
       }
 
       // 6b. MX 独立域名真实鼠标点击页脚 Contact Us -> 点击 Logo 返回首页，严格校验路径、路由名、正文与 canonical

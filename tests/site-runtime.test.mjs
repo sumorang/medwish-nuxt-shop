@@ -78,7 +78,7 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
       await withHostProxy(server.port, async (proxy) => {
         const browser = await launchBrowserSession(chromePath)
         sub.after(async () => browser.close())
-        const { send, evalInPage, waitOrThrow, consoleErrors, docState } = browser
+        const { send, evalInPage, waitOrThrow, consoleErrors, getDocState } = browser
 
         await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
 
@@ -113,17 +113,73 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
           };
         })()`)
 
+        const waitValidLoaderId = async (label) => waitOrThrow(() => {
+          const id = getDocState()?.loaderId
+          return typeof id === 'string' && id.length > 0 ? id : null
+        }, `${label}: valid main-frame loaderId`)
+
+        const buildSameDocDiagnostic = (baseline, label, liveState, currentLoaderId, currentDocReqs, extra = {}) => JSON.stringify({
+          label,
+          selector: extra.selector ?? null,
+          targetHref: baseline?.targetHref ?? extra.targetHref ?? null,
+          before: baseline ? {
+            host: baseline.host ?? null,
+            pathname: baseline.pathname ?? null,
+            routeName: baseline.routeName ?? null,
+            isHydrating: baseline.isHydrating ?? null,
+            markerKey: baseline.markerKey ?? null,
+            timeOrigin: baseline.timeOrigin,
+            docRequests: baseline.docRequests,
+            loaderId: baseline.loaderId ?? null
+          } : null,
+          after: liveState && !liveState.evalError ? {
+            host: liveState.host,
+            pathname: liveState.pathname,
+            routeName: liveState.routeName,
+            isHydrating: liveState.isHydrating,
+            windowMarker: liveState.windowMarker,
+            timeOrigin: liveState.timeOrigin,
+            docRequestsDelta: baseline ? currentDocReqs - baseline.docRequests : null,
+            loaderId: currentLoaderId
+          } : {
+            ...(liveState || {}),
+            docRequestsDelta: baseline ? currentDocReqs - baseline.docRequests : null,
+            loaderId: currentLoaderId
+          },
+          ...extra
+        })
+
         const checkSameDocViolation = async (baseline, label, liveState = null) => {
-          const s = liveState ?? await readLiveState(baseline.markerKey)
+          const currentDoc = getDocState()
+          const currentLoaderId = currentDoc?.loaderId ?? null
+          const currentDocReqs = proxy.getDocumentRequests()
+          let s = liveState
+          let readErr = null
+          if (!s) {
+            try {
+              s = await readLiveState(baseline.markerKey)
+            } catch (err) {
+              readErr = err
+              s = { evalError: err.message }
+            }
+          }
           const reasons = []
-          if (s.windowMarker !== 'alive') reasons.push(`window.${baseline.markerKey}=${JSON.stringify(s.windowMarker)}`)
-          if (s.timeOrigin !== baseline.timeOrigin) reasons.push(`timeOrigin=${s.timeOrigin} (expected ${baseline.timeOrigin})`)
-          if (proxy.getDocumentRequests() !== baseline.docRequests) reasons.push(`docRequestsDelta=${proxy.getDocumentRequests() - baseline.docRequests}`)
-          if (baseline.loaderId && docState.loaderId && docState.loaderId !== baseline.loaderId) {
-            reasons.push(`loaderId=${docState.loaderId} (expected ${baseline.loaderId})`)
+          if (readErr) reasons.push(`readLiveState threw: ${readErr.message}`)
+          else {
+            if (s.windowMarker !== 'alive') reasons.push(`window.${baseline.markerKey}=${JSON.stringify(s.windowMarker)}`)
+            if (s.timeOrigin !== baseline.timeOrigin) reasons.push(`timeOrigin=${s.timeOrigin} (expected ${baseline.timeOrigin})`)
+          }
+          if (currentDocReqs !== baseline.docRequests) reasons.push(`docRequestsDelta=${currentDocReqs - baseline.docRequests}`)
+          if (typeof baseline?.loaderId !== 'string' || baseline.loaderId.length === 0) {
+            reasons.push(`baseline loaderId missing (${JSON.stringify(baseline?.loaderId ?? null)})`)
+          } else if (typeof currentLoaderId !== 'string' || currentLoaderId.length === 0) {
+            reasons.push(`current loaderId missing (${JSON.stringify(currentLoaderId)})`)
+          } else if (currentLoaderId !== baseline.loaderId) {
+            reasons.push(`loaderId=${currentLoaderId} (expected ${baseline.loaderId})`)
           }
           if (reasons.length > 0) {
-            assert.fail(`${label}: unexpected document navigation (${reasons.join('; ')}); host=${s.host} path=${s.pathname} route=${s.routeName} isHydrating=${s.isHydrating}`)
+            const diag = buildSameDocDiagnostic(baseline, label, s, currentLoaderId, currentDocReqs, { sameDocReasons: reasons })
+            assert.fail(`${label}: unexpected document navigation or invalid loaderId (${reasons.join('; ')}); diag=${diag}`)
           }
         }
 
@@ -170,7 +226,7 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
           return res
         }
 
-        const clickElementWithMouse = async (selector, label) => {
+        const clickElementWithMouse = async (selector, baseline, label) => {
           const prep = await evalInPage(`(() => {
             const els = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
             if (els.length !== 1) return { ok: false, reason: 'expected 1 element, found ' + els.length };
@@ -193,20 +249,56 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
                 targetMatched: Boolean(e.target && (e.target === el || el.contains(e.target)))
               };
             }, { capture: true, once: true });
-            return { ok: true, x, y, hitMatched, hitTag: hit ? hit.tagName : null };
+            return { ok: true, x, y, hitMatched, hitTag: hit ? hit.tagName : null, href: el.getAttribute('href') };
           })()`)
           assert.equal(prep.ok, true, `${label}: target ${selector} not ready (${prep.reason})`)
           assert.equal(prep.hitMatched, true, `${label}: elementFromPoint hit ${prep.hitTag} instead of ${selector}`)
+          if (baseline) baseline.targetHref = prep.href
           await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: prep.x, y: prep.y, button: 'none' })
           await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: prep.x, y: prep.y, button: 'left', clickCount: 1 })
           await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: prep.x, y: prep.y, button: 'left', clickCount: 1 })
-          let clickMeta = null
-          try {
-            clickMeta = await evalInPage('window.__lastMouseClick')
-          } catch {}
-          if (clickMeta) {
-            assert.equal(clickMeta.isTrusted, true, `${label}: mouse click must be isTrusted=true`)
-            assert.equal(clickMeta.targetMatched, true, `${label}: mouse click must hit ${selector}`)
+
+          let clickMeta
+          let readError = null
+          const deadline = Date.now() + 500
+          while (true) {
+            try {
+              clickMeta = await evalInPage('window.__lastMouseClick')
+            } catch (err) {
+              readError = err
+              break
+            }
+            if (clickMeta !== null && clickMeta !== undefined) break
+            if (Date.now() >= deadline) break
+            await new Promise((r) => setTimeout(r, 25))
+          }
+
+          if (readError || !clickMeta || clickMeta.isTrusted !== true || clickMeta.targetMatched !== true) {
+            const currentDoc = getDocState()
+            const currentLoaderId = currentDoc?.loaderId ?? null
+            const currentDocReqs = proxy.getDocumentRequests()
+            let liveSnap = null
+            try {
+              liveSnap = baseline ? await readLiveState(baseline.markerKey) : null
+            } catch (err) {
+              liveSnap = { evalError: err.message }
+            }
+            const diag = buildSameDocDiagnostic(baseline, label, liveSnap, currentLoaderId, currentDocReqs, {
+              selector,
+              targetHref: prep.href ?? null,
+              clickMeta: clickMeta ?? null,
+              readError: readError ? readError.message : null
+            })
+            if (readError) {
+              assert.fail(`${label}: failed to read click evidence (${readError.message}); diag=${diag}`)
+            }
+            if (!clickMeta) {
+              assert.fail(`${label}: missing click evidence (window.__lastMouseClick=${JSON.stringify(clickMeta)}); diag=${diag}`)
+            }
+            if (clickMeta.isTrusted !== true) {
+              assert.fail(`${label}: mouse click must be isTrusted=true (actual ${JSON.stringify(clickMeta.isTrusted)}); diag=${diag}`)
+            }
+            assert.fail(`${label}: mouse click must hit ${selector} (targetMatched=${JSON.stringify(clickMeta.targetMatched)}); diag=${diag}`)
           }
         }
 
@@ -233,7 +325,7 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
         const initialTimeOrigin = await evalInPage('performance.timeOrigin')
         const initialDocReqs = proxy.getDocumentRequests()
         await evalInPage(`window.__spaMarker = 'alive'`)
-        const mainBaseline = { markerKey: '__spaMarker', timeOrigin: initialTimeOrigin, docRequests: initialDocReqs, loaderId: docState.loaderId }
+        const mainBaseline = { markerKey: '__spaMarker', timeOrigin: initialTimeOrigin, docRequests: initialDocReqs, loaderId: await waitValidLoaderId('prod main /site-only') }
         await evalInPage(`(() => {
           const app = window.useNuxtApp?.() ?? document.querySelector('#__nuxt')?.__vue_app__?.$nuxt;
           const router = app?.$router ?? document.querySelector('#__nuxt')?.__vue_app__?.config?.globalProperties?.$router;
@@ -313,9 +405,9 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
         const mxTimeOrigin = await evalInPage('performance.timeOrigin')
         const mxDocReqs = proxy.getDocumentRequests()
         await evalInPage(`window.__mxMarker = 'alive'`)
-        const mxBaseline = { markerKey: '__mxMarker', timeOrigin: mxTimeOrigin, docRequests: mxDocReqs, loaderId: docState.loaderId }
+        const mxBaseline = { markerKey: '__mxMarker', timeOrigin: mxTimeOrigin, docRequests: mxDocReqs, loaderId: await waitValidLoaderId('prod MX /site-only') }
         assert.equal(await evalInPage(`document.querySelector('[data-testid="site-only-ssr"]').getAttribute('href')`), '/ssr-test')
-        await clickElementWithMouse('[data-testid="site-only-ssr"]', 'MX host site-only-ssr click')
+        await clickElementWithMouse('[data-testid="site-only-ssr"]', mxBaseline, 'MX host site-only-ssr click')
         await waitOrThrow(async () => {
           const s = await readLiveState('__mxMarker')
           await checkSameDocViolation(mxBaseline, 'MX host SPA to /ssr-test', s)
@@ -352,7 +444,7 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
       await withHostProxy(server.port, async (proxy) => {
         const browser = await launchBrowserSession(chromePath)
         sub.after(async () => browser.close())
-        const { send, evalInPage, waitOrThrow, consoleErrors, docState } = browser
+        const { send, evalInPage, waitOrThrow, consoleErrors, getDocState } = browser
 
         await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
 
@@ -386,17 +478,41 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
           };
         })()`)
 
+        const waitValidLoaderId = async (label) => waitOrThrow(() => {
+          const id = getDocState()?.loaderId
+          return typeof id === 'string' && id.length > 0 ? id : null
+        }, `${label}: valid main-frame loaderId`)
+
         const checkSameDocViolation = async (baseline, label, liveState = null) => {
-          const s = liveState ?? await readLiveState(baseline.markerKey)
+          const currentDoc = getDocState()
+          const currentLoaderId = currentDoc?.loaderId ?? null
+          const currentDocReqs = proxy.getDocumentRequests()
+          let s = liveState
+          let readErr = null
+          if (!s) {
+            try {
+              s = await readLiveState(baseline.markerKey)
+            } catch (err) {
+              readErr = err
+              s = { evalError: err.message }
+            }
+          }
           const reasons = []
-          if (s.windowMarker !== 'alive') reasons.push(`window.${baseline.markerKey}=${JSON.stringify(s.windowMarker)}`)
-          if (s.timeOrigin !== baseline.timeOrigin) reasons.push(`timeOrigin=${s.timeOrigin} (expected ${baseline.timeOrigin})`)
-          if (proxy.getDocumentRequests() !== baseline.docRequests) reasons.push(`docRequestsDelta=${proxy.getDocumentRequests() - baseline.docRequests}`)
-          if (baseline.loaderId && docState.loaderId && docState.loaderId !== baseline.loaderId) {
-            reasons.push(`loaderId=${docState.loaderId} (expected ${baseline.loaderId})`)
+          if (readErr) reasons.push(`readLiveState threw: ${readErr.message}`)
+          else {
+            if (s.windowMarker !== 'alive') reasons.push(`window.${baseline.markerKey}=${JSON.stringify(s.windowMarker)}`)
+            if (s.timeOrigin !== baseline.timeOrigin) reasons.push(`timeOrigin=${s.timeOrigin} (expected ${baseline.timeOrigin})`)
+          }
+          if (currentDocReqs !== baseline.docRequests) reasons.push(`docRequestsDelta=${currentDocReqs - baseline.docRequests}`)
+          if (typeof baseline?.loaderId !== 'string' || baseline.loaderId.length === 0) {
+            reasons.push(`baseline loaderId missing (${JSON.stringify(baseline?.loaderId ?? null)})`)
+          } else if (typeof currentLoaderId !== 'string' || currentLoaderId.length === 0) {
+            reasons.push(`current loaderId missing (${JSON.stringify(currentLoaderId)})`)
+          } else if (currentLoaderId !== baseline.loaderId) {
+            reasons.push(`loaderId=${currentLoaderId} (expected ${baseline.loaderId})`)
           }
           if (reasons.length > 0) {
-            assert.fail(`${label}: unexpected document navigation (${reasons.join('; ')}); host=${s.host} path=${s.pathname} route=${s.routeName} isHydrating=${s.isHydrating}`)
+            assert.fail(`${label}: unexpected document navigation or invalid loaderId (${reasons.join('; ')}); host=${s?.host ?? null} path=${s?.pathname ?? null} route=${s?.routeName ?? null} isHydrating=${s?.isHydrating ?? null} loaderId=${currentLoaderId}`)
           }
         }
 
@@ -454,7 +570,7 @@ test('M2.5.2 运行时环境：同一 prod 构建产物启动时注入 NUXT_PUBL
         const stagingTimeOrigin = initialStaging.timeOrigin
         const stagingDocReqs = proxy.getDocumentRequests()
         await evalInPage(`window.__spaMarker = 'alive'`)
-        const stagingBaseline = { markerKey: '__spaMarker', timeOrigin: stagingTimeOrigin, docRequests: stagingDocReqs, loaderId: docState.loaderId }
+        const stagingBaseline = { markerKey: '__spaMarker', timeOrigin: stagingTimeOrigin, docRequests: stagingDocReqs, loaderId: await waitValidLoaderId('staging home /') }
 
         await routerPushTracked('/mx/', stagingBaseline, 'staging step 1: / -> /mx/')
         const stagingMx = await waitOrThrow(async () => {
