@@ -60,13 +60,17 @@ export const normalizeBannerItem = (raw: unknown, fallbackIndex: number): HomeBa
   }
 }
 
-export const normalizeBannerList = (raw: unknown): HomeBannerItem[] => {
+export const unwrapBannerRawList = (raw: unknown): unknown[] => {
   const unwrapped = unwrapApiData(raw)
-  const list = Array.isArray(unwrapped)
-    ? unwrapped
-    : (unwrapped && typeof unwrapped === 'object' && Array.isArray((unwrapped as { rows?: unknown }).rows)
-        ? (unwrapped as { rows: unknown[] }).rows
-        : [])
+  if (Array.isArray(unwrapped)) return unwrapped
+  if (unwrapped && typeof unwrapped === 'object' && Array.isArray((unwrapped as { rows?: unknown }).rows)) {
+    return (unwrapped as { rows: unknown[] }).rows
+  }
+  return []
+}
+
+export const normalizeBannerList = (raw: unknown): HomeBannerItem[] => {
+  const list = unwrapBannerRawList(raw)
   const out: HomeBannerItem[] = []
   for (let i = 0; i < list.length; i += 1) {
     const item = normalizeBannerItem(list[i], i)
@@ -76,9 +80,20 @@ export const normalizeBannerList = (raw: unknown): HomeBannerItem[] => {
 }
 
 /**
+ * 严格按旧站广告逻辑（src/views/index.vue）：type=2 先取原始数组第 1 项，
+ * 若首项缺失或 imgUrl 为空，返回 null，绝不用第 2 项补位。
+ */
+export const normalizeFirstAdItem = (raw: unknown): HomeBannerItem | null => {
+  const list = unwrapBannerRawList(raw)
+  if (list.length === 0) return null
+  return normalizeBannerItem(list[0], 0)
+}
+
+/**
  * 对照旧站 src/api/shop/common.ts getBannerListIndex：
  * GET /shop/pm/banner/list，isToken: false，query 传 type (1|2)、device (pc|mobile)、exNation ("0"|"1")。
  * 单侧失败不抛未捕获异常，返回 status='error' 以便并行另一侧继续展示。
+ * type=1 返回有效轮播数组；type=2 严格仅取原始第 1 项（首项无图则为空降级，不拿第 2 项补位）。
  */
 export const fetchHomeBanners = async (
   api: Pick<ApiClient, 'get'>,
@@ -99,6 +114,13 @@ export const fetchHomeBanners = async (
         ...(params.signal ? { signal: params.signal } : {}),
       },
     })
+    if (params.type === 2) {
+      const firstAd = normalizeFirstAdItem(response)
+      return {
+        items: firstAd ? [firstAd] : [],
+        status: firstAd ? 'ok' : 'empty',
+      }
+    }
     const items = normalizeBannerList(response)
     return {
       items,

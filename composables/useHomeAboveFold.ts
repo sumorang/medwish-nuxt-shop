@@ -7,7 +7,7 @@ import { fetchHomeAboveFold, HOME_ABOVE_FOLD_TIMEOUT_MS } from '~/api/shop/home'
 import { useSite } from '~/composables/useSite'
 import { useDevice } from '~/composables/useDevice'
 
-const createFallbackData = (
+export const createHomeAboveFoldFallback = (
   siteCode: SiteCode,
   siteId: 0 | 1,
   device: HomeBannerDevice
@@ -22,11 +22,33 @@ const createFallbackData = (
 })
 
 /**
- * 首页首屏数据 composable（B2-01）：
+ * 严格按 (siteCode, siteId, device) 校验首屏数据归属：
+ * 在 Nuxt useAsyncData 响应式键切换且新键尚未完成时，若 asyncData.data.value 仍残留旧键数据，
+ * 立即返回当前站点与设备的安全降级占位，杜绝旧站点/旧设备的图片、广告与链接泄露。
+ */
+export const selectScopedHomeAboveFold = (
+  raw: HomeAboveFoldData | null | undefined,
+  expected: { siteCode: SiteCode; siteId: 0 | 1; device: HomeBannerDevice }
+): HomeAboveFoldData => {
+  if (
+    raw
+    && raw.siteCode === expected.siteCode
+    && raw.siteId === expected.siteId
+    && raw.device === expected.device
+  ) {
+    return raw
+  }
+  return createHomeAboveFoldFallback(expected.siteCode, expected.siteId, expected.device)
+}
+
+/**
+ * 首页首屏数据 composable（B2-01 + B2-01-R1）：
  * - 通过 useAsyncData 按 (siteCode, device) 双键每请求隔离，无跨请求共享缓存；
  * - SSR 阶段并行拉取 type=1（轮播数组）与 type=2（广告首项），成功数据随 __NUXT_DATA__ 序列化，
  *   客户端水合直接复用，绝不重复首取；
- * - 切站或设备切换时取消未完成旧请求并校验目标站点，防止旧响应覆盖当前站点视图。
+ * - 切站或设备切换时：
+ *   1. 读取侧（aboveFold computed）强校验 siteCode / siteId / device，不匹配立即返回当前目标安全降级；
+ *   2. 请求侧取消在途旧请求；若旧请求仍迟到结束，绝不向错误归属的键写入其他站点的数据。
  */
 export function useHomeAboveFold(timeoutMs = HOME_ABOVE_FOLD_TIMEOUT_MS) {
   const nuxtApp = useNuxtApp()
@@ -63,19 +85,21 @@ export function useHomeAboveFold(timeoutMs = HOME_ABOVE_FOLD_TIMEOUT_MS) {
         signal: controller.signal,
       })
 
-      // 切站/设备切换竞争防护：若期间已发起更新的请求或站点已变化，绝不覆盖当前站点数据
+      // 切站/设备切换竞争防护：若期间已发起更新请求或本请求已中止，仅返回本目标键的降级占位，
+      // 绝不把 currentSiteCode 的数据错写进旧键，也不把旧结果写入当前活跃键。
       if (
-        seq !== activeRequestSeq.value
+        controller.signal.aborted
+        || seq !== activeRequestSeq.value
         || currentSiteCode.value !== targetSiteCode
         || bannerDevice.value !== targetDevice
       ) {
-        return createFallbackData(currentSiteCode.value, currentSiteId.value, bannerDevice.value)
+        return createHomeAboveFoldFallback(targetSiteCode, targetSiteId, targetDevice)
       }
       return result
     },
     {
       watch: [currentSiteCode, bannerDevice],
-      default: () => createFallbackData(currentSiteCode.value, currentSiteId.value, bannerDevice.value),
+      default: () => createHomeAboveFoldFallback(currentSiteCode.value, currentSiteId.value, bannerDevice.value),
     }
   )
 
@@ -88,8 +112,12 @@ export function useHomeAboveFold(timeoutMs = HOME_ABOVE_FOLD_TIMEOUT_MS) {
     })
   }
 
-  const aboveFold = computed<HomeAboveFoldData>(
-    () => asyncData.data.value ?? createFallbackData(currentSiteCode.value, currentSiteId.value, bannerDevice.value)
+  const aboveFold = computed<HomeAboveFoldData>(() =>
+    selectScopedHomeAboveFold(asyncData.data.value, {
+      siteCode: currentSiteCode.value,
+      siteId: currentSiteId.value,
+      device: bannerDevice.value,
+    })
   )
 
   return {

@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { navigateTo } from '#app'
 import type { SiteCode } from '~/types'
 import type { HomeBannerItem, HomeSectionFetchStatus } from '~/types/home'
 import { useShopNavigation } from '~/composables/useShopNavigation'
+import { useSite } from '~/composables/useSite'
 import { useSitePath } from '~/composables/useSitePath'
+import { resolveHomeLinkTarget, type ResolvedHomeLink } from '~/utils/home-link'
 
 const props = defineProps<{
   banners: readonly HomeBannerItem[]
@@ -13,14 +16,19 @@ const props = defineProps<{
 }>()
 
 const { navigateOrDefer, openExternal, openSiteEntry } = useShopNavigation()
+const { site, requestContext } = useSite()
 const { sitePath } = useSitePath()
 
 const activeIndex = ref(0)
 const isPaused = ref(false)
-const brokenImgIds = ref<Record<string, boolean>>({})
+// 以“id::imgUrl”作为素材身份键：同 ID 换新图自动恢复，同一坏图不无限重试，旧图迟到失败不影响新图
+const brokenMaterialKeys = ref<Record<string, boolean>>({})
+const slideImgRefs = ref<Array<HTMLImageElement | null>>([])
+
+const bannerMaterialKey = (item: HomeBannerItem): string => `${String(item.id)}::${item.imgUrl}`
 
 const validBanners = computed(() =>
-  props.banners.filter((item) => !brokenImgIds.value[String(item.id)])
+  props.banners.filter((item) => !brokenMaterialKeys.value[bannerMaterialKey(item)])
 )
 
 watch(validBanners, (list) => {
@@ -28,6 +36,20 @@ watch(validBanners, (list) => {
     activeIndex.value = 0
   }
 })
+
+const currentBasePath = computed<'' | '/mx'>(
+  () => (requestContext.value?.requestBasePath ?? site.value.basePath ?? '') as '' | '/mx'
+)
+
+const resolveItemLink = (item: HomeBannerItem): ResolvedHomeLink =>
+  resolveHomeLinkTarget(item.url, {
+    siteCode: props.siteCode,
+    requestBasePath: currentBasePath.value,
+    requestHost: requestContext.value?.requestHost ?? null,
+    sitePath,
+    pagePlusImage: item.pagePlusImage,
+    defaultDeferredFeature: 'category',
+  })
 
 let autoplayTimer: ReturnType<typeof setInterval> | null = null
 
@@ -49,8 +71,27 @@ const startAutoplay = () => {
   }, 4000)
 }
 
+const handleImgError = (materialKey: string) => {
+  if (brokenMaterialKeys.value[materialKey]) return
+  brokenMaterialKeys.value = { ...brokenMaterialKeys.value, [materialKey]: true }
+}
+
+const checkPreHydrationBrokenImages = () => {
+  if (import.meta.server) return
+  for (const el of slideImgRefs.value) {
+    if (!el) continue
+    const key = el.dataset.materialKey
+    if (key && el.complete && el.naturalWidth === 0) {
+      handleImgError(key)
+    }
+  }
+}
+
 if (import.meta.client) {
-  onMounted(() => startAutoplay())
+  onMounted(() => {
+    checkPreHydrationBrokenImages()
+    startAutoplay()
+  })
   onBeforeUnmount(() => stopAutoplay())
   watch(() => validBanners.value.length, () => startAutoplay())
 }
@@ -71,35 +112,25 @@ const goToIndex = (index: number) => {
   }
 }
 
-const resolveBannerHref = (item: HomeBannerItem): string | undefined => {
-  if (!item.url || item.url === 'annualcard') return undefined
-  if (item.url.startsWith('http://') || item.url.startsWith('https://')) {
-    if (!item.pagePlusImage) return item.url
-    const sep = item.url.includes('?') ? '&' : '?'
-    return `${item.url}${sep}pagePlusImage=${encodeURIComponent(item.pagePlusImage)}`
-  }
-  if (item.url.startsWith('/')) {
-    return sitePath(item.url)
-  }
-  return undefined
-}
-
 const handleBannerClick = (item: HomeBannerItem) => {
-  if (!item.url) return
-  if (item.url === 'annualcard') {
-    void navigateOrDefer({ path: '/annualcard' }, 'account')
+  const resolved = resolveItemLink(item)
+  if (resolved.kind === 'none') return
+  if (resolved.kind === 'deferred') {
+    void navigateOrDefer(
+      { path: resolved.path, ...(resolved.query ? { query: resolved.query } : {}) },
+      resolved.feature
+    )
     return
   }
-  if (item.url.startsWith('/')) {
-    void navigateOrDefer({ path: item.url }, 'category')
+  if (resolved.kind === 'internal') {
+    void navigateTo({
+      path: resolved.path,
+      ...(resolved.query ? { query: resolved.query } : {}),
+      ...(resolved.hash ? { hash: resolved.hash } : {}),
+    })
     return
   }
-  const href = resolveBannerHref(item)
-  if (href) openExternal(href)
-}
-
-const handleImgError = (id: string | number) => {
-  brokenImgIds.value = { ...brokenImgIds.value, [String(id)]: true }
+  openExternal(resolved.href)
 }
 
 const handleFallbackCta = (path: string) => {
@@ -131,21 +162,22 @@ const fallbackSubtitle = computed(() =>
     <div v-if="validBanners.length > 0" class="carousel-stage">
       <div
         v-for="(item, index) in validBanners"
-        :key="item.id"
+        :key="bannerMaterialKey(item)"
         class="carousel-slide"
         :class="{ active: index === activeIndex }"
         :aria-hidden="index !== activeIndex"
         :data-testid="`home-carousel-slide-${index}`"
       >
         <a
-          v-if="resolveBannerHref(item)"
-          :href="resolveBannerHref(item)"
+          v-if="resolveItemLink(item).href"
+          :href="resolveItemLink(item).href"
           class="slide-link"
-          :target="item.url.startsWith('http') ? '_blank' : undefined"
-          :rel="item.url.startsWith('http') ? 'noopener noreferrer' : undefined"
+          :target="resolveItemLink(item).kind === 'external' ? '_blank' : undefined"
+          :rel="resolveItemLink(item).kind === 'external' ? 'noopener noreferrer' : undefined"
           @click.prevent="handleBannerClick(item)"
         >
           <img
+            :ref="(el) => { slideImgRefs[index] = el as HTMLImageElement | null }"
             :src="item.imgUrl"
             :alt="item.alt || item.title || 'Medwish Medical Equipment Promotion'"
             :width="isPc ? 830 : 750"
@@ -154,8 +186,9 @@ const fallbackSubtitle = computed(() =>
             :fetchpriority="index === 0 ? 'high' : undefined"
             decoding="async"
             class="slide-img"
+            :data-material-key="bannerMaterialKey(item)"
             :data-testid="index === 0 ? 'home-hero-first-img' : undefined"
-            @error="handleImgError(item.id)"
+            @error="handleImgError(bannerMaterialKey(item))"
           />
         </a>
         <div
@@ -167,6 +200,7 @@ const fallbackSubtitle = computed(() =>
           @keydown.enter.prevent="handleBannerClick(item)"
         >
           <img
+            :ref="(el) => { slideImgRefs[index] = el as HTMLImageElement | null }"
             :src="item.imgUrl"
             :alt="item.alt || item.title || 'Medwish Medical Equipment Promotion'"
             :width="isPc ? 830 : 750"
@@ -175,8 +209,9 @@ const fallbackSubtitle = computed(() =>
             :fetchpriority="index === 0 ? 'high' : undefined"
             decoding="async"
             class="slide-img"
+            :data-material-key="bannerMaterialKey(item)"
             :data-testid="index === 0 ? 'home-hero-first-img' : undefined"
-            @error="handleImgError(item.id)"
+            @error="handleImgError(bannerMaterialKey(item))"
           />
         </div>
       </div>

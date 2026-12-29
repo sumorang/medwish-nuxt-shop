@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { navigateTo } from '#app'
+import type { SiteCode } from '~/types'
 import type { HomeBannerItem, HomeSectionFetchStatus } from '~/types/home'
 import { useShopNavigation } from '~/composables/useShopNavigation'
+import { useSite } from '~/composables/useSite'
 import { useSitePath } from '~/composables/useSitePath'
+import { resolveHomeLinkTarget, type ResolvedHomeLink } from '~/utils/home-link'
 
 const props = defineProps<{
   advertisement: HomeBannerItem | null
@@ -11,29 +15,72 @@ const props = defineProps<{
 }>()
 
 const { navigateOrDefer, openExternal, openSiteEntry } = useShopNavigation()
+const { site, requestContext } = useSite()
 const { sitePath } = useSitePath()
-const imgBroken = ref(false)
 
-const showAdImage = computed(() => Boolean(props.advertisement?.imgUrl) && !imgBroken.value)
+// 以“id::imgUrl”关联失败状态：更换有效素材后自动恢复，旧图迟到失败不污染新图，同一坏图不无限循环
+const failedMaterialKey = ref<string | null>(null)
+const adImgRef = ref<HTMLImageElement | null>(null)
 
-const resolvedAdHref = computed<string | undefined>(() => {
-  const url = props.advertisement?.url
-  if (!url) return undefined
-  if (url.startsWith('http://') || url.startsWith('https://')) return url
-  if (url.startsWith('/')) return sitePath(url)
-  return undefined
-})
+const currentMaterialKey = computed<string | null>(() =>
+  props.advertisement?.imgUrl
+    ? `${String(props.advertisement.id)}::${props.advertisement.imgUrl}`
+    : null
+)
+
+const showAdImage = computed(
+  () => Boolean(currentMaterialKey.value) && failedMaterialKey.value !== currentMaterialKey.value
+)
+
+const currentSiteCode = computed<SiteCode>(() => (site.value.siteCode === 'mx' ? 'mx' : 'main'))
+const currentBasePath = computed<'' | '/mx'>(
+  () => (requestContext.value?.requestBasePath ?? site.value.basePath ?? '') as '' | '/mx'
+)
+
+const resolvedLink = computed<ResolvedHomeLink>(() =>
+  resolveHomeLinkTarget(props.advertisement?.url, {
+    siteCode: currentSiteCode.value,
+    requestBasePath: currentBasePath.value,
+    requestHost: requestContext.value?.requestHost ?? null,
+    sitePath,
+    pagePlusImage: props.advertisement?.pagePlusImage,
+    defaultDeferredFeature: 'category',
+  })
+)
+
+const handleImgError = (materialKey: string | null) => {
+  if (!materialKey || materialKey !== currentMaterialKey.value) return
+  failedMaterialKey.value = materialKey
+}
+
+if (import.meta.client) {
+  onMounted(() => {
+    const el = adImgRef.value
+    if (el && el.complete && el.naturalWidth === 0) {
+      handleImgError(el.dataset.materialKey ?? currentMaterialKey.value)
+    }
+  })
+}
 
 const handleAdClick = () => {
-  const url = props.advertisement?.url
-  if (!url) return
-  if (url.startsWith('/')) {
-    void navigateOrDefer({ path: url }, 'category')
+  const resolved = resolvedLink.value
+  if (resolved.kind === 'none') return
+  if (resolved.kind === 'deferred') {
+    void navigateOrDefer(
+      { path: resolved.path, ...(resolved.query ? { query: resolved.query } : {}) },
+      resolved.feature
+    )
     return
   }
-  if (url.startsWith('http://') || url.startsWith('https://')) {
-    openExternal(url)
+  if (resolved.kind === 'internal') {
+    void navigateTo({
+      path: resolved.path,
+      ...(resolved.query ? { query: resolved.query } : {}),
+      ...(resolved.hash ? { hash: resolved.hash } : {}),
+    })
+    return
   }
+  openExternal(resolved.href)
 }
 
 const handleFallbackClick = () => {
@@ -48,40 +95,49 @@ const handleFallbackClick = () => {
     data-testid="home-top-ad"
   >
     <a
-      v-if="showAdImage && resolvedAdHref"
-      :href="resolvedAdHref"
+      v-if="showAdImage && resolvedLink.href"
+      :href="resolvedLink.href"
       class="ad-link"
-      :target="advertisement?.url?.startsWith('http') ? '_blank' : undefined"
-      :rel="advertisement?.url?.startsWith('http') ? 'noopener noreferrer' : undefined"
+      :target="resolvedLink.kind === 'external' ? '_blank' : undefined"
+      :rel="resolvedLink.kind === 'external' ? 'noopener noreferrer' : undefined"
       data-testid="home-top-ad-link"
       @click.prevent="handleAdClick"
     >
       <img
+        ref="adImgRef"
+        :key="currentMaterialKey || 'ad'"
         :src="advertisement!.imgUrl"
         :alt="advertisement!.alt || advertisement!.title || 'Medwish Featured Offer'"
         :width="isPc ? 260 : 750"
         :height="isPc ? 168 : 132"
         decoding="async"
         class="ad-img"
+        :data-material-key="currentMaterialKey || ''"
         data-testid="home-top-ad-img"
-        @error="imgBroken = true"
+        @error="handleImgError(currentMaterialKey)"
       />
     </a>
     <div
       v-else-if="showAdImage"
       class="ad-link"
+      role="button"
+      tabindex="0"
       data-testid="home-top-ad-link"
       @click="handleAdClick"
+      @keydown.enter.prevent="handleAdClick"
     >
       <img
+        ref="adImgRef"
+        :key="currentMaterialKey || 'ad'"
         :src="advertisement!.imgUrl"
         :alt="advertisement!.alt || advertisement!.title || 'Medwish Featured Offer'"
         :width="isPc ? 260 : 750"
         :height="isPc ? 168 : 132"
         decoding="async"
         class="ad-img"
+        :data-material-key="currentMaterialKey || ''"
         data-testid="home-top-ad-img"
-        @error="imgBroken = true"
+        @error="handleImgError(currentMaterialKey)"
       />
     </div>
     <a
