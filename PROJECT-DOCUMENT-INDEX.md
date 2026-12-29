@@ -48,7 +48,7 @@
 
 | # | 文档 | 文档用途 | 当前效力 | 适用阶段 | 后续开发是否引用 |
 |---|---|---|---|---|---|
-| 8 | [B1-PUBLIC-LAYOUT-AND-11-PAGES-PLAN.md](./docs/plans/B1-PUBLIC-LAYOUT-AND-11-PAGES-PLAN.md) | B1 批次实施计划：公共布局、11 个公开静态页逐页规则（Title 后缀、Description、JSON-LD、Canonical/Robots）、Google Translate 兼容、导航与降级策略、验收矩阵 | **实施计划**（B1 公开页面及布局规则） | B1（B1.1 ~ B1.6） | **必须引用**：B1 收尾、复核静态页 SEO 与布局行为时对照；批次完成后转为历史审计 |
+| 8 | [B1-PUBLIC-LAYOUT-AND-11-PAGES-PLAN.md](./docs/plans/B1-PUBLIC-LAYOUT-AND-11-PAGES-PLAN.md) | B1 批次历史实施计划：公共布局、11 个公开静态页逐页规则（Title 后缀、Description、JSON-LD、Canonical/Robots）、Google Translate 兼容、导航与降级策略、验收矩阵 | **历史审计 / 规则追溯**（B1 已签收） | B1（B1.1 ~ B1.6） | **历史审计与规则追溯**：核对既有布局与静态页设计依据；当前签收及后续技术验收结论以[迁移清单](./docs/MIGRATION.md)为准 |
 
 ### 1.5 `docs/testing/`
 
@@ -61,8 +61,8 @@
 | 13 | [B1.4-ABOUT-CONTACT-TEST-REPORT.md](./docs/testing/B1.4-ABOUT-CONTACT-TEST-REPORT.md) | B1.4 About / Contact 两页功能与 SSR 测试报告 | **验收证据**（历史轮次：B1.4） | B1.4 | **审计参考**：追溯 B1.4 当时证据 |
 | 14 | [B1.5-CATEGORY-CURRENCY-GOOGLE-TRANSLATE-TEST-REPORT.md](./docs/testing/B1.5-CATEGORY-CURRENCY-GOOGLE-TRANSLATE-TEST-REPORT.md) | B1.5 分类导航、币种与 Google Translate 测试报告 | **验收证据**（历史轮次：B1.5） | B1.5 | **审计参考**：追溯 B1.5 当时证据 |
 | 15 | [B1.6-FULL-REGRESSION-TEST-REPORT.md](./docs/testing/B1.6-FULL-REGRESSION-TEST-REPORT.md) | B1.6 全量回归测试报告 | **验收证据**（历史轮次：B1.6 回归） | B1.6 | **审计参考**：追溯 B1.6 回归当时证据 |
-| 16 | [B1.6-KIMI3-INDEPENDENT-TEST-REPORT.md](./docs/testing/B1.6-KIMI3-INDEPENDENT-TEST-REPORT.md) | 早期 B1.6 独立测试记录。生产构建复跑后通过，`typecheck` 通过，默认全量回归 163/163 一次通过。 | **验收证据**（历史结论为有条件通过，旧站快照 4 项指纹差异待裁定） | B1.6（`develop@1892cd7`） | **审计参考**。后续 About、Contact 两页 SEO 专项验收单独记录在[迁移清单](./docs/MIGRATION.md)。 |
-| 17 | [B1.6-STATIC-PAGES-LEGACY-CONTENT-PARITY-CHECKLIST.md](./docs/testing/B1.6-STATIC-PAGES-LEGACY-CONTENT-PARITY-CHECKLIST.md) | B1.6 静态页旧站内容一致性对照清单 | **验收证据 / 对照清单**（B1.6 内容比对依据） | B1.6 | **引用**：静态页内容比对与快照指纹问题核对 |
+| 16 | [B1.6-KIMI3-INDEPENDENT-TEST-REPORT.md](./docs/testing/B1.6-KIMI3-INDEPENDENT-TEST-REPORT.md) | 早期 B1.6 独立测试记录（仅代表 `develop@1892cd7` 轮次的历史记录） | **验收证据**（历史结论为当时有条件通过） | B1.6（`develop@1892cd7`） | **审计参考**：仅作历史留档；B1 正式签收、SEO 专项与旧站快照后续结论统一查阅[迁移清单](./docs/MIGRATION.md) |
+| 17 | [B1.6-STATIC-PAGES-LEGACY-CONTENT-PARITY-CHECKLIST.md](./docs/testing/B1.6-STATIC-PAGES-LEGACY-CONTENT-PARITY-CHECKLIST.md) | B1.6 静态页旧站内容一致性对照清单 | **验收证据 / 对照清单**（历史比对记录） | B1.6 | **审计参考**：静态页内容比对追溯；快照校准及后续结论统一查阅[迁移清单](./docs/MIGRATION.md) |
 | 18 | [M3.4.1-INDEPENDENT-ACCEPTANCE-REPORT.md](./docs/testing/M3.4.1-INDEPENDENT-ACCEPTANCE-REPORT.md) | M3.4.1 阶段独立验收报告 | **验收证据**（历史轮次：M3.4.1） | M3.4.1 | **审计参考**：追溯 M3.4.1 当时验收结论 |
 
 ### 1.6 `docs/acceptance/M3.3/`
