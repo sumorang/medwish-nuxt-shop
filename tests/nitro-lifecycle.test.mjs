@@ -16,10 +16,45 @@ const MX_HOST = { host: 'mx.medwish.test' }
 const MAIN_HOME_TITLE = 'One-Stop Hospital Project Solutions Provider | Buy Medical Equipment List Online & Buy Hospital Furniture Platform'
 const MX_HOME_TITLE = 'Medwish Mexico: One-Stop Hospital Project Solutions Provider | Buy Medical Equipment & Hospital Furniture'
 
+const stripHtmlComments = (html) => html.replace(/<!--[\s\S]*?-->/g, '')
+
+const parseTagAttrs = (attrText) => {
+  const attrs = Object.create(null)
+  const re = /([^\s"'=<>`/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+  for (const m of attrText.matchAll(re)) {
+    const name = m[1].toLowerCase()
+    const val = m[2] ?? m[3] ?? m[4] ?? ''
+    if (!(name in attrs)) attrs[name] = val
+  }
+  return attrs
+}
+
+const hasHtmlClass = (attrs, className) => {
+  if (typeof attrs.class !== 'string' || !attrs.class) return false
+  return attrs.class.trim().split(/[\t\n\f\r ]+/).includes(className)
+}
+
+const FORBIDDEN_HOME_TESTIDS = new Set([
+  'error-site-context',
+  'site-context',
+  'site-only-state',
+  'site-only-env',
+  'site-only-home',
+  'site-only-ssr'
+])
+
 const parseStrictSitePayload = (html) => {
-  const match = html.match(/<script[^>]*id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/)
-  assert.ok(match, 'SSR HTML must contain __NUXT_DATA__ script')
-  const payload = unflatten(JSON.parse(match[1]), {
+  const noComments = stripHtmlComments(html)
+  let payloadRaw = null
+  for (const m of noComments.matchAll(/<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/script>/gi)) {
+    const attrs = parseTagAttrs(m[1])
+    if (attrs.id === '__NUXT_DATA__') {
+      payloadRaw = m[2]
+      break
+    }
+  }
+  assert.ok(payloadRaw !== null, 'SSR HTML must contain real <script id="__NUXT_DATA__"> script')
+  const payload = unflatten(JSON.parse(payloadRaw), {
     ShallowReactive: (value) => value,
     Reactive: (value) => value,
     Ref: (value) => value,
@@ -36,25 +71,37 @@ const parseStrictSitePayload = (html) => {
 
 const extractStrictSiteState = (html) => parseStrictSitePayload(html).ctx
 
-const stripNonVisibleHtml = (html) => html
-  .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-  .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-  .replace(/<!--[\s\S]*?-->/g, '')
-
-const extractCanonicalHref = (html) => (
-  html.match(/<link[^>]*rel="canonical"[^>]*href="([^"]+)"[^>]*>/i)?.[1]
-  ?? html.match(/<link[^>]*href="([^"]+)"[^>]*rel="canonical"[^>]*>/i)?.[1]
-  ?? null
-)
-
-const extractTitleText = (html) => {
-  const match = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
-  return match ? match[1].replace(/&amp;/g, '&').trim() : ''
+const extractCleanHead = (noComments) => {
+  const headMatch = noComments.match(/<head\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/head>/i)
+  if (!headMatch) return null
+  return headMatch[1]
+    .replace(/<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/style>/gi, '')
 }
 
-const extractFooterContactHref = (visibleHtml) => {
-  const tag = visibleHtml.match(/<a\b[^>]*data-testid="footer-contact-us"[^>]*>/i)?.[0]
-  return tag?.match(/\bhref="([^"]+)"/i)?.[1] ?? null
+const extractVisibleBody = (noComments) => {
+  const bodyMatch = noComments.match(/<body\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/body>/i)
+  const rawBody = bodyMatch
+    ? bodyMatch[1]
+    : noComments.replace(/<head\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/head>/gi, '')
+  return rawBody
+    .replace(/<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/style>/gi, '')
+}
+
+const extractCanonicalHref = (headClean) => {
+  for (const m of headClean.matchAll(/<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?\s*>/gi)) {
+    const attrs = parseTagAttrs(m[1])
+    if (typeof attrs.rel === 'string' && attrs.rel.toLowerCase().trim().split(/[\t\n\f\r ]+/).includes('canonical')) {
+      return typeof attrs.href === 'string' ? attrs.href : null
+    }
+  }
+  return null
+}
+
+const extractTitleText = (headClean) => {
+  const match = headClean.match(/<title\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/title>/i)
+  return match ? match[1].replace(/&amp;/g, '&').trim() : ''
 }
 
 const waitFor = async (fn, timeoutMs = 5000) => {
@@ -69,43 +116,120 @@ const waitFor = async (fn, timeoutMs = 5000) => {
 }
 
 const assertRealHomeSsr = (html, expected) => {
+  assert.equal(typeof expected.requestBasePath, 'string', 'expected.requestBasePath must be provided as string')
+  assert.equal(typeof expected.basePath, 'string', 'expected.basePath must be provided as string')
+  assert.equal(typeof expected.legacyBasePath, 'string', 'expected.legacyBasePath must be provided as string')
   const { ctx, legacySite } = parseStrictSitePayload(html)
   assert.equal(ctx.siteCode, expected.siteCode, 'request-site-context.siteCode')
   assert.equal(ctx.siteId, expected.siteId, 'request-site-context.siteId')
   assert.equal(ctx.logicalPath, '/', 'request-site-context.logicalPath')
+  assert.equal(ctx.requestBasePath, expected.requestBasePath, 'request-site-context.requestBasePath')
+  assert.equal(ctx.basePath, expected.basePath, 'request-site-context.basePath')
   if (expected.matchedBy !== undefined) assert.equal(ctx.matchedBy, expected.matchedBy, 'request-site-context.matchedBy')
-  if (expected.requestBasePath !== undefined) assert.equal(ctx.requestBasePath, expected.requestBasePath, 'request-site-context.requestBasePath')
   if (expected.language !== undefined) assert.equal(ctx.language, expected.language, 'request-site-context.language')
   if (expected.currency !== undefined) assert.equal(ctx.currency, expected.currency, 'request-site-context.currency')
+
+  const noComments = stripHtmlComments(html)
+  const headClean = extractCleanHead(noComments)
+  assert.ok(headClean !== null, 'SSR HTML must contain real <head> block')
   if (expected.canonicalUrl !== undefined) {
     assert.equal(ctx.canonicalUrl, expected.canonicalUrl, 'request-site-context.canonicalUrl')
-    assert.equal(extractCanonicalHref(html), expected.canonicalUrl, '<link rel="canonical">')
+    assert.equal(extractCanonicalHref(headClean), expected.canonicalUrl, '<link rel="canonical">')
   }
   if (expected.title !== undefined) {
-    assert.equal(extractTitleText(html), expected.title, '<title>')
+    assert.equal(extractTitleText(headClean), expected.title, '<title>')
   }
 
-  // 验证 $ssite 与 $srequest-site-context 同步
+  // 验证 $ssite 与 $srequest-site-context 同步（含独立 basePath 字段）
   assert.equal(legacySite.siteCode, expected.siteCode, '$ssite.siteCode')
   assert.equal(legacySite.siteId, expected.siteId, '$ssite.siteId')
+  assert.equal(legacySite.basePath, expected.legacyBasePath, '$ssite.basePath')
   if (expected.language !== undefined) assert.equal(legacySite.language, expected.language, '$ssite.language')
   if (expected.currency !== undefined) assert.equal(legacySite.currency, expected.currency, '$ssite.currency')
-  if (expected.requestBasePath !== undefined) assert.equal(legacySite.basePath, expected.requestBasePath, '$ssite.basePath')
 
-  const visible = stripNonVisibleHtml(html)
-  assert.match(visible, /<div\b[^>]*\bid="__nuxt"[^>]*>/i, 'SSR HTML must contain #__nuxt')
-  assert.match(visible, /<div\b[^>]*\bclass="[^"]*\blayout-box\b[^"]*"[^>]*>/i, 'SSR HTML must contain .layout-box')
-  const mainMatch = visible.match(/<main\b[^>]*\bclass="[^"]*\bcontent-box\b[^"]*"[^>]*>([\s\S]*?)<\/main>/i)
-  assert.ok(mainMatch, 'SSR HTML must contain <main class="content-box">')
-  const mainText = mainMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+  const visible = extractVisibleBody(noComments)
+  let hasNuxtRoot = false
+  let hasLayoutBox = false
+  let footerHref = null
+  for (const m of visible.matchAll(/<([a-z][a-z0-9-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?\s*>/gi)) {
+    const tag = m[1].toLowerCase()
+    const attrs = parseTagAttrs(m[2])
+    if (attrs.id === '__nuxt') hasNuxtRoot = true
+    if (hasHtmlClass(attrs, 'layout-box')) hasLayoutBox = true
+    if (typeof attrs['data-testid'] === 'string' && FORBIDDEN_HOME_TESTIDS.has(attrs['data-testid'])) {
+      assert.fail(`Home must not render error/debug page marker data-testid="${attrs['data-testid']}"`)
+    }
+    if (tag === 'a' && attrs['data-testid'] === 'footer-contact-us' && footerHref === null) {
+      footerHref = typeof attrs.href === 'string' ? attrs.href : null
+    }
+  }
+  assert.ok(hasNuxtRoot, 'SSR HTML must contain real id="__nuxt" root element')
+  assert.ok(hasLayoutBox, 'SSR HTML must contain real layout-box class')
+  let mainInner = null
+  for (const m of visible.matchAll(/<main\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/main>/gi)) {
+    const attrs = parseTagAttrs(m[1])
+    if (hasHtmlClass(attrs, 'content-box')) {
+      mainInner = m[2]
+      break
+    }
+  }
+  assert.ok(mainInner !== null, 'SSR HTML must contain real <main class="content-box">')
+  const mainText = mainInner.replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim()
   assert.ok(mainText.length > 0, '<main class="content-box"> must render non-empty home content')
-  assert.doesNotMatch(visible, /data-testid="error-site-context"/, 'Home must not render error page')
-  assert.doesNotMatch(visible, /data-testid="site-context"/, 'Home must not render /ssr-test debug page')
   assert.doesNotMatch(visible, /Medwish 墨西哥站（Nuxt SSR 基础框架）/, 'Must not contain removed hardcoded pages/mx/index.vue copy')
   if (expected.footerContactHref !== undefined) {
-    assert.equal(extractFooterContactHref(visible), expected.footerContactHref, 'PC footer-contact-us href')
+    assert.equal(footerHref, expected.footerContactHref, 'PC footer-contact-us href')
   }
   return { ctx, legacySite, visible }
+}
+
+const isClickTransitionReady = (state, expected) => {
+  if (!state || !state.ctx || !state.legacySite) return false
+  if (state.pathname !== expected.pathname) return false
+  if (state.routeName !== expected.routeName) return false
+  if (state.canonical !== expected.canonical) return false
+  if (state.ctx.siteCode !== expected.siteCode) return false
+  if (state.ctx.matchedBy !== expected.matchedBy) return false
+  if (state.ctx.requestBasePath !== expected.requestBasePath) return false
+  if (state.ctx.basePath !== expected.basePath) return false
+  if (state.ctx.logicalPath !== expected.logicalPath) return false
+  if (state.legacySite.basePath !== expected.legacyBasePath) return false
+  if (expected.expectContactPage) {
+    if (!state.hasContactPage) return false
+  } else {
+    if (state.hasContactPage || !state.homeMainText) return false
+  }
+  return true
+}
+
+const assertSyncedSite = (state, expected, label) => {
+  assert.ok(state.ctx, `${label}: $srequest-site-context must exist`)
+  assert.ok(state.legacySite, `${label}: $ssite must exist`)
+  if (expected.pathname !== undefined) assert.equal(state.pathname, expected.pathname, `${label}: pathname`)
+  if (expected.routeName !== undefined) assert.equal(state.routeName, expected.routeName, `${label}: routeName`)
+  assert.equal(state.ctx.siteCode, expected.siteCode, `${label}: ctx.siteCode`)
+  assert.equal(state.ctx.siteId, expected.siteId, `${label}: ctx.siteId`)
+  assert.equal(state.ctx.matchedBy, expected.matchedBy, `${label}: ctx.matchedBy`)
+  assert.equal(state.ctx.requestBasePath, expected.requestBasePath, `${label}: ctx.requestBasePath`)
+  assert.equal(state.ctx.basePath, expected.basePath, `${label}: ctx.basePath`)
+  assert.equal(state.ctx.logicalPath, expected.logicalPath, `${label}: ctx.logicalPath`)
+  assert.equal(state.ctx.language, expected.language, `${label}: ctx.language`)
+  assert.equal(state.ctx.currency, expected.currency, `${label}: ctx.currency`)
+  assert.equal(state.legacySite.siteCode, expected.siteCode, `${label}: $ssite.siteCode`)
+  assert.equal(state.legacySite.language, expected.language, `${label}: $ssite.language`)
+  assert.equal(state.legacySite.currency, expected.currency, `${label}: $ssite.currency`)
+  assert.equal(state.legacySite.basePath, expected.legacyBasePath, `${label}: $ssite.basePath`)
+  if (expected.canonical !== undefined) assert.equal(state.canonical, expected.canonical, `${label}: canonical`)
+  if (expected.expectContactPage !== undefined) {
+    assert.equal(state.hasContactPage, expected.expectContactPage, `${label}: contact page visibility`)
+    if (!expected.expectContactPage) {
+      assert.ok(typeof state.homeMainText === 'string' && state.homeMainText.length > 0, `${label}: home main content must be visible`)
+    }
+  }
+  if (expected.footerContactHref !== undefined) {
+    assert.equal(state.footerVisible, true, `${label}: PC footer must be visible`)
+    assert.equal(state.footerContactHref, expected.footerContactHref, `${label}: footer-contact-us href`)
+  }
 }
 
 test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOSTS 生效，无需重新 build', { timeout: 60000 }, async (t) => {
@@ -140,6 +264,8 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
       siteId: 0,
       matchedBy: 'main-host',
       requestBasePath: '',
+      basePath: '',
+      legacyBasePath: '',
       language: 'en',
       currency: 'USD',
       canonicalUrl: 'https://www.medwish.com/',
@@ -156,6 +282,8 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
       siteId: 1,
       matchedBy: 'mx-path',
       requestBasePath: '/mx',
+      basePath: '/mx',
+      legacyBasePath: '/mx',
       language: 'es',
       currency: 'MXN',
       canonicalUrl: 'https://www.medwish.com/mx/',
@@ -174,6 +302,8 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
       siteId: 1,
       matchedBy: 'mx-host',
       requestBasePath: '',
+      basePath: '',
+      legacyBasePath: '',
       language: 'es',
       currency: 'MXN',
       canonicalUrl: 'https://www.medwish.com/mx/',
@@ -204,6 +334,8 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
       siteId: 1,
       matchedBy: 'mx-path',
       requestBasePath: '/mx',
+      basePath: '/mx',
+      legacyBasePath: '/mx',
       language: 'es',
       currency: 'MXN',
       canonicalUrl: 'https://www.medwish.com/mx/',
@@ -220,6 +352,8 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
       siteId: 0,
       matchedBy: 'main-host',
       requestBasePath: '',
+      basePath: '',
+      legacyBasePath: '',
       language: 'en',
       currency: 'USD',
       canonicalUrl: 'https://www.medwish.com/',
@@ -318,6 +452,8 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         siteCode: item.siteCode,
         siteId: item.siteCode === 'mx' ? 1 : 0,
         requestBasePath: item.basePath,
+        basePath: item.basePath,
+        legacyBasePath: item.basePath,
         footerContactHref: item.basePath === '/mx' ? '/mx/contact-us' : '/contact-us'
       })
       if (item.headers.host === 'unknown.example.com') {
@@ -489,6 +625,7 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
         const legacySite = app?.payload?.state?.['$ssite'] ?? null;
         const footerLink = document.querySelector('[data-testid="footer-contact-us"]');
         const footer = document.querySelector('footer.footer-box');
+        const mainEl = document.querySelector('main.content-box');
         return {
           mounted: Boolean(document.querySelector('#__nuxt')?.__vue_app__ && app && router),
           pathname: location.pathname,
@@ -496,6 +633,8 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
           canonical: document.querySelector('link[rel="canonical"]')?.getAttribute('href') ?? null,
           footerVisible: Boolean(footer && getComputedStyle(footer).display !== 'none'),
           footerContactHref: footerLink?.getAttribute('href') ?? null,
+          hasContactPage: Boolean(document.querySelector('[data-testid="static-page-contact-us"]')),
+          homeMainText: (mainEl?.innerText ?? '').replace(/\\s+/g, ' ').trim(),
           timeOrigin: performance.timeOrigin,
           ctx: ctx ? JSON.parse(JSON.stringify(ctx)) : null,
           legacySite: legacySite ? JSON.parse(JSON.stringify(legacySite)) : null
@@ -503,28 +642,6 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
       })()`)
 
       const routerPush = (target) => evalInPage(`(window.useNuxtApp?.() ?? document.querySelector('#__nuxt').__vue_app__.$nuxt).$router.push(${JSON.stringify(target)})`)
-
-      const assertSyncedSite = (state, expected, label) => {
-        assert.ok(state.ctx, `${label}: $srequest-site-context must exist`)
-        assert.ok(state.legacySite, `${label}: $ssite must exist`)
-        assert.equal(state.ctx.siteCode, expected.siteCode, `${label}: ctx.siteCode`)
-        assert.equal(state.ctx.siteId, expected.siteId, `${label}: ctx.siteId`)
-        assert.equal(state.ctx.matchedBy, expected.matchedBy, `${label}: ctx.matchedBy`)
-        assert.equal(state.ctx.requestBasePath, expected.requestBasePath, `${label}: ctx.requestBasePath`)
-        assert.equal(state.ctx.logicalPath, expected.logicalPath, `${label}: ctx.logicalPath`)
-        assert.equal(state.ctx.language, expected.language, `${label}: ctx.language`)
-        assert.equal(state.ctx.currency, expected.currency, `${label}: ctx.currency`)
-        assert.equal(state.legacySite.siteCode, expected.siteCode, `${label}: $ssite.siteCode`)
-        assert.equal(state.legacySite.language, expected.language, `${label}: $ssite.language`)
-        assert.equal(state.legacySite.currency, expected.currency, `${label}: $ssite.currency`)
-        assert.equal(state.legacySite.basePath, expected.requestBasePath, `${label}: $ssite.basePath`)
-        if (expected.routeName !== undefined) assert.equal(state.routeName, expected.routeName, `${label}: routeName`)
-        if (expected.canonical !== undefined) assert.equal(state.canonical, expected.canonical, `${label}: canonical`)
-        if (expected.footerContactHref !== undefined) {
-          assert.equal(state.footerVisible, true, `${label}: PC footer must be visible`)
-          assert.equal(state.footerContactHref, expected.footerContactHref, `${label}: footer-contact-us href`)
-        }
-      }
 
       const assertSameDoc = async (baseline, label) => {
         assert.equal(await evalInPage(`window[${JSON.stringify(baseline.markerKey)}]`), 'alive', `${label}: must preserve window marker`)
@@ -534,111 +651,162 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
 
       // 0. 直访主站首页 www.medwish.com/
       await send('Page.navigate', { url: 'http://www.medwish.com/' })
-      const initialMain = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return s.mounted && s.pathname === '/' && s.footerVisible && s.ctx?.siteCode === 'main' ? s : null
-      }, 'main home mounted')
-      assertSyncedSite(initialMain, {
+      const initialMainExpected = {
+        pathname: '/',
+        routeName: 'index',
         siteCode: 'main',
         siteId: 0,
         matchedBy: 'main-host',
         requestBasePath: '',
+        basePath: '',
+        legacyBasePath: '',
         logicalPath: '/',
         language: 'en',
         currency: 'USD',
-        routeName: 'index',
         canonical: 'https://www.medwish.com/',
-        footerContactHref: '/contact-us'
-      }, 'initial main /')
+        footerContactHref: '/contact-us',
+        expectContactPage: false
+      }
+      const initialMain = await waitOrThrow(async () => {
+        const s = await readLiveState()
+        return s.mounted && s.footerVisible && isClickTransitionReady(s, initialMainExpected) ? s : null
+      }, 'main home mounted')
+      assertSyncedSite(initialMain, initialMainExpected, 'initial main /')
 
       await evalInPage(`window.__spaMarker = 'alive'`)
       const mainBaseline = { markerKey: '__spaMarker', timeOrigin: initialMain.timeOrigin, docRequests: documentRequests }
 
       // 0b. 真实点击 PC 页脚 Contact Us -> 内页真实点击 Logo 返回首页（goHome -> /index）
       await evalInPage(`document.querySelector('[data-testid="footer-contact-us"]').click()`)
-      await waitOrThrow(() => evalInPage(`location.pathname === '/contact-us' && Boolean(document.querySelector('[data-testid="static-page-contact-us"]'))`), 'click footer contact-us')
-      await assertSameDoc(mainBaseline, 'Main footer-contact-us click')
-      await evalInPage(`document.querySelector('button.layout-logo').click()`)
-      const afterLogoMain = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return s.pathname === '/index' && s.routeName === 'index' && s.ctx?.logicalPath === '/' ? s : null
-      }, 'Main Logo click goHome -> /index')
-      await assertSameDoc(mainBaseline, 'Main Logo goHome')
-      assertSyncedSite(afterLogoMain, {
+      const mainContactExpected = {
+        pathname: '/contact-us',
+        routeName: 'contact-us',
         siteCode: 'main',
         siteId: 0,
         matchedBy: 'main-host',
         requestBasePath: '',
+        basePath: '',
+        legacyBasePath: '',
+        logicalPath: '/contact-us',
+        language: 'en',
+        currency: 'USD',
+        canonical: 'https://www.medwish.com/contact-us',
+        footerContactHref: '/contact-us',
+        expectContactPage: true
+      }
+      const afterContactMain = await waitOrThrow(async () => {
+        const s = await readLiveState()
+        return isClickTransitionReady(s, mainContactExpected) ? s : null
+      }, 'Main click footer contact-us')
+      await assertSameDoc(mainBaseline, 'Main footer-contact-us click')
+      assertSyncedSite(afterContactMain, mainContactExpected, 'Main click footer contact-us')
+
+      await evalInPage(`document.querySelector('button.layout-logo').click()`)
+      const mainLogoExpected = {
+        pathname: '/index',
+        routeName: 'index',
+        siteCode: 'main',
+        siteId: 0,
+        matchedBy: 'main-host',
+        requestBasePath: '',
+        basePath: '',
+        legacyBasePath: '',
         logicalPath: '/',
         language: 'en',
         currency: 'USD',
-        routeName: 'index',
         canonical: 'https://www.medwish.com/',
-        footerContactHref: '/contact-us'
-      }, 'Main Logo -> /index')
+        footerContactHref: '/contact-us',
+        expectContactPage: false
+      }
+      const afterLogoMain = await waitOrThrow(async () => {
+        const s = await readLiveState()
+        return isClickTransitionReady(s, mainLogoExpected) ? s : null
+      }, 'Main Logo click goHome -> /index')
+      await assertSameDoc(mainBaseline, 'Main Logo goHome')
+      assertSyncedSite(afterLogoMain, mainLogoExpected, 'Main Logo -> /index')
 
       // 1. 通过真实 router.push('/mx/') 无刷新进入 MX 子路径
       await routerPush('/mx/')
-      const afterPushMx = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return s.pathname === '/mx/' && s.routeName === 'mx-index' && s.ctx?.siteCode === 'mx' ? s : null
-      }, 'router.push /mx/ updates site context')
-      await assertSameDoc(mainBaseline, 'router.push /mx/')
-      assertSyncedSite(afterPushMx, {
+      const mxHomeExpected = {
+        pathname: '/mx/',
+        routeName: 'mx-index',
         siteCode: 'mx',
         siteId: 1,
         matchedBy: 'mx-path',
         requestBasePath: '/mx',
+        basePath: '/mx',
+        legacyBasePath: '/mx',
         logicalPath: '/',
         language: 'es',
         currency: 'MXN',
-        routeName: 'mx-index',
         canonical: 'https://www.medwish.com/mx/',
-        footerContactHref: '/mx/contact-us'
-      }, 'SPA /mx/')
+        footerContactHref: '/mx/contact-us',
+        expectContactPage: false
+      }
+      const afterPushMx = await waitOrThrow(async () => {
+        const s = await readLiveState()
+        return isClickTransitionReady(s, mxHomeExpected) ? s : null
+      }, 'router.push /mx/ updates site context')
+      await assertSameDoc(mainBaseline, 'router.push /mx/')
+      assertSyncedSite(afterPushMx, mxHomeExpected, 'SPA /mx/')
 
       // 1b. MX 子路径下真实点击页脚 Contact Us -> 点击 Logo 返回 /mx/index
       await evalInPage(`document.querySelector('[data-testid="footer-contact-us"]').click()`)
-      await waitOrThrow(() => evalInPage(`location.pathname === '/mx/contact-us' && Boolean(document.querySelector('[data-testid="static-page-contact-us"]'))`), 'MX click footer contact-us')
-      await assertSameDoc(mainBaseline, 'MX footer-contact-us click')
-      await evalInPage(`document.querySelector('button.layout-logo').click()`)
-      const afterLogoMx = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return s.pathname === '/mx/index' && s.routeName === 'mx-index' && s.ctx?.logicalPath === '/' ? s : null
-      }, 'MX Logo click goHome -> /mx/index')
-      await assertSameDoc(mainBaseline, 'MX Logo goHome')
-      assertSyncedSite(afterLogoMx, {
+      const mxContactExpected = {
+        pathname: '/mx/contact-us',
+        routeName: 'mx-contact-us',
         siteCode: 'mx',
         siteId: 1,
         matchedBy: 'mx-path',
         requestBasePath: '/mx',
+        basePath: '/mx',
+        legacyBasePath: '/mx',
+        logicalPath: '/contact-us',
+        language: 'es',
+        currency: 'MXN',
+        canonical: 'https://www.medwish.com/mx/contact-us',
+        footerContactHref: '/mx/contact-us',
+        expectContactPage: true
+      }
+      const afterContactMx = await waitOrThrow(async () => {
+        const s = await readLiveState()
+        return isClickTransitionReady(s, mxContactExpected) ? s : null
+      }, 'MX click footer contact-us')
+      await assertSameDoc(mainBaseline, 'MX footer-contact-us click')
+      assertSyncedSite(afterContactMx, mxContactExpected, 'MX click footer contact-us')
+
+      await evalInPage(`document.querySelector('button.layout-logo').click()`)
+      const mxLogoExpected = {
+        pathname: '/mx/index',
+        routeName: 'mx-index',
+        siteCode: 'mx',
+        siteId: 1,
+        matchedBy: 'mx-path',
+        requestBasePath: '/mx',
+        basePath: '/mx',
+        legacyBasePath: '/mx',
         logicalPath: '/',
         language: 'es',
         currency: 'MXN',
-        routeName: 'mx-index',
         canonical: 'https://www.medwish.com/mx/',
-        footerContactHref: '/mx/contact-us'
-      }, 'MX Logo -> /mx/index')
+        footerContactHref: '/mx/contact-us',
+        expectContactPage: false
+      }
+      const afterLogoMx = await waitOrThrow(async () => {
+        const s = await readLiveState()
+        return isClickTransitionReady(s, mxLogoExpected) ? s : null
+      }, 'MX Logo click goHome -> /mx/index')
+      await assertSameDoc(mainBaseline, 'MX Logo goHome')
+      assertSyncedSite(afterLogoMx, mxLogoExpected, 'MX Logo -> /mx/index')
 
       // 2. 在 /mx/ 下通过 router.push('/') 返回主站，验证上下文恢复
       await routerPush('/')
       const afterBackMain = await waitOrThrow(async () => {
         const s = await readLiveState()
-        return s.pathname === '/' && s.routeName === 'index' && s.ctx?.siteCode === 'main' ? s : null
+        return isClickTransitionReady(s, initialMainExpected) ? s : null
       }, 'SPA back to / restores main context')
       await assertSameDoc(mainBaseline, 'SPA back to /')
-      assertSyncedSite(afterBackMain, {
-        siteCode: 'main',
-        siteId: 0,
-        matchedBy: 'main-host',
-        requestBasePath: '',
-        logicalPath: '/',
-        language: 'en',
-        currency: 'USD',
-        routeName: 'index',
-        canonical: 'https://www.medwish.com/',
-        footerContactHref: '/contact-us'
-      }, 'SPA back to /')
+      assertSyncedSite(afterBackMain, initialMainExpected, 'SPA back to /')
 
       // 3. 主站 / -> router.push('/ssr-test') -> 真实点击 /ssr-test 返回首页链接 -> /，另验证 /site-only 调试链接
       await routerPush('/ssr-test')
@@ -677,74 +845,95 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
       await send('Page.navigate', { url: 'http://www.medwish.com/mx/' })
       const ssrMx = await waitOrThrow(async () => {
         const s = await readLiveState()
-        return s.mounted && s.pathname === '/mx/' && s.routeName === 'mx-index' && s.ctx?.siteCode === 'mx' ? s : null
+        return s.mounted && s.footerVisible && isClickTransitionReady(s, mxHomeExpected) ? s : null
       }, 'SSR /mx/ home')
-      assertSyncedSite(ssrMx, {
-        siteCode: 'mx',
-        siteId: 1,
-        matchedBy: 'mx-path',
-        requestBasePath: '/mx',
-        logicalPath: '/',
-        language: 'es',
-        currency: 'MXN',
-        routeName: 'mx-index',
-        canonical: 'https://www.medwish.com/mx/',
-        footerContactHref: '/mx/contact-us'
-      }, 'full reload /mx/')
+      assertSyncedSite(ssrMx, mxHomeExpected, 'full reload /mx/')
       await evalInPage(`window.__mxReloadMarker = 'alive'`)
       const mxReloadBaseline = { markerKey: '__mxReloadMarker', timeOrigin: ssrMx.timeOrigin, docRequests: documentRequests }
       await routerPush('/')
       const afterReloadBackMain = await waitOrThrow(async () => {
         const s = await readLiveState()
-        return s.pathname === '/' && s.ctx?.siteCode === 'main' && s.ctx?.requestBasePath === '' ? s : null
+        return isClickTransitionReady(s, initialMainExpected) ? s : null
       }, 'SPA /mx/ -> /')
       await assertSameDoc(mxReloadBaseline, 'SPA /mx/ -> / after reload')
-      assert.equal(afterReloadBackMain.footerContactHref, '/contact-us')
+      assertSyncedSite(afterReloadBackMain, initialMainExpected, 'SPA /mx/ -> / after reload')
 
       // 6. MX 独立域名 mx.medwish.test/ 正常入口进入，保持 MX 且站内链接不带 /mx，SPA 跳转与 Logo 返回后仍保持 MX
       await send('Page.navigate', { url: 'http://mx.medwish.test/' })
-      const mxHostState = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return s.mounted && s.pathname === '/' && s.footerVisible && s.ctx?.matchedBy === 'mx-host' ? s : null
-      }, 'MX host home')
-      assertSyncedSite(mxHostState, {
+      const mxHostHomeExpected = {
+        pathname: '/',
+        routeName: 'index',
         siteCode: 'mx',
         siteId: 1,
         matchedBy: 'mx-host',
         requestBasePath: '',
+        basePath: '',
+        legacyBasePath: '',
         logicalPath: '/',
         language: 'es',
         currency: 'MXN',
-        routeName: 'index',
         canonical: 'https://www.medwish.com/mx/',
-        footerContactHref: '/contact-us'
-      }, 'MX host direct /')
+        footerContactHref: '/contact-us',
+        expectContactPage: false
+      }
+      const mxHostState = await waitOrThrow(async () => {
+        const s = await readLiveState()
+        return s.mounted && s.footerVisible && isClickTransitionReady(s, mxHostHomeExpected) ? s : null
+      }, 'MX host home')
+      assertSyncedSite(mxHostState, mxHostHomeExpected, 'MX host direct /')
 
       await evalInPage(`window.__mxMarker = 'alive'`)
       const mxHostBaseline = { markerKey: '__mxMarker', timeOrigin: mxHostState.timeOrigin, docRequests: documentRequests }
 
-      // 6b. MX 独立域名真实点击页脚 Contact Us -> 点击 Logo 返回首页，核验无 /mx/mx 且保持 mx-host
+      // 6b. MX 独立域名真实点击页脚 Contact Us -> 点击 Logo 返回首页，严格校验路径、路由名、正文与 canonical
       await evalInPage(`document.querySelector('[data-testid="footer-contact-us"]').click()`)
-      await waitOrThrow(() => evalInPage(`Boolean(document.querySelector('[data-testid="static-page-contact-us"]'))`), 'MX host footer contact-us click')
-      await assertSameDoc(mxHostBaseline, 'MX host footer-contact-us click')
-      await evalInPage(`document.querySelector('button.layout-logo').click()`)
-      const mxHostAfterLogo = await waitOrThrow(async () => {
-        const s = await readLiveState()
-        return (s.pathname === '/index' || s.pathname === '/mx/index') && s.ctx?.logicalPath === '/' ? s : null
-      }, 'MX host Logo goHome')
-      await assertSameDoc(mxHostBaseline, 'MX host Logo goHome')
-      assert.ok(!mxHostAfterLogo.pathname.includes('/mx/mx'), 'MX host Logo pathname must not contain /mx/mx')
-      assertSyncedSite(mxHostAfterLogo, {
+      const mxHostContactExpected = {
+        pathname: '/mx/contact-us',
+        routeName: 'mx-contact-us',
         siteCode: 'mx',
         siteId: 1,
         matchedBy: 'mx-host',
         requestBasePath: '',
+        basePath: '',
+        legacyBasePath: '',
+        logicalPath: '/contact-us',
+        language: 'es',
+        currency: 'MXN',
+        canonical: 'https://www.medwish.com/mx/contact-us',
+        footerContactHref: '/contact-us',
+        expectContactPage: true
+      }
+      const mxHostAfterContact = await waitOrThrow(async () => {
+        const s = await readLiveState()
+        return isClickTransitionReady(s, mxHostContactExpected) ? s : null
+      }, 'MX host footer contact-us click')
+      await assertSameDoc(mxHostBaseline, 'MX host footer-contact-us click')
+      assertSyncedSite(mxHostAfterContact, mxHostContactExpected, 'MX host footer-contact-us click')
+
+      await evalInPage(`document.querySelector('button.layout-logo').click()`)
+      const mxHostLogoExpected = {
+        pathname: '/mx/index',
+        routeName: 'mx-index',
+        siteCode: 'mx',
+        siteId: 1,
+        matchedBy: 'mx-host',
+        requestBasePath: '',
+        basePath: '',
+        legacyBasePath: '',
         logicalPath: '/',
         language: 'es',
         currency: 'MXN',
         canonical: 'https://www.medwish.com/mx/',
-        footerContactHref: '/contact-us'
-      }, 'MX host Logo goHome')
+        footerContactHref: '/contact-us',
+        expectContactPage: false
+      }
+      const mxHostAfterLogo = await waitOrThrow(async () => {
+        const s = await readLiveState()
+        return isClickTransitionReady(s, mxHostLogoExpected) ? s : null
+      }, 'MX host Logo goHome -> /mx/index (mx-index)')
+      await assertSameDoc(mxHostBaseline, 'MX host Logo goHome')
+      assert.ok(!mxHostAfterLogo.pathname.includes('/mx/mx'), 'MX host Logo pathname must not contain /mx/mx')
+      assertSyncedSite(mxHostAfterLogo, mxHostLogoExpected, 'MX host Logo goHome')
 
       // 6c. MX 独立域名 /site-only 真实点击 site-only-ssr -> /ssr-test -> 真实点击返回首页 -> /
       await routerPush('/site-only')
@@ -756,21 +945,10 @@ test('真实生产构建产物 Nitro 生命周期：启动后注入 NUXT_MX_HOST
       await evalInPage(`document.querySelector('.nav-links a[href="/"]').click()`)
       const mxHostAfterNav = await waitOrThrow(async () => {
         const s = await readLiveState()
-        return s.pathname === '/' && s.routeName === 'index' && s.ctx?.matchedBy === 'mx-host' ? s : null
+        return isClickTransitionReady(s, mxHostHomeExpected) ? s : null
       }, 'MX host SPA back to /')
       await assertSameDoc(mxHostBaseline, 'MX host SPA back to /')
-      assertSyncedSite(mxHostAfterNav, {
-        siteCode: 'mx',
-        siteId: 1,
-        matchedBy: 'mx-host',
-        requestBasePath: '',
-        logicalPath: '/',
-        language: 'es',
-        currency: 'MXN',
-        routeName: 'index',
-        canonical: 'https://www.medwish.com/mx/',
-        footerContactHref: '/contact-us'
-      }, 'MX host back to /')
+      assertSyncedSite(mxHostAfterNav, mxHostHomeExpected, 'MX host back to /')
       assert.deepEqual(await evalInPage('window.__vueWarnings || []'), [], 'No Vue hydration warnings across all SPA transitions')
       assert.deepEqual(consoleErrors.filter((line) => /hydration|mismatch|vue-router|warn/i.test(line)), [])
     } finally {

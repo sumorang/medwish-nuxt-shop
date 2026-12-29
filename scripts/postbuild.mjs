@@ -10,10 +10,45 @@ const require = createRequire(import.meta.url)
 const devalueEntry = require.resolve('devalue', { paths: [dirname(require.resolve('@nuxt/devalue'))] })
 const { unflatten } = await import(pathToFileURL(devalueEntry).href)
 
+const stripHtmlComments = (html) => html.replace(/<!--[\s\S]*?-->/g, '')
+
+const parseTagAttrs = (attrText) => {
+  const attrs = Object.create(null)
+  const re = /([^\s"'=<>`/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+  for (const m of attrText.matchAll(re)) {
+    const name = m[1].toLowerCase()
+    const val = m[2] ?? m[3] ?? m[4] ?? ''
+    if (!(name in attrs)) attrs[name] = val
+  }
+  return attrs
+}
+
+const hasHtmlClass = (attrs, className) => {
+  if (typeof attrs.class !== 'string' || !attrs.class) return false
+  return attrs.class.trim().split(/[\t\n\f\r ]+/).includes(className)
+}
+
+const FORBIDDEN_HOME_TESTIDS = new Set([
+  'error-site-context',
+  'site-context',
+  'site-only-state',
+  'site-only-env',
+  'site-only-home',
+  'site-only-ssr'
+])
+
 const parseStrictRequestSiteContext = (html) => {
-  const match = html.match(/<script[^>]*id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/)
-  if (!match) throw new Error('SSR HTML 缺少 __NUXT_DATA__ 序列化脚本')
-  const payload = unflatten(JSON.parse(match[1]), {
+  const noComments = stripHtmlComments(html)
+  let payloadRaw = null
+  for (const m of noComments.matchAll(/<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/script>/gi)) {
+    const attrs = parseTagAttrs(m[1])
+    if (attrs.id === '__NUXT_DATA__') {
+      payloadRaw = m[2]
+      break
+    }
+  }
+  if (payloadRaw === null) throw new Error('SSR HTML 缺少真实 <script id="__NUXT_DATA__"> 序列化脚本')
+  const payload = unflatten(JSON.parse(payloadRaw), {
     ShallowReactive: (value) => value,
     Reactive: (value) => value,
     Ref: (value) => value,
@@ -32,24 +67,42 @@ const parseStrictRequestSiteContext = (html) => {
   return { ctx, legacySite }
 }
 
-const stripNonVisibleHtml = (html) => html
-  .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-  .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-  .replace(/<!--[\s\S]*?-->/g, '')
+const extractCleanHead = (noComments) => {
+  const headMatch = noComments.match(/<head\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/head>/i)
+  if (!headMatch) return null
+  return headMatch[1]
+    .replace(/<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/style>/gi, '')
+}
+
+const extractVisibleBody = (noComments) => {
+  const bodyMatch = noComments.match(/<body\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/body>/i)
+  const rawBody = bodyMatch
+    ? bodyMatch[1]
+    : noComments.replace(/<head\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/head>/gi, '')
+  return rawBody
+    .replace(/<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/style>/gi, '')
+}
 
 const assertRealHomeSsrHtml = (html, expected, label) => {
+  if (typeof expected.requestBasePath !== 'string' || typeof expected.basePath !== 'string' || typeof expected.legacyBasePath !== 'string') {
+    throw new Error(`${label} expected 必须显式提供字符串类型的 requestBasePath、basePath 与 legacyBasePath`)
+  }
   const { ctx, legacySite } = parseStrictRequestSiteContext(html)
   const checks = [
     ['siteCode', ctx.siteCode, expected.siteCode],
     ['siteId', ctx.siteId, expected.siteId],
     ['matchedBy', ctx.matchedBy, expected.matchedBy],
     ['requestBasePath', ctx.requestBasePath, expected.requestBasePath],
+    ['basePath', ctx.basePath, expected.basePath],
     ['logicalPath', ctx.logicalPath, '/'],
     ['language', ctx.language, expected.language],
     ['currency', ctx.currency, expected.currency],
     ['canonicalUrl', ctx.canonicalUrl, expected.canonicalUrl],
     ['$ssite.siteCode', legacySite.siteCode, expected.siteCode],
     ['$ssite.siteId', legacySite.siteId, expected.siteId],
+    ['$ssite.basePath', legacySite.basePath, expected.legacyBasePath],
     ['$ssite.language', legacySite.language, expected.language],
     ['$ssite.currency', legacySite.currency, expected.currency]
   ]
@@ -59,37 +112,65 @@ const assertRealHomeSsrHtml = (html, expected, label) => {
     }
   }
 
-  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+  const noComments = stripHtmlComments(html)
+  const headClean = extractCleanHead(noComments)
+  if (headClean === null) {
+    throw new Error(`${label} 缺少真实 <head> 标签`)
+  }
+  const titleMatch = headClean.match(/<title\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/title>/i)
   const actualTitle = titleMatch ? titleMatch[1].replace(/&amp;/g, '&').trim() : ''
   if (actualTitle !== expected.title) {
     throw new Error(`${label} <title> 期望 ${JSON.stringify(expected.title)}，实际 ${JSON.stringify(actualTitle)}`)
   }
-  const canonicalMatch = html.match(/<link[^>]*rel="canonical"[^>]*href="([^"]+)"[^>]*>/i)
-    ?? html.match(/<link[^>]*href="([^"]+)"[^>]*rel="canonical"[^>]*>/i)
-  if (canonicalMatch?.[1] !== expected.canonicalUrl) {
-    throw new Error(`${label} canonical 期望 ${JSON.stringify(expected.canonicalUrl)}，实际 ${JSON.stringify(canonicalMatch?.[1] ?? null)}`)
+  let actualCanonical = null
+  for (const m of headClean.matchAll(/<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?\s*>/gi)) {
+    const attrs = parseTagAttrs(m[1])
+    if (typeof attrs.rel === 'string' && attrs.rel.toLowerCase().trim().split(/[\t\n\f\r ]+/).includes('canonical')) {
+      actualCanonical = typeof attrs.href === 'string' ? attrs.href : null
+      break
+    }
+  }
+  if (actualCanonical !== expected.canonicalUrl) {
+    throw new Error(`${label} canonical 期望 ${JSON.stringify(expected.canonicalUrl)}，实际 ${JSON.stringify(actualCanonical)}`)
   }
 
-  const visible = stripNonVisibleHtml(html)
-  if (!/<div\b[^>]*\bid="__nuxt"[^>]*>/i.test(visible)) {
-    throw new Error(`${label} 缺少真实 #__nuxt 根节点`)
+  const visible = extractVisibleBody(noComments)
+  let hasNuxtRoot = false
+  let hasLayoutBox = false
+  let footerHref = null
+  for (const m of visible.matchAll(/<([a-z][a-z0-9-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?\s*>/gi)) {
+    const tag = m[1].toLowerCase()
+    const attrs = parseTagAttrs(m[2])
+    if (attrs.id === '__nuxt') hasNuxtRoot = true
+    if (hasHtmlClass(attrs, 'layout-box')) hasLayoutBox = true
+    if (typeof attrs['data-testid'] === 'string' && FORBIDDEN_HOME_TESTIDS.has(attrs['data-testid'])) {
+      throw new Error(`${label} 命中了错误页或调试页标记 data-testid="${attrs['data-testid']}" 而非真实首页`)
+    }
+    if (tag === 'a' && attrs['data-testid'] === 'footer-contact-us' && footerHref === null) {
+      footerHref = typeof attrs.href === 'string' ? attrs.href : null
+    }
   }
-  if (!/<div\b[^>]*\bclass="[^"]*\blayout-box\b[^"]*"[^>]*>/i.test(visible)) {
-    throw new Error(`${label} 缺少公共布局 .layout-box`)
+  if (!hasNuxtRoot) {
+    throw new Error(`${label} 缺少真实 id="__nuxt" 根节点`)
   }
-  const mainMatch = visible.match(/<main\b[^>]*\bclass="[^"]*\bcontent-box\b[^"]*"[^>]*>([\s\S]*?)<\/main>/i)
-  if (!mainMatch) {
-    throw new Error(`${label} 缺少主内容区 <main class="content-box">`)
+  if (!hasLayoutBox) {
+    throw new Error(`${label} 缺少真实公共布局类名 layout-box`)
   }
-  const mainText = mainMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+  let mainInner = null
+  for (const m of visible.matchAll(/<main\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/main>/gi)) {
+    const attrs = parseTagAttrs(m[1])
+    if (hasHtmlClass(attrs, 'content-box')) {
+      mainInner = m[2]
+      break
+    }
+  }
+  if (mainInner === null) {
+    throw new Error(`${label} 缺少真实主内容区 <main class="content-box">`)
+  }
+  const mainText = mainInner.replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim()
   if (!mainText) {
     throw new Error(`${label} 主内容区 <main> 未输出可见页面正文`)
   }
-  if (visible.includes('data-testid="error-site-context"') || visible.includes('data-testid="site-context"')) {
-    throw new Error(`${label} 命中了错误页或调试页而非真实首页`)
-  }
-  const footerContactMatch = visible.match(/<a\b[^>]*data-testid="footer-contact-us"[^>]*>/i)
-  const footerHref = footerContactMatch?.[0]?.match(/\bhref="([^"]+)"/i)?.[1] ?? null
   if (footerHref !== expected.footerContactHref) {
     throw new Error(`${label} PC 页脚 footer-contact-us href 期望 ${JSON.stringify(expected.footerContactHref)}，实际 ${JSON.stringify(footerHref)}`)
   }
@@ -248,6 +329,8 @@ try {
         siteId: 0,
         matchedBy: 'main-host',
         requestBasePath: '',
+        basePath: '',
+        legacyBasePath: '',
         language: 'en',
         currency: 'USD',
         canonicalUrl: 'https://www.medwish.com/',
@@ -264,6 +347,8 @@ try {
         siteId: 1,
         matchedBy: 'mx-path',
         requestBasePath: '/mx',
+        basePath: '/mx',
+        legacyBasePath: '/mx',
         language: 'es',
         currency: 'MXN',
         canonicalUrl: 'https://www.medwish.com/mx/',
@@ -280,6 +365,8 @@ try {
         siteId: 1,
         matchedBy: 'mx-host',
         requestBasePath: '',
+        basePath: '',
+        legacyBasePath: '',
         language: 'es',
         currency: 'MXN',
         canonicalUrl: 'https://www.medwish.com/mx/',
