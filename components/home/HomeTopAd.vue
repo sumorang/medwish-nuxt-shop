@@ -48,16 +48,24 @@ const resolvedLink = computed<ResolvedHomeLink>(() =>
   })
 )
 
-const handleImgError = (materialKey: string | null) => {
+const markMaterialFailed = (materialKey: string | null | undefined) => {
   if (!materialKey || materialKey !== currentMaterialKey.value) return
   failedMaterialKey.value = materialKey
+}
+
+// 从报错图片节点自身的 dataset.materialKey 读取素材身份，避免旧图迟到错误在回调中误读当前新图的 currentMaterialKey
+const handleImgError = (event: Event) => {
+  const target = event.currentTarget as HTMLImageElement | null
+  const materialKey = target?.dataset?.materialKey
+  if (!materialKey) return
+  markMaterialFailed(materialKey)
 }
 
 if (import.meta.client) {
   onMounted(() => {
     const el = adImgRef.value
     if (el && el.complete && el.naturalWidth === 0) {
-      handleImgError(el.dataset.materialKey ?? currentMaterialKey.value)
+      markMaterialFailed(el.dataset?.materialKey)
     }
   })
 }
@@ -73,11 +81,7 @@ const handleAdClick = () => {
     return
   }
   if (resolved.kind === 'internal') {
-    void navigateTo({
-      path: resolved.path,
-      ...(resolved.query ? { query: resolved.query } : {}),
-      ...(resolved.hash ? { hash: resolved.hash } : {}),
-    })
+    void navigateTo(resolved.to)
     return
   }
   openExternal(resolved.href)
@@ -114,7 +118,7 @@ const handleFallbackClick = () => {
         class="ad-img"
         :data-material-key="currentMaterialKey || ''"
         data-testid="home-top-ad-img"
-        @error="handleImgError(currentMaterialKey)"
+        @error="handleImgError"
       />
     </a>
     <div
@@ -137,7 +141,7 @@ const handleFallbackClick = () => {
         class="ad-img"
         :data-material-key="currentMaterialKey || ''"
         data-testid="home-top-ad-img"
-        @error="handleImgError(currentMaterialKey)"
+        @error="handleImgError"
       />
     </div>
     <a

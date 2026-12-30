@@ -15,16 +15,24 @@ const MAIN_TITLE = 'One-Stop Hospital Project Solutions Provider | Buy Medical E
 const MX_TITLE = 'Medwish Mexico: One-Stop Hospital Project Solutions Provider | Buy Medical Equipment & Hospital Furniture'
 
 // ---------------------------------------------------------------------------
-// 严格 HTML 元素与 Head 解析器（分离 <head>、可见 <body> 与 <script> 序列化数据）
+// 严格 HTML 元素、区域子树、文本与 Head 解析器（分离 <head>、可见 <body> 与 <script>）
 // ---------------------------------------------------------------------------
 const stripHtmlComments = (html) => html.replace(/<!--[\s\S]*?-->/g, '')
+
+const decodeHtmlEntities = (text) =>
+  text
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
 
 const parseTagAttrs = (attrText) => {
   const attrs = Object.create(null)
   const re = /([^\s"'=<>`/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
   for (const m of attrText.matchAll(re)) {
     const name = m[1].toLowerCase()
-    const val = (m[2] ?? m[3] ?? m[4] ?? '').replace(/&amp;/g, '&')
+    const val = decodeHtmlEntities(m[2] ?? m[3] ?? m[4] ?? '')
     if (!(name in attrs)) attrs[name] = val
   }
   return attrs
@@ -50,16 +58,95 @@ const extractVisibleBody = (html) => {
     .replace(/<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/style>/gi, '')
 }
 
-const collectVisibleTags = (visibleBody) => {
+const collectVisibleTags = (fragment) => {
   const tags = []
-  for (const m of visibleBody.matchAll(/<([a-z][a-z0-9-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?\s*>/gi)) {
+  for (const m of fragment.matchAll(/<([a-z][a-z0-9-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?\s*>/gi)) {
     tags.push({ tag: m[1].toLowerCase(), attrs: parseTagAttrs(m[2]) })
   }
   return tags
 }
 
 /**
- * 严格核验首页 SSR HTML 实际渲染元素（绝不依赖整页字符串或序列化 payload 兜底）
+ * 提取指定 data-testid 容器的完整内部 HTML（支持同名嵌套标签平衡计数）
+ */
+const extractElementInnerHtmlByTestId = (fragment, testId, expectedTag = null) => {
+  const openRe = /<([a-z][a-z0-9-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)(\/?)\s*>/gi
+  let found = null
+  for (const m of fragment.matchAll(openRe)) {
+    const tag = m[1].toLowerCase()
+    if (expectedTag && tag !== expectedTag.toLowerCase()) continue
+    const attrs = parseTagAttrs(m[2])
+    if (attrs['data-testid'] === testId) {
+      found = { tag, selfClosing: m[3] === '/', contentStart: m.index + m[0].length }
+      break
+    }
+  }
+  if (!found) return null
+  if (found.selfClosing) return ''
+
+  const tagTokenRe = new RegExp(`<(\\/?)${found.tag}\\b(?:"[^"]*"|'[^']*'|[^>"'])*(\\/?)\\s*>`, 'gi')
+  tagTokenRe.lastIndex = found.contentStart
+  let depth = 1
+  let match
+  while ((match = tagTokenRe.exec(fragment)) !== null) {
+    const isClose = match[1] === '/'
+    const isSelf = match[2] === '/'
+    if (isClose) {
+      depth -= 1
+      if (depth === 0) {
+        return fragment.slice(found.contentStart, match.index)
+      }
+    } else if (!isSelf) {
+      depth += 1
+    }
+  }
+  return null
+}
+
+const extractVisibleText = (fragment) =>
+  decodeHtmlEntities(
+    fragment
+      .replace(/<svg\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/svg>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+  )
+    .replace(/\s+/g, ' ')
+    .trim()
+
+const INTERNAL_HOST_SET = new Set([
+  'www.medwish.com',
+  'medwish.com',
+  'mx.medwish.com',
+  'mx.medwish.test',
+  'test.medwish.com',
+  'localhost',
+  '127.0.0.1',
+])
+
+const isUnmigratedSolutionHref = (href, extraInternalHost = null) => {
+  const trimmed = String(href || '').trim()
+  if (!trimmed) return false
+  const isAbs = /^https?:\/\//i.test(trimmed)
+  const isRel = trimmed.startsWith('/') && !trimmed.startsWith('//')
+  if (!isAbs && !isRel) return false
+  let parsed
+  try {
+    parsed = isAbs ? new URL(trimmed) : new URL(trimmed, 'https://www.medwish.com')
+  } catch {
+    return false
+  }
+  if (isAbs) {
+    const host = parsed.hostname.toLowerCase()
+    const extra = extraInternalHost ? String(extraInternalHost).toLowerCase().replace(/:\d+$/, '') : null
+    if (!INTERNAL_HOST_SET.has(host) && host !== extra) {
+      return false
+    }
+  }
+  const logical = parsed.pathname.replace(/^\/mx(?=\/|$)/i, '') || '/'
+  return /^\/solution(?:\/|$)/i.test(logical)
+}
+
+/**
+ * 严格核验首页 SSR HTML 实际渲染元素、区域内按钮文案与 Head 唯一性
  */
 const assertHomeSsrMarkup = (html, expected, label) => {
   const headClean = extractCleanHead(html)
@@ -67,7 +154,7 @@ const assertHomeSsrMarkup = (html, expected, label) => {
 
   // 1. 真实 <head> 中的 <title> 与唯一 <link rel="canonical">
   const titleMatch = headClean.match(/<title\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/title>/i)
-  const actualTitle = titleMatch ? titleMatch[1].replace(/&amp;/g, '&').trim() : ''
+  const actualTitle = titleMatch ? decodeHtmlEntities(titleMatch[1]).trim() : ''
   assert.equal(actualTitle, expected.title, `${label}: real <head><title>`)
 
   const canonicalLinks = []
@@ -104,41 +191,195 @@ const assertHomeSsrMarkup = (html, expected, label) => {
     assert.ok(Number(heroImg.attrs.width) > 0 && Number(heroImg.attrs.height) > 0, `${label}: hero <img> must reserve width & height`)
   }
 
-  // 4. 广告真实 <img> 元素与目标链接
+  // 4. 广告区域真实 <img> 严格唯一（不得展示第 2 项广告图片）与目标链接
   if (expected.adImg) {
-    const adImg = tags.find((t) => t.tag === 'img' && t.attrs['data-testid'] === 'home-top-ad-img')
-    assert.ok(adImg, `${label}: missing real <img data-testid="home-top-ad-img">`)
+    const adBoxHtml = extractElementInnerHtmlByTestId(visibleBody, 'home-top-ad')
+    assert.ok(adBoxHtml !== null, `${label}: missing container data-testid="home-top-ad"`)
+    const adImgs = collectVisibleTags(adBoxHtml).filter((t) => t.tag === 'img')
+    assert.equal(adImgs.length, 1, `${label}: home-top-ad must render strictly 1 ad <img> (found ${adImgs.length})`)
+    const adImg = adImgs[0]
+    assert.equal(adImg.attrs['data-testid'], 'home-top-ad-img', `${label}: ad <img> data-testid`)
     assert.equal(adImg.attrs.src, expected.adImg, `${label}: ad <img> src`)
     assert.ok(Number(adImg.attrs.width) > 0 && Number(adImg.attrs.height) > 0, `${label}: ad <img> must reserve width & height`)
+    if (expected.forbiddenAdImg) {
+      const leakedSecondAd = tags.find((t) => t.tag === 'img' && t.attrs.src === expected.forbiddenAdImg)
+      assert.equal(leakedSecondAd, undefined, `${label}: forbidden 2nd ad <img> (${expected.forbiddenAdImg}) must not be rendered`)
+    }
     if (expected.adHref) {
-      const adLink = tags.find((t) => t.tag === 'a' && t.attrs['data-testid'] === 'home-top-ad-link')
+      const adLink = collectVisibleTags(adBoxHtml).find((t) => t.tag === 'a' && t.attrs['data-testid'] === 'home-top-ad-link')
       assert.ok(adLink, `${label}: missing real <a data-testid="home-top-ad-link">`)
       assert.equal(adLink.attrs.href, expected.adHref, `${label}: ad <a> href (preserving query+hash)`)
     }
   }
 
-  // 5. PC/H5 专属容器与首页分类按钮
+  // 5. 首页快捷入口区域：真实 <nav> 内 4 个按钮及可见文案非空准确
+  const quickHtml = extractElementInnerHtmlByTestId(visibleBody, 'home-quick-entries', 'nav')
+  assert.ok(quickHtml !== null, `${label}: missing real <nav data-testid="home-quick-entries">`)
+  for (const [key, expectedText] of [
+    ['home-quick-financial', 'Financial Service'],
+    ['home-quick-city-partner', 'City Partner'],
+    ['home-quick-ar-showroom', 'AR Showroom'],
+    ['home-quick-live', 'Live'],
+  ]) {
+    const btnHtml = extractElementInnerHtmlByTestId(quickHtml, key, 'button')
+    assert.ok(btnHtml !== null, `${label}: missing quick-entry <button data-testid="${key}">`)
+    const btnText = extractVisibleText(btnHtml)
+    assert.ok(btnText.includes(expectedText), `${label}: quick-entry button ${key} text must include "${expectedText}" (got "${btnText}")`)
+  }
+
+  // 6. PC/H5 专属容器与首页商品分类按钮（检查真实区域内按钮文案非空准确）
   if (expected.device === 'pc') {
     assert.ok(tags.some((t) => t.attrs['data-testid'] === 'home-top-pc'), `${label}: missing home-top-pc`)
-    assert.ok(tags.some((t) => t.attrs['data-testid'] === 'home-category-sidebar'), `${label}: missing home-category-sidebar`)
-    const catBtn = tags.find((t) => t.tag === 'button' && t.attrs['data-testid'] === 'home-cat-l1-101')
-    assert.ok(catBtn, `${label}: missing real <button data-testid="home-cat-l1-101"> in sidebar`)
+    const sidebarHtml = extractElementInnerHtmlByTestId(visibleBody, 'home-category-sidebar', 'aside')
+    assert.ok(sidebarHtml !== null, `${label}: missing real <aside data-testid="home-category-sidebar">`)
+    const catBtnHtml = extractElementInnerHtmlByTestId(sidebarHtml, 'home-cat-l1-101', 'button')
+    assert.ok(catBtnHtml !== null, `${label}: missing real <button data-testid="home-cat-l1-101"> in sidebar`)
+    const catText = extractVisibleText(catBtnHtml)
+    const expectedCatLabel = expected.catLabel ?? 'Hospital Furniture'
+    assert.ok(catText.includes(expectedCatLabel), `${label}: category button text must include "${expectedCatLabel}" (got "${catText}")`)
   } else {
     assert.ok(tags.some((t) => t.attrs['data-testid'] === 'home-top-h5'), `${label}: missing home-top-h5`)
   }
 
-  // 6. 切站卡真实 <a> 与 href
+  // 7. 切站卡真实 <a> 与 href
   const switchCard = tags.find((t) => t.tag === 'a' && t.attrs['data-testid'] === 'home-site-switch-card')
   assert.ok(switchCard, `${label}: missing real <a data-testid="home-site-switch-card">`)
   assert.equal(switchCard.attrs.href, expected.switchHref, `${label}: site-switch-card href`)
 
-  // 7. 资讯分类按钮（复用布局文章分类）
-  const articleBtn = tags.find((t) => t.tag === 'button' && t.attrs['data-testid'] === 'home-article-cat-1')
-  assert.ok(articleBtn, `${label}: missing real <button data-testid="home-article-cat-1">`)
+  // 8. 资讯分类区域真实按钮及文案（复用布局文章分类）
+  const stripHtml = extractElementInnerHtmlByTestId(visibleBody, 'home-article-strip', 'section')
+  assert.ok(stripHtml !== null, `${label}: missing real <section data-testid="home-article-strip">`)
+  const articleBtnHtml = extractElementInnerHtmlByTestId(stripHtml, 'home-article-cat-1', 'button')
+  assert.ok(articleBtnHtml !== null, `${label}: missing real <button data-testid="home-article-cat-1">`)
+  const articleText = extractVisibleText(articleBtnHtml)
+  const expectedArticleLabel = expected.articleLabel ?? 'Hospital Projects'
+  assert.ok(articleText.includes(expectedArticleLabel), `${label}: article button text must include "${expectedArticleLabel}" (got "${articleText}")`)
 
-  // 8. 未迁移目标（如 /solution、https://www.medwish.com/solution）不得输出可直接打开的错误 href
-  const leakedUnmigrated = tags.find((t) => t.tag === 'a' && typeof t.attrs.href === 'string' && /(?:^|medwish\.com)\/solution(?:\?|#|$)/i.test(t.attrs.href))
-  assert.equal(leakedUnmigrated, undefined, `${label}: unmigrated /solution must not render <a href>`)
+  // 9. 未迁移站内目标（含主站 /solution、MX /mx/solution、站内绝对域名 /solution 等）不得输出 <a href>；真实外链放行
+  const leakedUnmigrated = tags.find(
+    (t) => t.tag === 'a' && typeof t.attrs.href === 'string' && isUnmigratedSolutionHref(t.attrs.href, expected.host)
+  )
+  assert.equal(
+    leakedUnmigrated,
+    undefined,
+    `${label}: unmigrated internal target (${leakedUnmigrated?.attrs.href}) must not render <a href>`
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 轻量内存 Vue 渲染器 & SFC 编译助手（直接挂载真实 .vue 组件验证编译后事件绑定，无新增依赖）
+// ---------------------------------------------------------------------------
+const createMemoryDomRenderer = (vue) => {
+  const toCamel = (s) => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+  const makeEl = (tag) => ({
+    nodeType: 1,
+    tag,
+    props: Object.create(null),
+    dataset: Object.create(null),
+    listeners: Object.create(null),
+    children: [],
+    parentNode: null,
+    complete: false,
+    naturalWidth: 100,
+  })
+  const removeChild = (parent, child) => {
+    const idx = parent.children.indexOf(child)
+    if (idx !== -1) parent.children.splice(idx, 1)
+    child.parentNode = null
+  }
+  const renderer = vue.createRenderer({
+    createElement: (tag) => makeEl(tag),
+    createText: (text) => ({ nodeType: 3, text, parentNode: null }),
+    createComment: (text) => ({ nodeType: 8, text, parentNode: null }),
+    setText: (node, text) => { node.text = text },
+    setElementText: (el, text) => { el.children = [{ nodeType: 3, text, parentNode: el }] },
+    insert: (child, parent, anchor) => {
+      if (child.parentNode) removeChild(child.parentNode, child)
+      child.parentNode = parent
+      const idx = anchor ? parent.children.indexOf(anchor) : -1
+      if (idx === -1) parent.children.push(child)
+      else parent.children.splice(idx, 0, child)
+    },
+    remove: (child) => {
+      if (child.parentNode) removeChild(child.parentNode, child)
+    },
+    parentNode: (node) => node.parentNode,
+    nextSibling: (node) => {
+      if (!node.parentNode) return null
+      const idx = node.parentNode.children.indexOf(node)
+      return idx >= 0 ? (node.parentNode.children[idx + 1] ?? null) : null
+    },
+    patchProp: (el, key, _prev, next) => {
+      if (key.startsWith('on') && key.length > 2) {
+        const evt = key.slice(2).toLowerCase()
+        if (next) el.listeners[evt] = next
+        else delete el.listeners[evt]
+        return
+      }
+      if (next == null) {
+        delete el.props[key]
+        if (key.startsWith('data-')) delete el.dataset[toCamel(key.slice(5))]
+        return
+      }
+      el.props[key] = next
+      if (key.startsWith('data-')) {
+        el.dataset[toCamel(key.slice(5))] = String(next)
+      }
+    },
+  })
+  const findAll = (node, pred, out = []) => {
+    if (!node) return out
+    if (node.nodeType === 1 && pred(node)) out.push(node)
+    for (const ch of node.children ?? []) findAll(ch, pred, out)
+    return out
+  }
+  return { renderer, makeEl, findAll }
+}
+
+const compileSfcComponent = async (sfcRelPath, stubs) => {
+  const sfcCompiler = require('@vue/compiler-sfc')
+  const esbuild = require('esbuild')
+  const absPath = resolve(process.cwd(), sfcRelPath)
+  const source = readFileSync(absPath, 'utf8')
+  const id = sfcRelPath.replace(/[^a-z0-9]/gi, '_')
+  const { descriptor } = sfcCompiler.parse(source, { filename: absPath })
+  const compiled = sfcCompiler.compileScript(descriptor, {
+    id,
+    inlineTemplate: true,
+    templateOptions: { id, filename: absPath },
+  })
+  const built = await esbuild.build({
+    stdin: {
+      contents: compiled.content,
+      resolveDir: process.cwd(),
+      loader: 'ts',
+      sourcefile: `${absPath}.ts`,
+    },
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+    external: ['vue'],
+    define: { 'import.meta.client': 'true', 'import.meta.server': 'false' },
+    logLevel: 'silent',
+    alias: { '~': process.cwd() },
+    plugins: [{
+      name: 'sfc-test-stubs',
+      setup(builder) {
+        builder.onResolve({ filter: /^#app$/ }, () => ({ path: 'stub-app', namespace: 'stub' }))
+        builder.onResolve({ filter: /^~\/composables\/useShopNavigation$/ }, () => ({ path: 'stub-nav', namespace: 'stub' }))
+        builder.onResolve({ filter: /^~\/composables\/useSite$/ }, () => ({ path: 'stub-site', namespace: 'stub' }))
+        builder.onResolve({ filter: /^~\/composables\/useSitePath$/ }, () => ({ path: 'stub-site-path', namespace: 'stub' }))
+        builder.onLoad({ filter: /^stub-/, namespace: 'stub' }, (args) => ({
+          contents: stubs[args.path],
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+  const mod = { exports: {} }
+  new Function('require', 'module', 'exports', built.outputFiles[0].text)(require, mod, mod.exports)
+  return mod.exports.default
 }
 
 // ---------------------------------------------------------------------------
@@ -314,42 +555,167 @@ const startHomeMockApi = async () => {
   }
 }
 
-test('B2-01 首页首屏与接口接入：严格 DOM 校验、切换隔离、广告首项与链接统一规则', { timeout: 90000 }, async (t) => {
+test('B2-01 首页首屏与接口接入：严格 DOM/文案校验、切换隔离、组件错误绑定与链接统一规则', { timeout: 90000 }, async (t) => {
   const serverEntry = resolve(process.cwd(), '.output', 'server', 'index.mjs')
   assert.ok(existsSync(serverEntry), '.output/server/index.mjs must exist. Run `pnpm build` before running tests.')
 
-  // --- Fix D 负测：复现复审反例（首图 src 错、缺广告图/分类按钮/切站卡/canonical，仅序列化数据含文本）必须被拒绝 ---
-  await t.test('D. 严格 DOM 断言负测：反例 HTML（仅序列化数据或页脚含目标字符串）必须失败', () => {
-    const fakeHtml = `<!DOCTYPE html>
+  // --- Fix D 负测：从完整正确基线分别做单项变异，确保每条断言独立生效而非全都卡在 canonical ---
+  await t.test('D. 严格 DOM/文案断言单项变异负测：覆盖快捷入口、分类文案、双广告、MX /mx/solution 及真实外链放行', () => {
+    const makeValidHtml = ({
+      siteCode = 'main',
+      title = MAIN_TITLE,
+      canonical = 'https://www.medwish.com/',
+      heroImg = 'http://127.0.0.1:9999/mock-img/main-pc-hero-1.svg',
+      adImg = 'http://127.0.0.1:9999/mock-img/main-pc-ad-1.svg',
+      adHref = '/contact-us?a=1#q',
+      switchHref = '/mx/index',
+      extraAdMarkup = '',
+      quickMarkup = null,
+      catText = 'Hospital Furniture',
+      articleText = 'Hospital Projects',
+      extraBodyLink = '',
+      includeCanonical = true,
+      includeSwitchCard = true,
+    } = {}) => {
+      const quick = quickMarkup ?? `<nav data-testid="home-quick-entries">
+        <button data-testid="home-quick-financial"><span>Financial Service</span></button>
+        <button data-testid="home-quick-city-partner"><span>City Partner</span></button>
+        <button data-testid="home-quick-ar-showroom"><span>AR Showroom</span></button>
+        <button data-testid="home-quick-live"><span>Live</span></button>
+      </nav>`
+      return `<!DOCTYPE html>
 <html>
-<head><title>${MAIN_TITLE}</title></head>
+<head>
+  <title>${title}</title>
+  ${includeCanonical ? `<link rel="canonical" href="${canonical}">` : ''}
+</head>
 <body>
-  <div data-testid="home-above-fold" data-site-code="main" data-device="pc" data-banners-status="ok" data-ad-status="ok">
+  <div data-testid="home-above-fold" data-site-code="${siteCode}" data-device="pc" data-banners-status="ok" data-ad-status="ok">
     <section data-testid="home-top-pc">
-      <aside data-testid="home-category-sidebar"></aside>
-      <img data-testid="home-hero-first-img" src="http://127.0.0.1:9999/mock-img/WRONG.svg" width="830" height="388" fetchpriority="high" />
+      <aside data-testid="home-category-sidebar">
+        <button data-testid="home-cat-l1-101"><span>${catText}</span></button>
+      </aside>
+      <div>
+        <img data-testid="home-hero-first-img" src="${heroImg}" width="830" height="388" fetchpriority="high" />
+        ${quick}
+      </div>
+      <div>
+        <div data-testid="home-top-ad">
+          <a data-testid="home-top-ad-link" href="${adHref}">
+            <img data-testid="home-top-ad-img" src="${adImg}" width="260" height="168" />
+          </a>
+          ${extraAdMarkup}
+        </div>
+        ${includeSwitchCard ? `<a data-testid="home-site-switch-card" href="${switchHref}">Switch</a>` : ''}
+      </div>
     </section>
+    <section data-testid="home-article-strip">
+      <button data-testid="home-article-cat-1">${articleText}</button>
+    </section>
+    ${extraBodyLink}
   </div>
-  <footer><a href="/mx/index">other</a><a href="https://www.medwish.com/">canonical-in-footer</a></footer>
-  <script id="__NUXT_DATA__">{"img":"http://127.0.0.1:9999/mock-img/main-pc-hero-1.svg","ad":"http://127.0.0.1:9999/mock-img/main-pc-ad-1.svg","cat":"Hospital Furniture","art":"Hospital Projects"}</script>
 </body>
 </html>`
+    }
+
+    const mainExpected = {
+      host: 'www.medwish.com',
+      title: MAIN_TITLE,
+      canonical: 'https://www.medwish.com/',
+      siteCode: 'main',
+      device: 'pc',
+      heroImg: 'http://127.0.0.1:9999/mock-img/main-pc-hero-1.svg',
+      adImg: 'http://127.0.0.1:9999/mock-img/main-pc-ad-1.svg',
+      forbiddenAdImg: 'http://127.0.0.1:9999/mock-img/main-pc-ad-2.svg',
+      adHref: '/contact-us?a=1#q',
+      switchHref: '/mx/index',
+    }
+    const mxExpected = {
+      host: 'www.medwish.com',
+      title: MX_TITLE,
+      canonical: 'https://www.medwish.com/mx/',
+      siteCode: 'mx',
+      device: 'pc',
+      heroImg: 'http://127.0.0.1:9999/mock-img/mx-pc-hero-1.svg',
+      adImg: 'http://127.0.0.1:9999/mock-img/mx-pc-ad-1.svg',
+      forbiddenAdImg: 'http://127.0.0.1:9999/mock-img/mx-pc-ad-2.svg',
+      adHref: '/mx/contact-us?a=1#q',
+      switchHref: '/',
+    }
+
+    // 正确基线必须先通过
+    assert.doesNotThrow(() => assertHomeSsrMarkup(makeValidHtml(), mainExpected, 'valid-main'))
+    assert.doesNotThrow(() => assertHomeSsrMarkup(makeValidHtml({
+      siteCode: 'mx',
+      title: MX_TITLE,
+      canonical: 'https://www.medwish.com/mx/',
+      heroImg: mxExpected.heroImg,
+      adImg: mxExpected.adImg,
+      adHref: mxExpected.adHref,
+      switchHref: mxExpected.switchHref,
+    }), mxExpected, 'valid-mx'))
+
+    // 1. 仅首图 src 错误
     assert.throws(
-      () => assertHomeSsrMarkup(fakeHtml, {
-        title: MAIN_TITLE,
-        canonical: 'https://www.medwish.com/',
-        siteCode: 'main',
-        device: 'pc',
-        heroImg: 'http://127.0.0.1:9999/mock-img/main-pc-hero-1.svg',
-        adImg: 'http://127.0.0.1:9999/mock-img/main-pc-ad-1.svg',
-        switchHref: '/mx/index',
-      }, 'counterexample'),
-      /unique <link rel="canonical">|hero <img> src/
+      () => assertHomeSsrMarkup(makeValidHtml({ heroImg: 'http://127.0.0.1:9999/mock-img/WRONG.svg' }), mainExpected, 'mut-hero-src'),
+      /hero <img> src/
+    )
+    // 2. 保留第一张广告图同时额外输出第二张广告图
+    assert.throws(
+      () => assertHomeSsrMarkup(makeValidHtml({
+        extraAdMarkup: '<img src="http://127.0.0.1:9999/mock-img/main-pc-ad-2.svg" width="260" height="168" />',
+      }), mainExpected, 'mut-extra-second-ad'),
+      /must render strictly 1 ad <img>/
+    )
+    // 3. 整块删除首页快捷入口
+    assert.throws(
+      () => assertHomeSsrMarkup(makeValidHtml({ quickMarkup: '' }), mainExpected, 'mut-no-quick-entries'),
+      /missing real <nav data-testid="home-quick-entries">/
+    )
+    // 4. 清空商品分类按钮文案（保留 testid）
+    assert.throws(
+      () => assertHomeSsrMarkup(makeValidHtml({ catText: '   ' }), mainExpected, 'mut-empty-cat-text'),
+      /category button text must include "Hospital Furniture"/
+    )
+    // 5. 清空文章分类按钮文案（保留 testid）
+    assert.throws(
+      () => assertHomeSsrMarkup(makeValidHtml({ articleText: '' }), mainExpected, 'mut-empty-article-text'),
+      /article button text must include "Hospital Projects"/
+    )
+    // 6. 仅缺少 canonical
+    assert.throws(
+      () => assertHomeSsrMarkup(makeValidHtml({ includeCanonical: false }), mainExpected, 'mut-no-canonical'),
+      /unique <link rel="canonical">/
+    )
+    // 7. 仅缺少切站卡
+    assert.throws(
+      () => assertHomeSsrMarkup(makeValidHtml({ includeSwitchCard: false }), mainExpected, 'mut-no-switch'),
+      /missing real <a data-testid="home-site-switch-card">/
+    )
+    // 8. MX 子路径页面插入未迁移的 href="/mx/solution"（必须被拦截）
+    assert.throws(
+      () => assertHomeSsrMarkup(makeValidHtml({
+        siteCode: 'mx',
+        title: MX_TITLE,
+        canonical: 'https://www.medwish.com/mx/',
+        heroImg: mxExpected.heroImg,
+        adImg: mxExpected.adImg,
+        adHref: mxExpected.adHref,
+        switchHref: mxExpected.switchHref,
+        extraBodyLink: '<a href="/mx/solution">Leaked MX Solution</a>',
+      }), mxExpected, 'mut-mx-solution-href'),
+      /unmigrated internal target \(\/mx\/solution\)/
+    )
+    // 9. 正照：真正外链 https://partner.example.com/solution 必须放行
+    assert.doesNotThrow(
+      () => assertHomeSsrMarkup(makeValidHtml({
+        extraBodyLink: '<a href="https://partner.example.com/solution" target="_blank">Partner</a>',
+      }), mainExpected, 'valid-external-solution')
     )
   })
 
-  // --- Fix A 单元测试：切换期间按 (siteCode, siteId, device) 隔离读取，旧响应迟到不得覆盖 ---
-  await t.test('A. 切换期间隔离读取与迟到保护：main PC -> mx PC / PC -> H5 / 快速往返均不泄露旧图', () => {
+  // --- Fix A1 纯函数验证：切换空窗期读取隔离 ---
+  await t.test('A1. 纯函数验证（selectScopedHomeAboveFold）：切换空窗期按 (siteCode, siteId, device) 隔离读取', () => {
     const src = readFileSync(resolve(process.cwd(), 'composables/useHomeAboveFold.ts'), 'utf8')
     const fnStart = src.indexOf('export const createHomeAboveFoldFallback')
     const fnEnd = src.indexOf('export function useHomeAboveFold')
@@ -377,30 +743,251 @@ test('B2-01 首页首屏与接口接入：严格 DOM 校验、切换隔离、广
       bannersStatus: 'ok', adStatus: 'ok',
     }
 
-    // 1) 主站 PC 命中自身
     assert.deepEqual(selectScopedHomeAboveFold(mainPcData, { siteCode: 'main', siteId: 0, device: 'pc' }), mainPcData)
-    // 2) 主站 PC -> MX PC，新响应未到时 asyncData.data.value 仍为 mainPcData -> 必须立即返回 MX 降级空态
     const pendingMx = selectScopedHomeAboveFold(mainPcData, { siteCode: 'mx', siteId: 1, device: 'pc' })
     assert.equal(pendingMx.siteCode, 'mx')
     assert.equal(pendingMx.siteId, 1)
     assert.deepEqual(pendingMx.banners, [])
     assert.equal(pendingMx.advertisement, null)
     assert.equal(pendingMx.bannersStatus, 'empty')
-    // 3) MX PC 响应到达后展示 MX 数据
     assert.deepEqual(selectScopedHomeAboveFold(mxPcData, { siteCode: 'mx', siteId: 1, device: 'pc' }), mxPcData)
-    // 4) 主站 PC -> 主站 H5，新响应未到时 -> 必须立即返回 H5 降级空态，不泄露 PC 图
     const pendingH5 = selectScopedHomeAboveFold(mainPcData, { siteCode: 'main', siteId: 0, device: 'mobile' })
     assert.equal(pendingH5.device, 'mobile')
     assert.deepEqual(pendingH5.banners, [])
     assert.equal(pendingH5.advertisement, null)
-    // 5) H5 响应到达后展示 H5 数据；若旧主站 PC 响应迟到，切回检测仍拒绝泄露
     assert.deepEqual(selectScopedHomeAboveFold(mainH5Data, { siteCode: 'main', siteId: 0, device: 'mobile' }), mainH5Data)
     assert.deepEqual(selectScopedHomeAboveFold(mainPcData, { siteCode: 'main', siteId: 0, device: 'mobile' }).banners, [])
   })
 
-  // --- Fix C 单元测试：统一链接解析（相对/绝对未迁移 /solution、带 query+hash 的 /contact-us、外链 pagePlusImage 置于 #hash 前、annualcard） ---
-  await t.test('C. 统一首页链接解析：未迁移 /solution、带 query+hash 的 Contact、外链 pagePlusImage 与年卡', async () => {
+  // --- Fix A2 真实 composable 切换与迟到响应对照 ---
+  await t.test('A2. 真实 useHomeAboveFold 切换与迟到响应对照：main PC -> mx PC -> main PC 迟到不覆盖 + PC -> H5', async () => {
+    const vue = require('vue')
     const esbuild = require('esbuild')
+    const siteRef = vue.ref({ siteCode: 'main', siteId: 0 })
+    const isPcRef = vue.ref(true)
+    const pendingQueue = []
+    const cacheByKey = new Map()
+
+    const mockApiClient = {
+      get: (_url, opts = {}) => new Promise((resolveReq, rejectReq) => {
+        const entry = {
+          query: opts.query || {},
+          signal: opts.signal,
+          aborted: false,
+          resolve: (data) => resolveReq({ code: 200, data }),
+          reject: rejectReq,
+        }
+        if (opts.signal) {
+          opts.signal.addEventListener('abort', () => { entry.aborted = true })
+        }
+        pendingQueue.push(entry)
+      }),
+    }
+
+    globalThis.__B2_A2_HARNESS__ = {
+      useSite: () => ({ site: siteRef }),
+      useDevice: () => ({ isPc: isPcRef }),
+      useNuxtApp: () => ({ $api: mockApiClient }),
+      // 模拟 Nuxt useAsyncData 响应式 key 行为：key 切换且无缓存时，data.value 仍保留旧 key 数据直到新 handler resolve
+      useAsyncData: (keyGetter, handler, opts = {}) => {
+        const data = vue.ref(opts.default ? opts.default() : null)
+        const pending = vue.ref(false)
+        const execute = async () => {
+          const k = typeof keyGetter === 'function' ? keyGetter() : keyGetter
+          if (cacheByKey.has(k)) {
+            data.value = cacheByKey.get(k)
+            return
+          }
+          pending.value = true
+          const res = await handler()
+          // 仅按 handler 返回值写入当前 key（复现 Nuxt 写回）
+          cacheByKey.set(k, res)
+          if ((typeof keyGetter === 'function' ? keyGetter() : keyGetter) === k) {
+            data.value = res
+          }
+          pending.value = false
+        }
+        vue.watch(
+          () => (typeof keyGetter === 'function' ? keyGetter() : keyGetter),
+          () => { void execute() }
+        )
+        const initialPromise = execute()
+        return { data, pending, refresh: execute, then: (r, j) => initialPromise.then(r, j) }
+      },
+    }
+
+    const built = await esbuild.build({
+      entryPoints: [resolve(process.cwd(), 'composables/useHomeAboveFold.ts')],
+      bundle: true,
+      write: false,
+      format: 'cjs',
+      platform: 'node',
+      external: ['vue'],
+      define: { 'import.meta.client': 'true', 'import.meta.server': 'false' },
+      logLevel: 'silent',
+      alias: { '~': process.cwd() },
+      plugins: [{
+        name: 'a2-stubs',
+        setup(builder) {
+          builder.onResolve({ filter: /^#app$/ }, () => ({ path: 'a2-app', namespace: 'stub' }))
+          builder.onResolve({ filter: /^~\/composables\/useSite$/ }, () => ({ path: 'a2-site', namespace: 'stub' }))
+          builder.onResolve({ filter: /^~\/composables\/useDevice$/ }, () => ({ path: 'a2-device', namespace: 'stub' }))
+          builder.onLoad({ filter: /^a2-app$/, namespace: 'stub' }, () => ({
+            contents: 'export const useAsyncData = (...a) => globalThis.__B2_A2_HARNESS__.useAsyncData(...a); export const useNuxtApp = () => globalThis.__B2_A2_HARNESS__.useNuxtApp();',
+            loader: 'js',
+          }))
+          builder.onLoad({ filter: /^a2-site$/, namespace: 'stub' }, () => ({
+            contents: 'export const useSite = () => globalThis.__B2_A2_HARNESS__.useSite();',
+            loader: 'js',
+          }))
+          builder.onLoad({ filter: /^a2-device$/, namespace: 'stub' }, () => ({
+            contents: 'export const useDevice = () => globalThis.__B2_A2_HARNESS__.useDevice();',
+            loader: 'js',
+          }))
+        },
+      }],
+    })
+    const mod = { exports: {} }
+    new Function('require', 'module', 'exports', built.outputFiles[0].text)(require, mod, mod.exports)
+    const { useHomeAboveFold } = mod.exports
+
+    const state = useHomeAboveFold()
+    // 1) 初始 Main PC 两请求发出并完成
+    assert.equal(pendingQueue.length, 2)
+    pendingQueue[0].resolve([{ id: 'm1', imgUrl: '/main-pc.svg', url: '/about-medwish' }])
+    pendingQueue[1].resolve([{ id: 'ma1', imgUrl: '/main-pc-ad.svg', url: '/contact-us' }])
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(state.banners.value[0]?.imgUrl, '/main-pc.svg')
+    assert.equal(state.advertisement.value?.imgUrl, '/main-pc-ad.svg')
+
+    // 2) 切换至 MX PC，暂缓 MX 响应：立即清空旧 Main PC 图与广告
+    siteRef.value = { siteCode: 'mx', siteId: 1 }
+    await vue.nextTick()
+    assert.equal(state.banners.value.length, 0, 'switching to MX PC must immediately clear stale Main PC banners')
+    assert.equal(state.advertisement.value, null, 'switching to MX PC must immediately clear stale Main PC ad')
+    assert.equal(pendingQueue.length, 4)
+    const mxReq1 = pendingQueue[2]
+    const mxReq2 = pendingQueue[3]
+
+    // 3) 快速切回 Main PC，随后放行迟到的 MX 响应：旧 MX 请求被 abort 且绝不覆盖 Main PC
+    siteRef.value = { siteCode: 'main', siteId: 0 }
+    await vue.nextTick()
+    assert.equal(state.banners.value[0]?.imgUrl, '/main-pc.svg')
+    mxReq1.resolve([{ id: 'x1', imgUrl: '/mx-late.svg', url: '/about-medwish' }])
+    mxReq2.resolve([{ id: 'xa1', imgUrl: '/mx-late-ad.svg', url: '/contact-us' }])
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(state.banners.value[0]?.imgUrl, '/main-pc.svg', 'late MX response must not overwrite Main PC')
+    assert.equal(state.advertisement.value?.imgUrl, '/main-pc-ad.svg')
+
+    // 4) Main PC -> Main H5，暂缓 H5 响应：立即清空 PC 图，响应到达后展示 H5
+    isPcRef.value = false
+    await vue.nextTick()
+    assert.equal(state.banners.value.length, 0, 'switching PC -> H5 must immediately clear stale PC banners')
+    assert.equal(state.advertisement.value, null)
+    const h5Reqs = pendingQueue.slice(-2)
+    h5Reqs[0].resolve([{ id: 'mh1', imgUrl: '/main-h5.svg', url: '/about-medwish' }])
+    h5Reqs[1].resolve([{ id: 'mha1', imgUrl: '/main-h5-ad.svg', url: '/contact-us' }])
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(state.banners.value[0]?.imgUrl, '/main-h5.svg')
+    assert.equal(state.advertisement.value?.imgUrl, '/main-h5-ad.svg')
+    delete globalThis.__B2_A2_HARNESS__
+  })
+
+  // --- Fix A/B2 真实编译组件验证：HomeTopAd 两个模板分支旧图迟到 @error 不得隐藏新图 C，C 失败降级，D 恢复 ---
+  await t.test('A(R2). 真实编译 HomeTopAd.vue 组件两分支：旧图 B 迟到报错保留新图 C、C 自身失败降级、D 自动恢复', async () => {
+    const vue = require('vue')
+    const navCalls = []
+    const deferCalls = []
+    globalThis.__B2_TOP_AD_TEST__ = {
+      navigateTo: (target) => { navCalls.push(target) },
+      navigateOrDefer: (target, feature) => { deferCalls.push({ target, feature }) },
+      openExternal: () => {},
+      openSiteEntry: () => {},
+      site: vue.ref({ siteCode: 'main', siteId: 0, basePath: '' }),
+      requestContext: vue.ref({ requestBasePath: '', requestHost: 'www.medwish.com' }),
+      sitePath: (p) => p,
+    }
+    const HomeTopAdComp = await compileSfcComponent('components/home/HomeTopAd.vue', {
+      'stub-app': 'export const navigateTo = (t) => globalThis.__B2_TOP_AD_TEST__.navigateTo(t);',
+      'stub-nav': 'export const useShopNavigation = () => ({ navigateOrDefer: globalThis.__B2_TOP_AD_TEST__.navigateOrDefer, openExternal: globalThis.__B2_TOP_AD_TEST__.openExternal, openSiteEntry: globalThis.__B2_TOP_AD_TEST__.openSiteEntry });',
+      'stub-site': 'export const useSite = () => ({ site: globalThis.__B2_TOP_AD_TEST__.site, requestContext: globalThis.__B2_TOP_AD_TEST__.requestContext });',
+      'stub-site-path': 'export const resolveSitePath = (base, input) => { const p = input.startsWith("/") ? input : "/" + input; if (!base || p === "/mx" || p.startsWith("/mx/")) return p; return base + p; }; export const useSitePath = () => ({ sitePath: globalThis.__B2_TOP_AD_TEST__.sitePath });',
+    })
+
+    for (const [branchLabel, adUrl] of [
+      ['migrated-link-branch', '/contact-us?a=1&a=2#hello%20there'],
+      ['deferred-div-branch', '/solution'],
+    ]) {
+      const { renderer, makeEl, findAll } = createMemoryDomRenderer(vue)
+      const adRef = vue.ref({ id: 'same-ad-id', imgUrl: '/mock-img/ad-B.svg', url: adUrl, alt: 'Ad B' })
+      const Wrapper = vue.defineComponent({
+        setup() {
+          return () => vue.h(HomeTopAdComp, { advertisement: adRef.value, status: 'ok', isPc: true })
+        },
+      })
+      const container = makeEl('div')
+      const app = renderer.createApp(Wrapper)
+      app.mount(container)
+      await vue.nextTick()
+
+      // Step 1: 展示旧图 B，保存旧 <img> 节点及其真实绑定 error 回调
+      const imgsB = findAll(container, (el) => el.tag === 'img' && el.props['data-testid'] === 'home-top-ad-img')
+      assert.equal(imgsB.length, 1, `${branchLabel}: initial B img must render`)
+      const oldImgB = imgsB[0]
+      const oldOnErrorB = oldImgB.listeners.error
+      assert.equal(typeof oldOnErrorB, 'function', `${branchLabel}: B img must have @error listener`)
+      assert.equal(oldImgB.dataset.materialKey, 'same-ad-id::/mock-img/ad-B.svg')
+
+      // Step 2: 保持同 ID 不变，切换为新图 C
+      adRef.value = { id: 'same-ad-id', imgUrl: '/mock-img/ad-C.svg', url: adUrl, alt: 'Ad C' }
+      await vue.nextTick()
+      const imgsC = findAll(container, (el) => el.tag === 'img' && el.props['data-testid'] === 'home-top-ad-img')
+      assert.equal(imgsC.length, 1, `${branchLabel}: C img must render after update`)
+      assert.equal(imgsC[0].props.src, '/mock-img/ad-C.svg')
+
+      // Step 3: 触发旧节点 B 的迟到 error 事件 -> C 必须保留（绝不被隐藏！）
+      oldOnErrorB({ currentTarget: oldImgB })
+      await vue.nextTick()
+      const imgsAfterLateB = findAll(container, (el) => el.tag === 'img' && el.props['data-testid'] === 'home-top-ad-img')
+      assert.equal(imgsAfterLateB.length, 1, `${branchLabel}: C must stay visible after late error from old node B`)
+      assert.equal(imgsAfterLateB[0].props.src, '/mock-img/ad-C.svg')
+
+      // 缺少 dataset.materialKey 的事件也不得回退读 currentMaterialKey
+      imgsAfterLateB[0].listeners.error({ currentTarget: { dataset: {} } })
+      await vue.nextTick()
+      assert.equal(findAll(container, (el) => el.tag === 'img' && el.props['data-testid'] === 'home-top-ad-img').length, 1)
+
+      // Step 4: 新图 C 自身触发 error -> 正确降级为 fallback
+      const imgC = imgsAfterLateB[0]
+      imgC.listeners.error({ currentTarget: imgC })
+      await vue.nextTick()
+      assert.equal(findAll(container, (el) => el.tag === 'img' && el.props['data-testid'] === 'home-top-ad-img').length, 0, `${branchLabel}: C must degrade on own error`)
+      assert.equal(findAll(container, (el) => el.props['data-testid'] === 'home-top-ad-fallback').length, 1, `${branchLabel}: fallback must appear`)
+
+      // Step 5: 更换为有效新图 D（仍同 ID） -> 自动恢复展示
+      adRef.value = { id: 'same-ad-id', imgUrl: '/mock-img/ad-D.svg', url: adUrl, alt: 'Ad D' }
+      await vue.nextTick()
+      const imgsD = findAll(container, (el) => el.tag === 'img' && el.props['data-testid'] === 'home-top-ad-img')
+      assert.equal(imgsD.length, 1, `${branchLabel}: D must automatically recover`)
+      assert.equal(imgsD[0].props.src, '/mock-img/ad-D.svg')
+
+      // 顺带验证已迁移分支点击时传给 navigateTo 的是完整字符串（保留重复 query 与单次编码 hash）
+      if (branchLabel === 'migrated-link-branch') {
+        navCalls.length = 0
+        const linkEl = findAll(container, (el) => el.props['data-testid'] === 'home-top-ad-link')[0]
+        linkEl.listeners.click({ preventDefault: () => {} })
+        assert.equal(navCalls[0], '/contact-us?a=1&a=2#hello%20there')
+      }
+
+      app.unmount()
+    }
+    delete globalThis.__B2_TOP_AD_TEST__
+  })
+
+  // --- Fix B/C 单元测试：统一链接解析 + 真实 Vue Router resolve 验证重复 query 与已编码 hash ---
+  await t.test('B/C. 统一首页链接解析与 Vue Router resolve：重复 query、已编码 hash、未迁移 /solution、外链 pagePlusImage 与年卡', async () => {
+    const esbuild = require('esbuild')
+    const { createRouter, createMemoryHistory } = require('vue-router')
     const built = await esbuild.build({
       entryPoints: [resolve(process.cwd(), 'utils/home-link.ts')],
       bundle: true,
@@ -424,11 +1011,52 @@ test('B2-01 首页首屏与接口接入：严格 DOM 校验、切换隔离、广
     new Function('module', 'exports', built.outputFiles[0].text)(mod, mod.exports)
     const { resolveHomeLinkTarget } = mod.exports
 
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: {} },
+        { path: '/contact-us', component: {} },
+        { path: '/mx', component: {} },
+        { path: '/mx/contact-us', component: {} },
+      ],
+    })
+
     const mainCtx = { siteCode: 'main', requestBasePath: '', requestHost: 'www.medwish.com', sitePath: (p) => p }
     const mxPathCtx = { siteCode: 'mx', requestBasePath: '/mx', requestHost: 'www.medwish.com', sitePath: (p) => (p.startsWith('/mx') ? p : `/mx${p}`) }
     const mxHostCtx = { siteCode: 'mx', requestBasePath: '', requestHost: 'mx.medwish.test', sitePath: (p) => p }
 
-    // 1. 相对与绝对 /solution 均识别为未迁移 deferred，且不输出 href
+    // 1. 重复同名查询参数 /contact-us?a=1&a=2#q 在三入口经 Vue Router resolve 均完整保留顺序与值
+    for (const [label, ctx, expectedHref, expectedFullPath] of [
+      ['main', mainCtx, '/contact-us?a=1&a=2#q', '/contact-us?a=1&a=2#q'],
+      ['mx-path', mxPathCtx, '/mx/contact-us?a=1&a=2#q', '/mx/contact-us?a=1&a=2#q'],
+      ['mx-host', mxHostCtx, '/contact-us?a=1&a=2#q', '/mx/contact-us?a=1&a=2#q'],
+    ]) {
+      const r = resolveHomeLinkTarget('/contact-us?a=1&a=2#q', ctx)
+      assert.equal(r.kind, 'internal', label)
+      assert.equal(r.href, expectedHref, `${label} public href`)
+      assert.equal(r.to, expectedFullPath, `${label} SPA to`)
+      const resolvedRoute = router.resolve(r.to)
+      assert.equal(resolvedRoute.fullPath, expectedFullPath, `${label} vue-router fullPath`)
+      assert.deepEqual(resolvedRoute.query.a, ['1', '2'], `${label} duplicate query values & order`)
+      assert.equal(resolvedRoute.hash, '#q', `${label} hash`)
+    }
+
+    // 2. 已百分号编码锚点 /contact-us?a=1#hello%20there 在三入口经 Vue Router resolve 不得二次编码为 %2520
+    for (const [label, ctx, expectedHref, expectedFullPath] of [
+      ['main', mainCtx, '/contact-us?a=1#hello%20there', '/contact-us?a=1#hello%20there'],
+      ['mx-path', mxPathCtx, '/mx/contact-us?a=1#hello%20there', '/mx/contact-us?a=1#hello%20there'],
+      ['mx-host', mxHostCtx, '/contact-us?a=1#hello%20there', '/mx/contact-us?a=1#hello%20there'],
+    ]) {
+      const r = resolveHomeLinkTarget('/contact-us?a=1#hello%20there', ctx)
+      assert.equal(r.kind, 'internal', label)
+      assert.equal(r.href, expectedHref, `${label} public href`)
+      assert.equal(r.to, expectedFullPath, `${label} SPA to`)
+      const resolvedRoute = router.resolve(r.to)
+      assert.equal(resolvedRoute.fullPath, expectedFullPath, `${label} vue-router fullPath (single-encoded hash)`)
+      assert.equal(resolvedRoute.hash, '#hello there', `${label} decoded vue-router hash (no double-encoding)`)
+    }
+
+    // 3. 相对与绝对 /solution 均识别为未迁移 deferred，且不输出 href
     const relSol = resolveHomeLinkTarget('/solution', mainCtx)
     assert.equal(relSol.kind, 'deferred')
     assert.equal(relSol.href, undefined)
@@ -437,23 +1065,7 @@ test('B2-01 首页首屏与接口接入：严格 DOM 校验、切换隔离、广
     assert.equal(absSol.href, undefined)
     assert.deepEqual(absSol.query, { tab: '1' })
 
-    // 2. 已迁移 /contact-us?a=1#q 在三入口均保留 query 与 hash
-    const mainContact = resolveHomeLinkTarget('/contact-us?a=1#q', mainCtx)
-    assert.equal(mainContact.kind, 'internal')
-    assert.equal(mainContact.href, '/contact-us?a=1#q')
-    assert.deepEqual(mainContact.query, { a: '1' })
-    assert.equal(mainContact.hash, '#q')
-
-    const mxPathContact = resolveHomeLinkTarget('/contact-us?a=1#q', mxPathCtx)
-    assert.equal(mxPathContact.kind, 'internal')
-    assert.equal(mxPathContact.href, '/mx/contact-us?a=1#q')
-
-    const mxHostContact = resolveHomeLinkTarget('/contact-us?a=1#q', mxHostCtx)
-    assert.equal(mxHostContact.kind, 'internal')
-    assert.equal(mxHostContact.href, '/contact-us?a=1#q')
-    assert.equal(mxHostContact.path, '/mx/contact-us')
-
-    // 3. 真实外链带已有 query 与 #hash 时，pagePlusImage 正确编码并置于 #hash 之前
+    // 4. 真实外链带已有 query 与 #hash 时，pagePlusImage 正确编码并置于 #hash 之前
     const ext = resolveHomeLinkTarget('https://partner.example.com/promo?foo=1#sec', {
       ...mainCtx,
       pagePlusImage: 'hero img&2',
@@ -461,7 +1073,7 @@ test('B2-01 首页首屏与接口接入：严格 DOM 校验、切换隔离、广
     assert.equal(ext.kind, 'external')
     assert.equal(ext.href, 'https://partner.example.com/promo?foo=1&pagePlusImage=hero+img%262#sec')
 
-    // 4. 年卡走延后提示，不输出直达 href，不绕过登录
+    // 5. 年卡走延后提示，不输出直达 href，不绕过登录
     const annual = resolveHomeLinkTarget('annualcard', mainCtx)
     assert.equal(annual.kind, 'deferred')
     assert.equal(annual.feature, 'account')
@@ -478,7 +1090,7 @@ test('B2-01 首页首屏与接口接入：严格 DOM 校验、切换隔离、广
   })
   t.after(async () => server.stop())
 
-  await t.test('3 入口 × PC/H5 六格：真实 DOM/Head 元素校验 + 4 接口计数与并行重叠证明', async (st) => {
+  await t.test('3 入口 × PC/H5 六格：真实 DOM/文案/Head 校验 + 4 接口计数与并行重叠证明', async (st) => {
     mockApi.setMode('normal')
     mockApi.setDelay(35)
     const imgOrigin = `http://127.0.0.1:${mockApi.port}`
@@ -502,18 +1114,20 @@ test('B2-01 首页首屏与接口接入：严格 DOM 校验、切换隔离、广
 
       const heroImg = `${imgOrigin}/mock-img/${c.siteCode}-${c.device}-hero-1.svg`
       const adImg = `${imgOrigin}/mock-img/${c.siteCode}-${c.device}-ad-1.svg`
+      const forbiddenAdImg = `${imgOrigin}/mock-img/${c.siteCode}-${c.device}-ad-2.svg`
       assertHomeSsrMarkup(res.body, {
+        host: c.host,
         title: c.title,
         canonical: c.canonical,
         siteCode: c.siteCode,
         device: c.device,
         heroImg,
         adImg,
+        forbiddenAdImg,
         adHref: c.adHref,
         switchHref: c.switchHref,
       }, c.label)
 
-      // 核对 Mock 收到的 4 个接口次数与 banner type=1/2 并行时间区间重叠
       const allReqs = mockApi.getRequests()
       const prodCats = allReqs.filter((r) => r.pathname === '/shop/pm/productType/ProductTypeTree')
       const artCats = allReqs.filter((r) => r.pathname === '/shop/pm/articleCategory/listTree')
@@ -531,13 +1145,12 @@ test('B2-01 首页首屏与接口接入：严格 DOM 校验、切换隔离、广
       assert.equal(b2.query.exNation, c.exNation)
       assert.ok(Math.max(b1.startTs, b2.startTs) < Math.min(b1.endTs, b2.endTs), `${c.label}: type=1 and type=2 must overlap in parallel`)
 
-      // 核对 SSR payload key 存在（保障水合复用）
       assert.ok(res.body.includes(`home-above-fold-${c.siteCode}-${c.device}`), `${c.label} SSR payload key`)
     }
-    st.diagnostic(`B2-01-R1 6-cell SSR timings (35ms mock delay): ${timings.join(', ')}`)
+    st.diagnostic(`B2-01-R2 6-cell SSR timings (35ms mock delay): ${timings.join(', ')}`)
   })
 
-  await t.test('B. 广告严格取原始第 1 项：首项空图次项有效时必须降级为 empty，不拿第 2 项补位', async () => {
+  await t.test('广告严格取原始第 1 项：首项空图次项有效时必须降级为 empty，不拿第 2 项补位', async () => {
     mockApi.setMode('first-ad-empty')
     mockApi.setDelay(10)
     const res = await httpRequest(server.port, '/', { host: 'www.medwish.com', 'user-agent': PC_UA })
@@ -611,7 +1224,7 @@ test('B2-01 首页首屏与接口接入：严格 DOM 校验、切换隔离、广
     assert.equal(tags.find((t) => t.attrs['data-testid'] === 'home-above-fold')?.attrs['data-banners-status'], 'error')
     assert.equal(tags.find((t) => t.attrs['data-testid'] === 'home-above-fold')?.attrs['data-ad-status'], 'error')
     assert.ok(tags.some((t) => t.attrs['data-testid'] === 'home-hero-fallback'))
-    st.diagnostic(`B2-01-R1 slow-backend SSR degradation elapsed=${elapsedMs}ms`)
+    st.diagnostic(`B2-01-R2 slow-backend SSR degradation elapsed=${elapsedMs}ms`)
   })
 
   await t.test('别名路由 /index 与 /mx/index 同样命中新版首屏且无旧占位卡', async () => {
@@ -621,12 +1234,14 @@ test('B2-01 首页首屏与接口接入：严格 DOM 校验、切换隔离、广
     const mainAlias = await httpRequest(server.port, '/index', { host: 'www.medwish.com', 'user-agent': PC_UA })
     assert.equal(mainAlias.status, 200)
     assertHomeSsrMarkup(mainAlias.body, {
+      host: 'www.medwish.com',
       title: MAIN_TITLE,
       canonical: 'https://www.medwish.com/',
       siteCode: 'main',
       device: 'pc',
       heroImg: `${imgOrigin}/mock-img/main-pc-hero-1.svg`,
       adImg: `${imgOrigin}/mock-img/main-pc-ad-1.svg`,
+      forbiddenAdImg: `${imgOrigin}/mock-img/main-pc-ad-2.svg`,
       adHref: '/contact-us?a=1#q',
       switchHref: '/mx/index',
     }, '/index alias')
@@ -634,12 +1249,14 @@ test('B2-01 首页首屏与接口接入：严格 DOM 校验、切换隔离、广
     const mxAlias = await httpRequest(server.port, '/mx/index', { host: 'www.medwish.com', 'user-agent': PC_UA })
     assert.equal(mxAlias.status, 200)
     assertHomeSsrMarkup(mxAlias.body, {
+      host: 'www.medwish.com',
       title: MX_TITLE,
       canonical: 'https://www.medwish.com/mx/',
       siteCode: 'mx',
       device: 'pc',
       heroImg: `${imgOrigin}/mock-img/mx-pc-hero-1.svg`,
       adImg: `${imgOrigin}/mock-img/mx-pc-ad-1.svg`,
+      forbiddenAdImg: `${imgOrigin}/mock-img/mx-pc-ad-2.svg`,
       adHref: '/mx/contact-us?a=1#q',
       switchHref: '/',
     }, '/mx/index alias')

@@ -18,7 +18,8 @@ export type ResolvedHomeLink =
   | {
       kind: 'internal'
       path: string
-      query?: Record<string, string>
+      to: string
+      query?: Record<string, string | string[]>
       hash?: string
       href: string
     }
@@ -65,14 +66,30 @@ const searchParamsToRecord = (params: URLSearchParams): Record<string, string> |
   return hasAny ? out : undefined
 }
 
-const buildHrefWithQueryAndHash = (
-  basePath: string,
-  searchParams: URLSearchParams,
-  hash: string
-): string => {
-  const qs = searchParams.toString()
-  return `${basePath}${qs ? `?${qs}` : ''}${hash || ''}`
+const searchParamsToMultiRecord = (
+  params: URLSearchParams
+): Record<string, string | string[]> | undefined => {
+  const out: Record<string, string | string[]> = {}
+  let hasAny = false
+  for (const [k, v] of params.entries()) {
+    hasAny = true
+    const existing = out[k]
+    if (existing === undefined) {
+      out[k] = v
+    } else if (Array.isArray(existing)) {
+      existing.push(v)
+    } else {
+      out[k] = [existing, v]
+    }
+  }
+  return hasAny ? out : undefined
 }
+
+const buildUrlWithRawSearchAndHash = (
+  basePath: string,
+  rawSearch: string,
+  rawHash: string
+): string => `${basePath}${rawSearch || ''}${rawHash || ''}`
 
 /**
  * 统一首页轮播与广告目标解析：
@@ -125,14 +142,15 @@ export const resolveHomeLinkTarget = (
   // 站内目标（相对地址或站内绝对地址）
   const physicalPath = toShopPath(parsed.pathname, ctx.requestBasePath, ctx.siteCode)
   const isMigrated = createMigratedRouteMatcher(ctx.requestBasePath, ctx.siteCode)(physicalPath)
-  const query = searchParamsToRecord(parsed.searchParams)
+  const deferredQuery = searchParamsToRecord(parsed.searchParams)
+  const internalQuery = searchParamsToMultiRecord(parsed.searchParams)
   const hash = parsed.hash || undefined
 
   if (!isMigrated) {
     return {
       kind: 'deferred',
       path: parsed.pathname,
-      ...(query ? { query } : {}),
+      ...(deferredQuery ? { query: deferredQuery } : {}),
       ...(hash ? { hash } : {}),
       feature: ctx.defaultDeferredFeature ?? 'category',
       href: undefined,
@@ -140,15 +158,18 @@ export const resolveHomeLinkTarget = (
   }
 
   // 公开 href 使用当前入口的逻辑路径 + sitePath（主站 /contact-us，MX 子路径 /mx/contact-us，MX 独立域名 /contact-us）
-  // 客户端 navigateTo 使用物理路由路径（MX 独立域名为 /mx/contact-us，供 Vue Router 正确命中）
+  // 客户端 navigateTo 使用完整物理路径字符串 to（物理路径 + 原始查询串 + 原始锚点），
+  // 避免重复同名参数被单值对象覆盖，也避免已百分号编码的 hash 被 Vue Router 二次编码。
   const logicalPath = normalizeLogicalPath(stripBasePath(physicalPath, '/mx'))
   const publicPath = ctx.sitePath(logicalPath)
   const routePath = ctx.sitePath(physicalPath)
-  const href = buildHrefWithQueryAndHash(publicPath, parsed.searchParams, parsed.hash)
+  const href = buildUrlWithRawSearchAndHash(publicPath, parsed.search, parsed.hash)
+  const to = buildUrlWithRawSearchAndHash(routePath, parsed.search, parsed.hash)
   return {
     kind: 'internal',
     path: routePath,
-    ...(query ? { query } : {}),
+    to,
+    ...(internalQuery ? { query: internalQuery } : {}),
     ...(hash ? { hash } : {}),
     href,
   }

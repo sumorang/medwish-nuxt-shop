@@ -71,18 +71,25 @@ const startAutoplay = () => {
   }, 4000)
 }
 
-const handleImgError = (materialKey: string) => {
-  if (brokenMaterialKeys.value[materialKey]) return
+const markMaterialBroken = (materialKey: string | null | undefined) => {
+  if (!materialKey || brokenMaterialKeys.value[materialKey]) return
   brokenMaterialKeys.value = { ...brokenMaterialKeys.value, [materialKey]: true }
+}
+
+const handleImgError = (event: Event) => {
+  const target = event.currentTarget as HTMLImageElement | null
+  const materialKey = target?.dataset?.materialKey
+  if (!materialKey) return
+  markMaterialBroken(materialKey)
 }
 
 const checkPreHydrationBrokenImages = () => {
   if (import.meta.server) return
   for (const el of slideImgRefs.value) {
     if (!el) continue
-    const key = el.dataset.materialKey
+    const key = el.dataset?.materialKey
     if (key && el.complete && el.naturalWidth === 0) {
-      handleImgError(key)
+      markMaterialBroken(key)
     }
   }
 }
@@ -123,11 +130,7 @@ const handleBannerClick = (item: HomeBannerItem) => {
     return
   }
   if (resolved.kind === 'internal') {
-    void navigateTo({
-      path: resolved.path,
-      ...(resolved.query ? { query: resolved.query } : {}),
-      ...(resolved.hash ? { hash: resolved.hash } : {}),
-    })
+    void navigateTo(resolved.to)
     return
   }
   openExternal(resolved.href)
@@ -188,7 +191,7 @@ const fallbackSubtitle = computed(() =>
             class="slide-img"
             :data-material-key="bannerMaterialKey(item)"
             :data-testid="index === 0 ? 'home-hero-first-img' : undefined"
-            @error="handleImgError(bannerMaterialKey(item))"
+            @error="handleImgError"
           />
         </a>
         <div
@@ -211,7 +214,7 @@ const fallbackSubtitle = computed(() =>
             class="slide-img"
             :data-material-key="bannerMaterialKey(item)"
             :data-testid="index === 0 ? 'home-hero-first-img' : undefined"
-            @error="handleImgError(bannerMaterialKey(item))"
+            @error="handleImgError"
           />
         </div>
       </div>
