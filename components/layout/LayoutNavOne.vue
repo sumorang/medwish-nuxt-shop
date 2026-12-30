@@ -48,6 +48,7 @@ onMounted(() => {
 
 watch(() => props.items, async () => {
   await nextTick()
+  if (strip.value) strip.value.scrollLeft = 0
   updateArrows()
 })
 
@@ -69,7 +70,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
         {{ item.label }}
       </button>
     </div>
-    <div class="strip-controls">
+    <div v-if="items.length" class="strip-controls">
       <button type="button" class="strip-arrow prev" aria-label="Previous categories" :disabled="!canPrev" @click="move(-1)">
         <span aria-hidden="true" />
       </button>

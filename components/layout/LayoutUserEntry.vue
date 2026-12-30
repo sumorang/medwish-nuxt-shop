@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import googleIcon from '~/assets/images/layout/wrap/Login_icon_google@2x.png'
+import facebookIcon from '~/assets/images/layout/wrap/Login_icon_facebook@2x.png'
+
 const { notifyDeferred } = useShopDeferred()
 
 const socialItems = [
-  { key: 'google', label: 'Google' },
-  { key: 'facebook', label: 'Facebook' },
+  { key: 'google', label: 'Google', image: googleIcon },
+  { key: 'facebook', label: 'Facebook', image: facebookIcon },
 ] as const
 </script>
 
@@ -28,7 +31,7 @@ const socialItems = [
           :aria-label="`Sign in with ${item.label}`"
           @click="notifyDeferred('auth')"
         >
-          {{ item.label }}
+          <img :src="item.image" alt="" />
         </button>
       </div>
     </div>
@@ -74,15 +77,16 @@ const socialItems = [
 }
 
 .auth-panel {
-  width: 220px;
-  padding: 6px;
+  width: 200px;
+  padding: 5px 8px;
 }
 
 .auth-btn {
   display: block;
   width: 100%;
-  margin-bottom: 8px;
-  padding: 9px 12px;
+  height: 44px;
+  margin-bottom: 10px;
+  padding: 0 15px;
   border-radius: 999px;
   font-size: 14px;
 }
@@ -100,24 +104,44 @@ const socialItems = [
 }
 
 .divider {
-  margin: 8px 0;
-  color: #999999;
-  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 5px;
+  color: #999;
+  font-size: 14px;
+  line-height: 1.6;
   text-align: center;
+}
+
+.divider::before,
+.divider::after {
+  flex: 1;
+  content: '';
+  border-top: 1px solid #ddd;
 }
 
 .social-row {
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  gap: 5px;
+  padding-bottom: 20px;
 }
 
 .social-btn {
-  flex: 1;
-  padding: 7px 4px;
-  border: 1px solid #e5e7eb;
-  border-radius: 6px;
-  background: #ffffff;
-  color: #4b5563;
-  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 40px;
+  padding: 0;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.social-btn img {
+  height: 24px;
+  width: auto;
 }
 </style>

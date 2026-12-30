@@ -190,6 +190,22 @@ function handleItem(key: (typeof items)[number]['key']) {
   left: 5px;
 }
 
+.show-none .toolbar-chevron {
+  animation: legacy-toolbar-nudge 0.8s linear infinite;
+}
+
+@keyframes legacy-toolbar-nudge {
+  0%, 50%, 100% { margin-left: 0; }
+  25% { margin-left: -8px; }
+  75% { margin-left: 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .show-none .toolbar-chevron {
+    animation: none;
+  }
+}
+
 .toolbar-chevron.expanded {
   transform: rotate(180deg);
 }

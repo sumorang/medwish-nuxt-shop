@@ -165,10 +165,12 @@ function notifyDeferredRegister() {
           <img :src="logoLogin" alt="Medwish.com" />
         </span>
         <span>© 2018 - 2024 Medwish.com. All rights reserved.</span>
-        <div class="footer-lang">
-          <span>English</span>
-          <span aria-hidden="true">▾</span>
-        </div>
+        <LayoutDropdown label="English" title="English" placement="top" class="footer-lang">
+          <template #trigger>
+            <span class="footer-lang-label">English <span class="footer-lang-arrow" aria-hidden="true" /></span>
+          </template>
+          <button type="button" class="footer-lang-option">English</button>
+        </LayoutDropdown>
       </div>
     </div>
   </footer>
@@ -216,6 +218,7 @@ function notifyDeferredRegister() {
 
 .title-box {
   margin-bottom: 8px;
+  text-transform: capitalize;
   color: #000000;
   font-size: 14px;
   font-weight: 700;
@@ -233,6 +236,7 @@ function notifyDeferredRegister() {
   font-family: inherit;
   line-height: 20px;
   text-align: left;
+  text-transform: capitalize;
   cursor: pointer;
   transition: color 0.3s ease, transform 0.3s ease;
 }
@@ -295,7 +299,7 @@ function notifyDeferredRegister() {
 .footer-text {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 0;
   color: rgba(0, 0, 0, 0.6);
   font-size: 12px;
   line-height: 36px;
@@ -312,14 +316,42 @@ function notifyDeferredRegister() {
 }
 
 .footer-lang {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   margin-left: auto;
-  padding: 2px 10px;
   border: 1px solid var(--theme-green);
   border-radius: 4px;
   color: var(--theme-green);
+}
+
+.footer-lang-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  line-height: 1;
+}
+
+.footer-lang-arrow {
+  width: 7px;
+  height: 7px;
+  margin-top: -4px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: rotate(45deg);
+}
+
+.footer-lang :deep(.dropdown-panel) {
+  min-width: 100px;
+}
+
+.footer-lang-option {
+  display: block;
+  width: 100%;
+  padding: 5px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--theme-green);
+  font-size: 14px;
 }
 
 @media (max-width: 900px) {

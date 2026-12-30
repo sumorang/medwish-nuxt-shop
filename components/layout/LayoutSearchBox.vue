@@ -49,7 +49,7 @@ async function submit() {
 .layout-search-box input {
   flex: 1;
   min-width: 0;
-  padding: 0 42px 0 15px;
+  padding: 0 55px 0 15px;
   border: 0;
   outline: none;
   font-size: 14px;
@@ -59,7 +59,7 @@ async function submit() {
 
 .pic-btn {
   position: absolute;
-  right: 86px;
+  right: 85px;
   top: 50%;
   transform: translateY(-50%);
   display: inline-flex;
@@ -107,6 +107,7 @@ async function submit() {
 }
 
 .search-btn {
+  flex: 0 0 82px;
   width: 82px;
   border: 0;
   background: #f5f7fa;
@@ -117,13 +118,14 @@ async function submit() {
 }
 
 .search-btn:hover {
-  background: #e5e7eb;
+  background: #f5f7fa;
+  color: #606266;
 }
 
 @media (max-width: 1380px) {
   .layout-search-box {
     flex-basis: auto;
-    width: calc(94vw - 580px);
+    width: calc(94% - 580px);
     max-width: none;
   }
 }

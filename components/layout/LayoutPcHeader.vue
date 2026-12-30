@@ -66,7 +66,7 @@ function openWhatsApp() {
 
 .head-top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
   height: 81px;
@@ -85,7 +85,8 @@ function openWhatsApp() {
 .right-cont {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
+  padding: 0 2px;
   flex-shrink: 0;
 }
 
@@ -96,41 +97,74 @@ function openWhatsApp() {
   color: inherit;
 }
 
-.badge-icon-box {
+.right-cont :deep(.badge-icon-box) {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-width: 48px;
+  min-width: 60px;
   height: 45px;
-  padding: 4px 6px;
+  padding: 0;
   border-radius: 4px;
-  color: #ffffff;
+  color: #fff;
+  background: transparent;
 }
 
-.badge-icon-box:hover {
-  background: rgba(255, 255, 255, 0.12);
+.right-cont :deep(.badge-icon-box:hover),
+.right-cont :deep(.layout-dropdown.open .badge-icon-box) {
+  background-color: rgba(0, 0, 0, 0.3);
 }
 
-.badge-img {
+.right-cont :deep(.badge-img) {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 24px;
+  width: auto;
+  height: 24px;
+}
+
+.right-cont :deep(.badge-img img) {
+  width: auto;
+  height: 24px;
+  object-fit: contain;
+}
+
+.right-cont :deep(.badge-img svg) {
   width: 22px;
   height: 22px;
 }
 
-.badge-img img {
-  width: 20px;
-  height: 20px;
-  object-fit: contain;
-}
-
-.badge-info {
-  margin-top: 2px;
+.right-cont :deep(.badge-info) {
+  margin: 0;
   font-size: 12px;
   line-height: 1.7;
+  text-align: center;
   text-transform: capitalize;
+  white-space: nowrap;
+}
+
+.right-cont :deep(.layout-dropdown.open .badge-info) {
+  color: #fee893;
+}
+
+.right-cont :deep(.dropdown-item) {
+  display: block;
+  width: 100%;
+  padding: 5px 0;
+  color: #000;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.6;
+  text-align: center;
+  border-radius: 0;
+}
+
+.right-cont :deep(.dropdown-item:hover),
+.right-cont :deep(.dropdown-item.active) {
+  background: transparent;
+  color: var(--theme-green);
+  font-weight: 400;
 }
 
 .com-head-perch {
@@ -167,13 +201,5 @@ function openWhatsApp() {
     height: 154px;
   }
 
-  .badge-icon-box {
-    min-width: 42px;
-    padding: 4px 2px;
-  }
-
-  .badge-info {
-    font-size: 11px;
-  }
 }
 </style>

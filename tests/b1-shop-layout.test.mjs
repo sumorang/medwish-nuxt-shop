@@ -183,6 +183,16 @@ test('B1.1 真实浏览器：PC/H5 响应式布局、未迁移入口轻提示唯
         innerWidth: window.innerWidth,
         rootFontSize: document.documentElement.style.fontSize,
         headerTop: header.top,
+        headerHeight: header.height,
+        searchFrameWidth: document.querySelector('.layout-search-box').getBoundingClientRect().width,
+        searchFrameTop: document.querySelector('.layout-search-box').getBoundingClientRect().top,
+        logoHeight: logo.height,
+        headerBadges: Array.from(document.querySelectorAll('.right-cont .badge-icon-box'), el => ({
+          width: el.getBoundingClientRect().width,
+          height: el.getBoundingClientRect().height,
+          top: el.getBoundingClientRect().top,
+          iconHeight: el.querySelector('.badge-img').getBoundingClientRect().height,
+        })),
         logoWidth: logo.width,
         searchWidth: search.width,
         footerTop: footer.top,
@@ -197,6 +207,17 @@ test('B1.1 真实浏览器：PC/H5 响应式布局、未迁移入口轻提示唯
     assert.equal(pcLayout.innerWidth, 1440)
     assert.equal(pcLayout.rootFontSize, '75px', '1440px 下 rem 根字号为 75px')
     assert.equal(pcLayout.headerTop, 0, 'PC Header 固定顶部')
+    assert.equal(pcLayout.headerHeight, 117, 'legacy PC header height')
+    assert.equal(pcLayout.searchFrameWidth, 566, 'legacy PC search width at 1440px')
+    assert.equal(pcLayout.searchFrameTop, 18, 'legacy PC search top inset')
+    assert.equal(pcLayout.logoHeight, 29, 'legacy logo height')
+    assert.equal(pcLayout.headerBadges.length, 6, 'all six legacy header entries')
+    for (const badge of pcLayout.headerBadges) {
+      assert.ok(badge.width >= 60, 'legacy header entry minimum width')
+      assert.equal(badge.height, 45)
+      assert.equal(badge.top, 18)
+      assert.equal(badge.iconHeight, 24)
+    }
     assert.ok(pcLayout.logoWidth > 80, 'PC Logo 正常展示')
     assert.ok(pcLayout.searchWidth > 200, 'PC 搜索框正常展示')
     assert.equal(pcLayout.hasTabbar, false)
@@ -218,6 +239,25 @@ test('B1.1 真实浏览器：PC/H5 响应式布局、未迁移入口轻提示唯
     }
 
     // 点击用户下拉中的 Login 按钮（受控展开后点击）
+    // Legacy login menu opens on hover; the actual local sign-in logos are stacked.
+    await browser.evalInPage(`document.querySelector('[data-testid="user-entry-trigger"]').closest('.layout-dropdown').dispatchEvent(new MouseEvent('mouseenter')); true`)
+    await browser.waitOrThrow(
+      () => browser.evalInPage(`(() => {
+        const root = document.querySelector('[data-testid="user-entry-trigger"]').closest('.layout-dropdown');
+        const logos = Array.from(root.querySelectorAll('.social-btn img'));
+        return root.querySelector('.dropdown-trigger').getAttribute('aria-expanded') === 'true'
+          && root.querySelector('.dropdown-panel').getBoundingClientRect().height > 0
+          && logos.length === 2
+          && logos.every(img => img.complete && img.naturalWidth > 0 && img.getBoundingClientRect().height === 24)
+          && logos[1].getBoundingClientRect().top > logos[0].getBoundingClientRect().bottom;
+      })()`),
+      'legacy login menu opens on hover and displays original stacked social icons'
+    )
+    await browser.evalInPage(`document.querySelector('[data-testid="user-entry-trigger"]').closest('.layout-dropdown').dispatchEvent(new MouseEvent('mouseleave')); true`)
+    await browser.waitOrThrow(
+      () => browser.evalInPage(`document.querySelector('[data-testid="user-entry-trigger"]').closest('.layout-dropdown').querySelector('.dropdown-trigger').getAttribute('aria-expanded') === 'false'`),
+      'legacy login menu closes on mouse leave'
+    )
     await browser.evalInPage(`document.querySelector('[data-testid="user-entry-trigger"]').click()`)
     await browser.waitTwoFrames()
     const loginCaptured = await clickAndCaptureDeferred('[data-testid="user-login-btn"]', 'PC Login')

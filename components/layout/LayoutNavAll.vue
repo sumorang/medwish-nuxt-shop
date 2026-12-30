@@ -20,13 +20,24 @@ const emit = defineEmits<{
 
 const activeFirstId = ref<string | number | null>(null)
 const secondColumn = ref<HTMLElement | null>(null)
+const firstColumn = ref<HTMLElement | null>(null)
 const activeFirst = computed(
   () => props.items.find((item) => item.id === activeFirstId.value) ?? props.items[0]
 )
 
+watch(() => props.items, () => {
+  activeFirstId.value = props.items[0]?.id ?? null
+  if (firstColumn.value) firstColumn.value.scrollTop = 0
+})
+
 watch(activeFirst, () => {
   if (secondColumn.value) secondColumn.value.scrollTop = 0
 })
+
+function onCategoryImageError(event: Event) {
+  const image = event.currentTarget as HTMLImageElement
+  if (image.getAttribute('src') !== fallbackImg) image.src = fallbackImg
+}
 
 function handleSelect(node: NavTreeNode, ancestors: NavTreeNode[]) {
   emit('select', node, ancestors)
@@ -37,7 +48,7 @@ function handleSelect(node: NavTreeNode, ancestors: NavTreeNode[]) {
   <div v-show="visible" id="pc-all-categories" class="nav-all-panel">
     <div class="nav-all-backdrop" aria-hidden="true" @mouseenter="emit('close')" @click="emit('close')" />
     <div class="nav-all-inner">
-      <div class="first-col">
+      <div ref="firstColumn" class="first-col">
         <button
           v-for="item in items"
           :key="item.id"
@@ -74,7 +85,7 @@ function handleSelect(node: NavTreeNode, ancestors: NavTreeNode[]) {
                 class="third-card"
                 @click="handleSelect(second, [activeFirst])"
               >
-                <img :src="second.imgUrl || second.pic || fallbackImg" alt="" />
+                <img :key="second.imgUrl || second.pic || fallbackImg" :src="second.imgUrl || second.pic || fallbackImg" loading="lazy" alt="" @error="onCategoryImageError" />
                 <span>View all</span>
               </button>
               <button
@@ -84,7 +95,7 @@ function handleSelect(node: NavTreeNode, ancestors: NavTreeNode[]) {
                 class="third-card"
                 @click="handleSelect(third, [activeFirst, second])"
               >
-                <img :src="third.imgUrl || third.pic || fallbackImg" alt="" />
+                <img :key="third.imgUrl || third.pic || fallbackImg" :src="third.imgUrl || third.pic || fallbackImg" loading="lazy" alt="" @error="onCategoryImageError" />
                 <span>{{ third.label }}</span>
               </button>
             </div>
