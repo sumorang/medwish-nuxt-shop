@@ -208,7 +208,7 @@ test('B1.5 修正 PC：真实分类数据进入 Header、一级分类展示、Al
       const menu = panel.querySelector('.nav-all-inner').getBoundingClientRect();
       const left = panel.querySelector('.first-col').getBoundingClientRect();
       const right = panel.querySelector('.second-col').getBoundingClientRect();
-      return { panelWidth: panel.getBoundingClientRect().width, viewportWidth: innerWidth,
+      return { panelWidth: panel.getBoundingClientRect().width, viewportWidth: document.documentElement.clientWidth,
         menuWidth: menu.width, menuHeight: menu.height, firstWidth: left.width, secondWidth: right.width,
         expanded: document.querySelector('.all-btn').getAttribute('aria-expanded') };
     })()`)

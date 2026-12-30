@@ -40,7 +40,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="com-head-warp">
+  <div class="com-head-warp" :class="{ 'is-transparent': layoutMeta.homeFlag && scrollY === 0 }">
     <div class="head-top">
       <button
         v-if="layoutMeta.backBtnShow"
@@ -125,8 +125,8 @@ onBeforeUnmount(() => {
   transition: background-color 0.2s ease;
 }
 
-.com-head-warp.white {
-  background: rgba(255, 255, 255, 0.96);
+.com-head-warp.is-transparent {
+  background-color: transparent;
 }
 
 .head-top {

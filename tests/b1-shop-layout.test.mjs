@@ -39,6 +39,8 @@ test('B1.1 生产 SSR 首屏：PC/H5 结构、Main/MX 币种默认值序列化�
   for (const [label, headers, host, path, expectedSite, expectedCurrency, isPc] of [
     ['Main PC', { Host: 'www.medwish.com', 'User-Agent': pcUa }, 'www.medwish.com', '/', 'main', 'USD', true],
     ['Main H5', { Host: 'www.medwish.com', 'User-Agent': mobileUa }, 'www.medwish.com', '/index', 'main', 'USD', false],
+    ['Main H5 root', { Host: 'www.medwish.com', 'User-Agent': mobileUa }, 'www.medwish.com', '/', 'main', 'USD', false],
+    ['MX 子路径 H5', { Host: 'www.medwish.com', 'User-Agent': mobileUa }, 'www.medwish.com', '/mx/', 'mx', 'MXN', false],
     ['MX 子路径 PC', { Host: 'www.medwish.com', 'User-Agent': pcUa }, 'www.medwish.com', '/mx/', 'mx', 'MXN', true],
     ['MX 独立域名 PC', { Host: 'mx.medwish.test', 'User-Agent': pcUa }, 'mx.medwish.test', '/', 'mx', 'MXN', true],
     ['MX 独立域名 H5', { Host: 'mx.medwish.test', 'User-Agent': mobileUa }, 'mx.medwish.test', '/', 'mx', 'MXN', false],
@@ -66,7 +68,9 @@ test('B1.1 生产 SSR 首屏：PC/H5 结构、Main/MX 币种默认值序列化�
       assert.doesNotMatch(html, /class="com-footer-warp/, `[${label}] PC 不渲染 H5 Tabbar`)
       assert.doesNotMatch(html, /class="com-head-warp/, `[${label}] PC 不渲染 H5 Header`)
     } else {
-      assert.match(html, /class="[^"]*com-head-warp/, `[${label}] SSR 直出 H5 Header`)
+      const header = Array.from(html.matchAll(/<div\b[^>]*\bclass="([^"]*)"/g), m => m[1].split(/\s+/))
+        .find(classes => classes.includes('com-head-warp'))
+      assert.ok(header?.includes('is-transparent'), `[${label}] SSR 首页 H5 Header 顶部透明叠加`)
       assert.match(html, /class="com-footer-warp/, `[${label}] SSR 直出 H5 Tabbar`)
       assert.doesNotMatch(html, /class="footer-box/, `[${label}] H5 不渲染 PC Footer`)
       assert.doesNotMatch(html, /<header class="com-head"/, `[${label}] H5 不渲染 PC Header`)
@@ -121,6 +125,46 @@ test('B1.1 真实浏览器：PC/H5 响应式布局、未迁移入口轻提示唯
         mobile: width <= 750,
       })
       await browser.waitTwoFrames()
+    }
+
+    // Legacy H5 home contract: transparent over the first slide at y=0,
+    // theme green once scrolled, and transparent again on returning to the top.
+    const assertMobileHomeHeader = async (label) => {
+      const readHeader = `(() => {
+        const app = window.useNuxtApp?.() ?? document.querySelector('#__nuxt')?.__vue_app__?.$nuxt;
+        const header = document.querySelector('.com-head-warp');
+        if (!app || app.isHydrating !== false || !header) return null;
+        return { y: window.scrollY, transparent: header.classList.contains('is-transparent'),
+          background: getComputedStyle(header).backgroundColor };
+      })()`
+      const waitHeader = async (atTop) => {
+        await browser.waitOrThrow(async () => {
+          const state = await browser.evalInPage(readHeader)
+          if (!state) return null
+          return (atTop ? state.y === 0 : state.y > 0)
+            && state.transparent === atTop
+            && state.background === (atTop ? 'rgba(0, 0, 0, 0)' : 'rgb(0, 128, 22)')
+        }, `${label}: H5 header ${atTop ? 'transparent at top' : 'green after scrolling'}`)
+      }
+      await browser.evalInPage('window.scrollTo(0, 0); true')
+      await waitHeader(true)
+      // The first-screen-only homepage may not fill the viewport yet. A test-only
+      // spacer makes a real scroll possible without changing product markup.
+      await browser.evalInPage(`(() => {
+        const spacer = document.createElement('div');
+        spacer.id = 'qa-home-scroll-spacer';
+        spacer.style.cssText = 'height: 160vh; pointer-events: none;';
+        document.body.appendChild(spacer);
+        window.scrollTo(0, 160);
+        return true;
+      })()`)
+      try {
+        await waitHeader(false)
+        await browser.evalInPage('window.scrollTo(0, 0); true')
+        await waitHeader(true)
+      } finally {
+        await browser.evalInPage("document.getElementById('qa-home-scroll-spacer')?.remove(); window.scrollTo(0, 0); true")
+      }
     }
 
     const clickAndCaptureDeferred = async (selector, label) => {
@@ -323,6 +367,7 @@ test('B1.1 真实浏览器：PC/H5 响应式布局、未迁移入口轻提示唯
     assert.match(h5Layout.tabbarText, /Home/)
     assert.match(h5Layout.tabbarText, /Cart/)
     assert.match(h5Layout.tabbarText, /Me/)
+    await assertMobileHomeHeader('Main H5')
 
     // H5 顶栏搜索图标（未迁移 /search）
     const h5Search = await clickAndCaptureDeferred('[data-testid="mobile-search-trigger"]', 'H5 Header Search')
@@ -364,6 +409,10 @@ test('B1.1 真实浏览器：PC/H5 响应式布局、未迁移入口轻提示唯
     assert.equal(mxH5.homeActive, true, 'MX H5 首页 Home Tab 高亮')
     assert.equal(mxH5.appStore?.currency, 'MXN', 'MX H5 默认币种 MXN')
     assert.equal(mxH5.canonical, 'https://www.medwish.com/mx/', 'MX 首页 Canonical 保持 M3.1 契约')
+
+    await assertMobileHomeHeader('MX 独立域名 H5')
+    await browser.navigate('http://www.medwish.com/mx/')
+    await assertMobileHomeHeader('MX 子路径 H5')
 
     // 水合后检查无 Vue/Hydration 告警、无未捕获异常
     await assertNoVueWarnings('PC Main')
