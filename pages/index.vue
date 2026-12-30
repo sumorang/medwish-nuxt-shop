@@ -53,6 +53,7 @@
         :is-pc="false"
       />
     </section>
+    <HomeBelowFold />
   </div>
 </template>
 
@@ -63,6 +64,7 @@ import { useDevice } from '~/composables/useDevice'
 import { useSite } from '~/composables/useSite'
 import { useShopCategories } from '~/composables/useShopCategories'
 import { useHomeAboveFold } from '~/composables/useHomeAboveFold'
+import HomeBelowFold from '~/components/home/HomeBelowFold.vue'
 
 // / 与 /index 均指向主站首页（与旧站 URL 保持一致）；首页完整固定标题与 SEO 由全局 useSiteSeo() 输出
 definePageMeta({
