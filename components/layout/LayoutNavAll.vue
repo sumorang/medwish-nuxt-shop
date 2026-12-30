@@ -15,14 +15,18 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   select: [node: NavTreeNode, ancestors: NavTreeNode[]]
-  selectAll: []
+  close: []
 }>()
 
 const activeFirstId = ref<string | number | null>(null)
-
+const secondColumn = ref<HTMLElement | null>(null)
 const activeFirst = computed(
   () => props.items.find((item) => item.id === activeFirstId.value) ?? props.items[0]
 )
+
+watch(activeFirst, () => {
+  if (secondColumn.value) secondColumn.value.scrollTop = 0
+})
 
 function handleSelect(node: NavTreeNode, ancestors: NavTreeNode[]) {
   emit('select', node, ancestors)
@@ -30,31 +34,27 @@ function handleSelect(node: NavTreeNode, ancestors: NavTreeNode[]) {
 </script>
 
 <template>
-  <div v-show="visible" class="nav-all-panel">
+  <div v-show="visible" id="pc-all-categories" class="nav-all-panel">
+    <div class="nav-all-backdrop" aria-hidden="true" @mouseenter="emit('close')" @click="emit('close')" />
     <div class="nav-all-inner">
       <div class="first-col">
-        <button
-          type="button"
-          class="all-entry"
-          @click="emit('selectAll')"
-        >
-          All Categories
-        </button>
         <button
           v-for="item in items"
           :key="item.id"
           type="button"
           class="first-item"
           :class="{ active: activeFirst?.id === item.id }"
+          :title="item.label"
           @mouseenter="activeFirstId = item.id"
+          @focus="activeFirstId = item.id"
           @click="handleSelect(item, [])"
         >
-          <span>{{ item.label }}</span>
-          <span aria-hidden="true">›</span>
+          <span class="first-label">{{ item.label }}</span>
+          <span class="first-arrow" aria-hidden="true" />
         </button>
         <div v-if="!items.length" class="empty-tip">Categories</div>
       </div>
-      <div v-if="items.length" class="second-col">
+      <div v-if="items.length" ref="secondColumn" class="second-col">
         <template v-if="activeFirst?.children?.length">
           <div
             v-for="second in activeFirst.children"
@@ -74,7 +74,7 @@ function handleSelect(node: NavTreeNode, ancestors: NavTreeNode[]) {
                 class="third-card"
                 @click="handleSelect(second, [activeFirst])"
               >
-                <img :src="fallbackImg" alt="" />
+                <img :src="second.imgUrl || second.pic || fallbackImg" alt="" />
                 <span>View all</span>
               </button>
               <button
@@ -98,102 +98,161 @@ function handleSelect(node: NavTreeNode, ancestors: NavTreeNode[]) {
 <style scoped>
 .nav-all-panel {
   position: absolute;
-  top: 100%;
+  top: calc(100% - 6px);
   left: 0;
+  right: 0;
   z-index: 2050;
-  width: 100%;
-  background: #ffffff;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
+  height: calc(100vh - 111px);
+  color: #222;
+}
+
+.nav-all-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.8);
 }
 
 .nav-all-inner {
+  position: relative;
   display: flex;
-  max-width: 1400px;
-  max-height: calc(100vh - 150px);
-  margin: 0 auto;
-  overflow-x: hidden;
-  overflow-y: auto;
+  width: 100%;
+  height: 496px;
+  max-height: 66vh;
+  overflow: hidden;
+  padding-left: 45px;
+  background: #fff;
 }
 
 .first-col {
-  width: 240px;
+  width: 238px;
   flex-shrink: 0;
-  padding: 10px 0;
-  border-right: 1px solid #eeeeee;
-  background: #fafafa;
+  overflow-y: auto;
+  padding: 20px 20px 20px 0;
+  scrollbar-width: thin;
 }
 
-.all-entry,
 .first-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  display: block;
+  position: relative;
   width: 100%;
-  padding: 11px 18px;
+  height: 38px;
+  padding: 0 30px 0 10px;
   border: 0;
   background: transparent;
-  color: #1f2937;
+  color: #222;
   font-size: 14px;
+  line-height: 38px;
   text-align: left;
 }
 
-.all-entry {
-  font-weight: 700;
+.first-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.first-arrow {
+  position: absolute;
+  top: 15px;
+  right: 10px;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 1px 1px 0 0;
+  transform: rotate(45deg);
 }
 
 .first-item:hover,
 .first-item.active {
-  background: #ffffff;
-  color: var(--theme-green);
+  background-color: #e5e5e5;
 }
 
 .empty-tip {
-  padding: 12px 18px;
+  padding: 12px 10px;
   color: #9ca3af;
   font-size: 13px;
+  text-align: left;
 }
 
 .second-col {
   flex: 1;
-  padding: 18px 24px;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 20px 45px;
+  scrollbar-width: thin;
 }
 
-.second-group + .second-group {
-  margin-top: 18px;
+.second-group {
+  width: 100%;
+  padding-bottom: 10px;
 }
 
 .second-title {
-  margin-bottom: 10px;
+  display: block;
+  margin-bottom: 20px;
   padding: 0;
   border: 0;
   background: transparent;
-  color: #111827;
-  font-size: 15px;
-  font-weight: 700;
+  color: var(--theme-green);
+  font-size: 16px;
+  line-height: 1.6;
+  font-weight: bold;
+  text-align: left;
 }
 
 .third-grid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 12px;
+  display: flex;
+  flex-wrap: wrap;
 }
 
 .third-card {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 10px;
-  border: 1px solid #f0f0f0;
-  border-radius: 6px;
-  background: #ffffff;
-  color: #374151;
-  font-size: 12px;
+  width: 132px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #222;
+  font-size: 14px;
 }
 
 .third-card img {
-  width: 64px;
-  height: 64px;
-  object-fit: contain;
+  display: block;
+  width: 82px;
+  height: 82px;
+  border-radius: 50%;
+  object-fit: cover;
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+
+.third-card:hover img {
+  transform: scale(1.1);
+  box-shadow: 0 0 5px rgba(0, 0, 0, 0.3);
+}
+
+.third-card span {
+  height: 44px;
+  line-height: 22px;
+  overflow: hidden;
+  padding: 0 5px;
+  word-break: break-word;
+  text-align: center;
+}
+
+@media (max-width: 1000px) {
+  .nav-all-panel {
+    top: 100%;
+    height: calc(100vh - 154px);
+  }
+
+  .nav-all-inner {
+    padding-left: 24px;
+  }
+
+  .second-col {
+    padding: 20px 24px;
+  }
 }
 </style>

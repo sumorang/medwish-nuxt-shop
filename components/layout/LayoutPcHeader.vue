@@ -25,7 +25,7 @@ function openWhatsApp() {
 <template>
   <header class="com-head">
     <div class="head-top">
-      <LayoutLogo />
+      <LayoutLogo width="230px" height="36px" />
       <LayoutSearchBox />
       <div class="right-cont">
         <LayoutUserEntry />
@@ -60,6 +60,7 @@ function openWhatsApp() {
   left: 0;
   width: 100%;
   background-color: var(--theme-green);
+  font-family: "Helvetica Neue", Helvetica, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Arial, sans-serif;
   text-align: center;
 }
 
@@ -67,9 +68,18 @@ function openWhatsApp() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  height: 80px;
+  gap: 8px;
+  height: 81px;
   padding: 18px 64px;
+}
+
+.head-top :deep(.layout-logo) {
+  justify-content: center;
+}
+
+.head-top :deep(.layout-logo img) {
+  width: auto;
+  height: 29px;
 }
 
 .right-cont {
@@ -119,33 +129,42 @@ function openWhatsApp() {
 .badge-info {
   margin-top: 2px;
   font-size: 12px;
-  line-height: 1.2;
+  line-height: 1.7;
+  text-transform: capitalize;
 }
 
 .com-head-perch {
   width: 100%;
-  height: 116px;
+  height: 117px;
 }
 
-@media (max-width: 1280px) {
+@media (max-width: 1380px) {
   .head-top {
     padding-left: 3%;
     padding-right: 3%;
   }
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1000px) {
   .head-top {
-    height: 116px;
-    flex-wrap: wrap;
-    align-content: center;
+    height: 118px;
+    position: relative;
+    align-items: flex-start;
+    padding-bottom: 50px;
     gap: 8px;
     padding-top: 12px;
-    padding-bottom: 12px;
+  }
+
+  .head-top :deep(.layout-search-box) {
+    position: absolute;
+    bottom: 5px;
+    left: 5%;
+    width: calc(100% - 280px);
+    max-width: none;
   }
 
   .com-head-perch {
-    height: 152px;
+    height: 154px;
   }
 
   .badge-icon-box {

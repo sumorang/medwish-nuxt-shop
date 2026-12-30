@@ -149,11 +149,7 @@ function notifyDeferredRegister() {
               :aria-label="social.label"
               :title="social.label"
             >
-              <svg v-if="social.icon === 'f'" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M13.5 21v-8h2.7l.4-3.1h-3.1V7.9c0-.9.3-1.5 1.6-1.5h1.6V3.6c-.3 0-1.3-.1-2.4-.1-2.4 0-4 1.4-4 4.1v2.3H7.6V13h2.7v8h3.2z"/></svg>
-              <svg v-else-if="social.icon === 'photo'" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.2" cy="6.8" r="1" fill="currentColor" stroke="none"/></svg>
-              <svg v-else-if="social.icon === 'x'" viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M17.8 3h3.1l-6.8 7.8L22 21h-6.3l-4.9-6.4L5.1 21H2l7.3-8.3L1.7 3h6.4l4.4 5.9L17.8 3zm-1.1 16.1h1.7L7.1 4.8H5.3l11.4 14.3z"/></svg>
-              <svg v-else-if="social.icon === 'in'" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M6.5 8.5H3.8V21h2.7V8.5zM5.1 3a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zm4.1 5.5V21h2.7v-6.8c0-1.8.9-2.7 2.3-2.7s2.1.9 2.1 2.7V21h2.7v-7.2c0-3.2-1.5-5-4.1-5-1.5 0-2.5.7-3 1.6V8.5H9.2z"/></svg>
-              <svg v-else viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M21.6 7.2a2.8 2.8 0 0 0-2-2C17.9 4.8 12 4.8 12 4.8s-5.9 0-7.6.4a2.8 2.8 0 0 0-2 2A29 29 0 0 0 2 12a29 29 0 0 0 .4 4.8 2.8 2.8 0 0 0 2 2c1.7.4 7.6.4 7.6.4s5.9 0 7.6-.4a2.8 2.8 0 0 0 2-2A29 29 0 0 0 22 12a29 29 0 0 0-.4-4.8zM10 15.2V8.8l5.2 3.2-5.2 3.2z"/></svg>
+              <span class="social-icon" :class="`social-${social.icon}`" aria-hidden="true" />
             </a>
           </div>
           <div class="title-box">we accept</div>
@@ -179,8 +175,16 @@ function notifyDeferredRegister() {
 </template>
 
 <style scoped>
+@font-face {
+  font-family: 'Legacy Shop Icons';
+  font-style: normal;
+  font-weight: normal;
+  font-display: block;
+  src: url('~/assets/fonts/icon-shop-diadema.woff2') format('woff2');
+}
 .footer-box {
   padding: 36px 0 15px;
+  font-family: "Helvetica Neue", Helvetica, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Arial, sans-serif;
   background-color: #f9f9f9;
 }
 
@@ -193,18 +197,25 @@ function notifyDeferredRegister() {
 .footer-main {
   display: flex;
   justify-content: space-between;
-  gap: 24px;
+  gap: 12px;
 }
 
 .footer-nav-box {
   display: grid;
-  grid-template-columns: 1.33fr 1fr 1fr;
-  gap: 30px;
+  grid-template-columns: 40% 30% 30%;
+  gap: 0;
   flex: 1;
 }
 
+.footer-nav-item {
+  min-width: 0;
+  padding-right: 30px;
+  line-height: 20px;
+  text-align: left;
+}
+
 .title-box {
-  margin-bottom: 10px;
+  margin-bottom: 8px;
   color: #000000;
   font-size: 14px;
   font-weight: 700;
@@ -213,7 +224,7 @@ function notifyDeferredRegister() {
 
 .link-box {
   display: block;
-  margin-bottom: 5px;
+  margin-bottom: 4px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -223,11 +234,12 @@ function notifyDeferredRegister() {
   line-height: 20px;
   text-align: left;
   cursor: pointer;
-  transition: color 0.15s ease;
+  transition: color 0.3s ease, transform 0.3s ease;
 }
 
 .link-box:hover {
   color: var(--theme-green);
+  transform: translateX(-10px);
 }
 
 .submit-box {
@@ -235,10 +247,14 @@ function notifyDeferredRegister() {
   flex-shrink: 0;
 }
 
+.submit-box .title-box {
+  margin-bottom: 12px;
+}
+
 .social-box {
   display: flex;
   gap: 10px;
-  padding-bottom: 16px;
+  padding-bottom: 30px;
 }
 
 .social-btn {
@@ -252,6 +268,19 @@ function notifyDeferredRegister() {
   color: #ffffff;
 }
 
+.social-icon {
+  font-family: 'Legacy Shop Icons';
+  font-size: 18px;
+  line-height: 1;
+}
+
+/* Original font glyphs, matching the legacy footer. */
+.social-f::before { content: '\e636'; }
+.social-photo::before { content: '\e638'; }
+.social-x::before { content: '\e63a'; }
+.social-in::before { content: '\e637'; }
+.social-video::before { content: '\e639'; }
+
 .btn-img img {
   width: 100%;
 }
@@ -259,7 +288,7 @@ function notifyDeferredRegister() {
 .footer-divider {
   clear: both;
   height: 1px;
-  margin: 24px 0 12px;
+  margin: 60px 0 24px;
   background: #e5e7eb;
 }
 

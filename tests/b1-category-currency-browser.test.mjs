@@ -174,7 +174,12 @@ test('B1.5 修正 PC：真实分类数据进入 Header、一级分类展示、Al
     const browser = await launchBrowserSession(chromePath)
     t.after(() => browser.close())
     await browser.send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 900, deviceScaleFactor: 1, mobile: false })
-    await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: installApiMock })
+    const longCategoryMock = installApiMock.replace(
+      "children: [{ id: '111', label: 'Main Third A11', langCode: 'main-third-a11' }] }] }];",
+      "children: [{ id: '111', label: 'Main Third A11', langCode: 'main-third-a11' }] }] }, ...Array.from({length: 22}, (_, index) => ({id: 'extra-' + index, label: 'Long medical equipment category ' + index, langCode: 'extra-' + index}))];"
+    )
+    assert.notEqual(longCategoryMock, installApiMock, 'overflow fixture must be installed')
+    await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: longCategoryMock })
     await browser.navigate('http://www.medwish.com/')
     await browser.waitOrThrow(
       () => browser.evalInPage(`Boolean(document.querySelector('.com-head'))`),
@@ -197,6 +202,23 @@ test('B1.5 修正 PC：真实分类数据进入 Header、一级分类展示、Al
       () => browser.evalInPage(`Boolean(document.querySelector('.nav-all-panel .first-item'))`),
       'All Categories 面板展开'
     )
+    // Visual migration regression: a full-width mega menu, not a clipped trigger-sized dropdown.
+    const panelGeometry = await browser.evalInPage(`(() => {
+      const panel = document.querySelector('.nav-all-panel');
+      const menu = panel.querySelector('.nav-all-inner').getBoundingClientRect();
+      const left = panel.querySelector('.first-col').getBoundingClientRect();
+      const right = panel.querySelector('.second-col').getBoundingClientRect();
+      return { panelWidth: panel.getBoundingClientRect().width, viewportWidth: innerWidth,
+        menuWidth: menu.width, menuHeight: menu.height, firstWidth: left.width, secondWidth: right.width,
+        expanded: document.querySelector('.all-btn').getAttribute('aria-expanded') };
+    })()`)
+    assert.equal(panelGeometry.expanded, 'true')
+    assert.ok(Math.abs(panelGeometry.panelWidth - panelGeometry.viewportWidth) <= 1)
+    assert.ok(Math.abs(panelGeometry.menuWidth - panelGeometry.viewportWidth) <= 1)
+    assert.equal(panelGeometry.menuHeight, 496)
+    assert.equal(panelGeometry.firstWidth, 238)
+    assert.ok(panelGeometry.secondWidth > 1000)
+
     const secondVisible = await browser.evalInPage(`(() => {
       const panel = document.querySelector('.nav-all-panel');
       return {
@@ -221,6 +243,40 @@ test('B1.5 修正 PC：真实分类数据进入 Header、一级分类展示、Al
     await new Promise((r) => setTimeout(r, 150))
     const afterPath = await browser.evalInPage(`location.pathname + location.search`)
     assert.equal(afterPath, beforePath, '点击未迁移分类后保持当前路由（不跳 404）')
+    // The real navigation buttons scroll overflowing category labels in both directions.
+    await browser.waitOrThrow(
+      () => browser.evalInPage(`!document.querySelector('.strip-arrow.next').disabled`),
+      'next category arrow enabled for overflowing fixture'
+    )
+    await browser.evalInPage(`document.querySelector('.strip-arrow.next').click(); true`)
+    await browser.waitOrThrow(
+      () => browser.evalInPage(`document.querySelector('.nav-one').scrollLeft > 0 && !document.querySelector('.strip-arrow.prev').disabled`),
+      'category strip scrolls forward'
+    )
+    await browser.evalInPage(`document.querySelector('.strip-arrow.prev').click(); true`)
+    await browser.waitOrThrow(
+      () => browser.evalInPage(`document.querySelector('.nav-one').scrollLeft <= 1 && document.querySelector('.strip-arrow.prev').disabled`),
+      'category strip returns to start'
+    )
+
+    const toolbar = await browser.evalInPage(`(() => {
+      const box = document.querySelector('.top-fixed-box');
+      const toggle = document.querySelector('.show-box');
+      return { width: box.getBoundingClientRect().width,
+        itemHeights: Array.from(box.querySelectorAll('.top-fixed-item'), el => el.getBoundingClientRect().height),
+        expanded: toggle.getAttribute('aria-expanded') };
+    })()`)
+    assert.deepEqual(toolbar, { width: 83, itemHeights: [83, 83, 83, 83, 83, 83], expanded: 'true' })
+    await browser.evalInPage(`document.querySelector('.show-box').click(); true`)
+    await browser.waitOrThrow(
+      () => browser.evalInPage(`document.querySelector('.top-fixed-cont').classList.contains('show-none') && document.querySelector('.top-fixed-box').inert`),
+      'toolbar collapses and hidden controls are inert'
+    )
+    await browser.evalInPage(`document.querySelector('.show-box').click(); true`)
+    await browser.waitOrThrow(
+      () => browser.evalInPage(`!document.querySelector('.top-fixed-cont').classList.contains('show-none') && !document.querySelector('.top-fixed-box').inert`),
+      'toolbar expands again'
+    )
   })
 })
 

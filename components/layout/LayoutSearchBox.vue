@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import cameraIcon from '~/assets/images/layout/wrap/icon_search@2x.png'
 
 const keyword = ref('')
 const { goSearch } = useShopNavigation()
@@ -27,7 +26,7 @@ async function submit() {
       aria-label="Search by image"
       @click="notifyDeferred('search')"
     >
-      <img :src="cameraIcon" alt="" />
+      <span class="camera-icon" aria-hidden="true" />
     </button>
     <button type="submit" class="search-btn">Search</button>
   </form>
@@ -40,8 +39,9 @@ async function submit() {
   flex: 0 1 566px;
   width: 566px;
   max-width: 42vw;
-  height: 42px;
+  height: 40px;
   border-radius: 8px;
+  border: 1px solid #dcdfe6;
   background: #ffffff;
   overflow: hidden;
 }
@@ -49,7 +49,7 @@ async function submit() {
 .layout-search-box input {
   flex: 1;
   min-width: 0;
-  padding: 0 74px 0 14px;
+  padding: 0 42px 0 15px;
   border: 0;
   outline: none;
   font-size: 14px;
@@ -59,7 +59,7 @@ async function submit() {
 
 .pic-btn {
   position: absolute;
-  right: 84px;
+  right: 86px;
   top: 50%;
   transform: translateY(-50%);
   display: inline-flex;
@@ -70,30 +70,61 @@ async function submit() {
   padding: 4px;
   border: 0;
   background: transparent;
+  color: var(--theme-green);
 }
 
-.pic-btn img {
-  width: 18px;
-  height: 18px;
-  object-fit: contain;
+.camera-icon {
+  position: relative;
+  display: block;
+  width: 15px;
+  height: 12px;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+}
+
+.camera-icon::before {
+  position: absolute;
+  content: '';
+  top: -4px;
+  left: 4px;
+  width: 5px;
+  height: 3px;
+  border: 1px solid currentColor;
+  border-bottom: 0;
+  border-radius: 1px 1px 0 0;
+  background: #fff;
+}
+
+.camera-icon::after {
+  position: absolute;
+  content: '';
+  top: 2px;
+  left: 4px;
+  width: 5px;
+  height: 5px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
 }
 
 .search-btn {
   width: 82px;
   border: 0;
-  background: #f3f4f6;
-  color: var(--theme-green);
+  background: #f5f7fa;
+  border-left: 1px solid #dcdfe6;
+  color: #909399;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 400;
 }
 
 .search-btn:hover {
   background: #e5e7eb;
 }
 
-@media (max-width: 1200px) {
+@media (max-width: 1380px) {
   .layout-search-box {
-    max-width: 36vw;
+    flex-basis: auto;
+    width: calc(94vw - 580px);
+    max-width: none;
   }
 }
 </style>
