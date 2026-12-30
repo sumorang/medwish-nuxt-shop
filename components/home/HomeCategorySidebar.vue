@@ -48,14 +48,6 @@ const handleClickStatic = (path: string) => {
   >
     <div class="sidebar-header">
       <h2 class="sidebar-title">Categories</h2>
-      <button
-        type="button"
-        class="sidebar-all-btn"
-        data-testid="home-all-categories-btn"
-        @click="goAllCategories()"
-      >
-        All
-      </button>
     </div>
 
     <div v-if="categories.length > 0" class="sidebar-body">
@@ -85,17 +77,6 @@ const handleClickStatic = (path: string) => {
         class="flyout-panel"
         data-testid="home-category-flyout"
       >
-        <div class="flyout-top">
-          <span class="flyout-heading">{{ activeCategory.label }}</span>
-          <button
-            type="button"
-            class="flyout-view-all"
-            @click="handleClickCategory(activeCategory)"
-          >
-            View all ›
-          </button>
-        </div>
-
         <div v-if="activeChildren.length > 0" class="flyout-groups">
           <div
             v-for="child in activeChildren"
@@ -124,14 +105,13 @@ const handleClickStatic = (path: string) => {
                 class="flyout-subitem"
                 @click="handleClickCategory(grand, [activeCategory, child])"
               >
-                {{ grand.label }}
+                <img v-if="grand.imgUrl" :src="grand.imgUrl" alt="" width="82" height="82" loading="lazy" />
+                <span>{{ grand.label }}</span>
               </button>
             </div>
           </div>
         </div>
-        <p v-else class="flyout-empty">
-          Explore all medical equipment in {{ activeCategory.label }}.
-        </p>
+        <button v-else type="button" class="flyout-subitem" @click="handleClickCategory(activeCategory)">View all</button>
       </div>
     </div>
 
@@ -163,178 +143,66 @@ const handleClickStatic = (path: string) => {
 <style scoped>
 .home-category-sidebar {
   position: relative;
-  width: 240px;
+  width: 238px;
+  height: 508px;
   flex-shrink: 0;
-  background: #ffffff;
-  border: 1px solid #e6ece7;
-  border-radius: 8px;
+  z-index: 9;
   display: flex;
   flex-direction: column;
-  height: 468px;
-  box-sizing: border-box;
 }
-
-.sidebar-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 14px;
-  border-bottom: 1px solid #eef2ef;
-}
-
 .sidebar-title {
-  margin: 0;
+  margin: 0 0 0 -8px;
+  padding: 13px 0;
   font-size: 16px;
-  font-weight: 600;
-  color: #1f2d22;
-  line-height: 1.3;
+  font-weight: bold;
+  line-height: 16px;
+  color: #000;
 }
-
-.sidebar-all-btn {
-  background: transparent;
-  border: none;
-  color: #008016;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  padding: 2px 4px;
-}
-
-.sidebar-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-
-.level1-list {
-  list-style: none;
-  margin: 0;
-  padding: 6px 0;
-}
-
-.level1-item.active .level1-btn,
-.level1-btn:hover {
-  background: #008016;
-  color: #ffffff;
-}
-
+.sidebar-body { flex: 1; min-height: 0; }
+.level1-list { height: 100%; overflow-y: auto; list-style: none; padding: 0; margin: 0; scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.level1-list:hover { scrollbar-color: #ccc transparent; }
 .level1-btn {
+  position: relative;
   width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 14px;
+  height: 38px;
+  padding: 0 30px 0 10px;
+  border: 0;
   background: transparent;
-  border: none;
+  color: #333;
   text-align: left;
-  font-size: 13.5px;
-  line-height: 1.4;
-  color: #222222;
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.level1-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.level1-arrow {
-  flex-shrink: 0;
-  font-size: 15px;
-  opacity: 0.7;
-}
-
-.flyout-panel {
-  position: absolute;
-  top: -1px;
-  left: 238px;
-  width: 680px;
-  height: 468px;
-  background: #ffffff;
-  border: 1px solid #dce5de;
-  border-radius: 0 8px 8px 0;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12);
-  padding: 16px 20px;
-  overflow-y: auto;
-  z-index: 30;
-  box-sizing: border-box;
-}
-
-.flyout-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: 10px;
-  margin-bottom: 12px;
-  border-bottom: 1px solid #eef2ef;
-}
-
-.flyout-heading {
-  font-size: 16px;
-  font-weight: 600;
-  color: #008016;
-}
-
-.flyout-view-all {
-  background: transparent;
-  border: none;
-  color: #008016;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.flyout-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.flyout-group-title {
-  background: transparent;
-  border: none;
-  padding: 0;
-  margin: 0 0 6px;
+  font: inherit;
   font-size: 14px;
-  font-weight: 600;
-  color: #1f2d22;
+  line-height: 38px;
   cursor: pointer;
-  text-align: left;
 }
-
-.flyout-group-title:hover {
-  color: #008016;
+.level1-item.active .level1-btn, .level1-btn:hover { color: #008016; background: #f4f7fb; }
+.level1-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.level1-arrow {
+  position: absolute; right: 12px; top: 16px;
+  width: 7px; height: 7px;
+  border-top: 1px solid currentColor; border-right: 1px solid currentColor;
+  transform: rotate(45deg); font-size: 0;
 }
-
-.flyout-sublist {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 12px;
+.flyout-panel {
+  position: absolute; top: -18px; left: 100%;
+  width: min(860px, 65vw); height: 544px;
+  padding: 10px 30px; background: #fff;
+  box-shadow: 0 2px 9px rgba(0,0,0,.14);
+  overflow-y: auto; box-sizing: border-box;
 }
-
+.flyout-groups { display: flex; flex-direction: column; gap: 16px; }
+.flyout-group-title {
+  padding: 0; border: 0; background: transparent;
+  font: inherit; color: #008016; font-size: 16px; text-align: left; cursor: pointer;
+}
+.flyout-sublist { display: flex; flex-wrap: wrap; }
 .flyout-subitem {
-  background: #f5f8f6;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  padding: 4px 10px;
-  font-size: 12.5px;
-  color: #3a463c;
-  cursor: pointer;
+  width: 132px; min-height: 100px; padding: 8px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 6px; background: transparent; border: 0; color: #333; font: inherit; font-size: 12px; cursor: pointer;
 }
-
-.flyout-subitem:hover {
-  border-color: #008016;
-  color: #008016;
-  background: #eef7f0;
-}
-
-.flyout-empty {
-  margin: 8px 0;
-  font-size: 13.5px;
-  color: #556157;
-}
+.flyout-subitem img { width: 82px; height: 82px; object-fit: cover; border-radius: 50%; }
+.flyout-subitem:hover { color: #008016; }
 
 .sidebar-fallback {
   padding: 16px 14px;

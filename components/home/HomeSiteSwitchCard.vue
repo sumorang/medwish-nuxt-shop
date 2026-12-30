@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import countryBg from '~/assets/images/home/countryBg.png'
+import mxgIcon from '~/assets/images/home/mxgIcon.png'
+import mobileMexico from '~/assets/images/home/mxgW-en.png'
+import mobileMain from '~/assets/images/home/mxgW-es.png'
 import { navigateTo } from '#app'
 import { useSite } from '~/composables/useSite'
 
@@ -43,132 +47,108 @@ const handleSwitchSite = () => {
     class="home-site-switch-card"
     :class="{ 'is-mx': isMx, 'is-mobile': !props.isPc }"
     data-testid="home-site-switch-card"
+    :aria-label="isMx ? 'Visit Main Site' : 'Country Zone Visit Now: Mexico'"
     @click.prevent="handleSwitchSite"
   >
-    <div class="switch-content">
-      <div class="switch-title">
-        <span class="switch-badge" aria-hidden="true">{{ isMx ? 'GLOBAL' : 'MX' }}</span>
-        <span>{{ isMx ? 'Main Site' : 'Mexico' }}</span>
+    <template v-if="props.isPc">
+      <img v-if="!isMx" class="country-bg" :src="countryBg" alt="" width="103" height="103" />
+      <span v-else class="globe globe-bg" aria-hidden="true"></span>
+      <span class="switch-cta" data-testid="home-site-switch-cta">
+        {{ isMx ? 'Visit Now' : 'Country Zone Visit Now' }} <span aria-hidden="true">›</span>
+      </span>
+      <div class="switch-content">
+        <div class="switch-title">
+          <span v-if="isMx" class="globe" aria-hidden="true"></span>
+          <img v-else :src="mxgIcon" alt="" width="40" height="27" />
+          <span>{{ isMx ? 'Main Site' : 'Mexico' }}</span>
+        </div>
+        <ul class="switch-bullets">
+          <template v-if="isMx">
+            <li>Access All Products</li>
+            <li>One-Stop Solution</li>
+            <li>Local Technical Support</li>
+          </template>
+          <template v-else>
+            <li>Free Shipping</li>
+            <li>Mexican Spot Inventory</li>
+            <li>Payment In Local Currency</li>
+          </template>
+        </ul>
       </div>
-      <ul v-if="props.isPc" class="switch-bullets">
-        <template v-if="isMx">
-          <li>Access All Products</li>
-          <li>One-Stop Solution</li>
-          <li>Local Technical Support</li>
-        </template>
-        <template v-else>
-          <li>Free Shipping</li>
-          <li>Mexican Spot Inventory</li>
-          <li>Payment In Local Currency</li>
-        </template>
-      </ul>
-      <p v-else class="switch-mobile-desc">
-        {{ isMx ? 'Access All Products · One-Stop Solution' : 'Free Shipping · Mexican Spot Inventory · Local Currency' }}
-      </p>
-    </div>
-    <span class="switch-cta" data-testid="home-site-switch-cta">
-      {{ isMx ? 'Visit Now ›' : 'Country Zone Visit Now ›' }}
-    </span>
+    </template>
+    <img v-else class="mobile-country" :src="isMx ? mobileMain : mobileMexico"
+      :alt="isMx ? 'Visit Main Site' : 'Country Zone Visit Now: Mexico'"
+      width="860" height="108" data-testid="home-site-switch-cta" />
   </a>
 </template>
 
 <style scoped>
 .home-site-switch-card {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  flex: 1;
-  min-height: 288px;
-  padding: 20px 18px;
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 161px;
   border-radius: 8px;
+  overflow: hidden;
+  text-align: right;
   text-decoration: none;
-  color: #ffffff;
-  background: linear-gradient(155deg, #007815 0%, #005810 100%);
+  background: linear-gradient(90deg, #e7f9e8 0%, #a3fbec 100%);
   box-sizing: border-box;
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
-
-.home-site-switch-card.is-mx {
-  background: linear-gradient(155deg, #165c36 0%, #0e3d24 100%);
-}
-
-.home-site-switch-card:hover {
-  box-shadow: 0 8px 20px rgba(0, 120, 21, 0.22);
-}
-
-.home-site-switch-card.is-mobile {
-  min-height: 0;
-  flex-direction: row;
+.country-bg { position: absolute; bottom: 0; right: 0; width: 103px; height: auto; }
+.switch-cta {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  gap: 12px;
-  margin: 8px 12px 0;
-  padding: 12px 14px;
+  gap: 3px;
+  height: 22px;
+  padding: 0 18px;
+  background: #6edeb0;
+  border-bottom-left-radius: 20px;
+  color: #008016;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
 }
-
+.switch-content {
+  position: relative;
+  padding: 22px 0 0 18px;
+  text-align: left;
+  color: #00a55d;
+  font-size: 12px;
+  line-height: 1.5;
+}
 .switch-title {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.2;
-  margin-bottom: 14px;
-}
-
-.home-site-switch-card.is-mobile .switch-title {
-  font-size: 16px;
-  margin-bottom: 4px;
-}
-
-.switch-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 3px 8px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.2);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-}
-
-.switch-bullets {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 13.5px;
-  line-height: 1.45;
-  color: rgba(255, 255, 255, 0.92);
-}
-
-.switch-mobile-desc {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.4;
-  color: rgba(255, 255, 255, 0.9);
-}
-
-.switch-cta {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  margin-top: 16px;
-  padding: 9px 14px;
-  border-radius: 999px;
-  background: #ffffff;
-  color: #007815;
-  font-size: 13px;
+  padding-left: 13px;
+  margin-bottom: 8px;
+  font-size: 24px;
   font-weight: 600;
-  white-space: nowrap;
+  color: #008016;
+  line-height: 28px;
 }
-
-.home-site-switch-card.is-mobile .switch-cta {
-  margin-top: 0;
-  padding: 7px 12px;
-  font-size: 12px;
-  flex-shrink: 0;
+.switch-title img { flex-shrink: 0; }
+.switch-bullets { margin: 0; padding: 0 0 0 16px; list-style: none; }
+.switch-bullets li { position: relative; padding-left: 12px; }
+.switch-bullets li::before {
+  content: '';
+  position: absolute;
+  top: 4.5px;
+  left: 0;
+  width: 6px;
+  height: 6px;
+  border: 1px solid currentColor;
+  border-radius: 100%;
 }
+.is-mx .switch-content { padding-top: 12px; }
+.is-mx .switch-title { font-size: 20px; line-height: 24px; margin-bottom: 16px; padding-left: 0; gap: 5px; }
+.globe { display: inline-block; position: relative; width: 22px; height: 22px; border: 1px solid currentColor; border-radius: 50%; flex-shrink: 0; }
+.globe::before { content: ''; position: absolute; inset: 0 5px; border: 1px solid currentColor; border-radius: 50%; }
+.globe::after { content: ''; position: absolute; inset: 45% 0 auto; border-top: 1px solid currentColor; }
+.globe-bg { position: absolute; width: 100px; height: 100px; right: -12px; bottom: -20px; color: #adf1dd; }
+.globe-bg::before { inset: 0 30px; }
+.home-site-switch-card.is-mobile { width: 96%; height: auto; margin: 0 auto 8px; background: transparent; border-radius: 0; }
+.mobile-country { display: block; width: 100%; height: auto; }
 </style>

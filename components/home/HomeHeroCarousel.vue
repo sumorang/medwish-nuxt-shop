@@ -184,7 +184,7 @@ const fallbackSubtitle = computed(() =>
             :src="item.imgUrl"
             :alt="item.alt || item.title || 'Medwish Medical Equipment Promotion'"
             :width="isPc ? 830 : 750"
-            :height="isPc ? 388 : 340"
+            :height="isPc ? 388 : 453"
             :loading="index === 0 ? 'eager' : 'lazy'"
             :fetchpriority="index === 0 ? 'high' : undefined"
             decoding="async"
@@ -207,7 +207,7 @@ const fallbackSubtitle = computed(() =>
             :src="item.imgUrl"
             :alt="item.alt || item.title || 'Medwish Medical Equipment Promotion'"
             :width="isPc ? 830 : 750"
-            :height="isPc ? 388 : 340"
+            :height="isPc ? 388 : 453"
             :loading="index === 0 ? 'eager' : 'lazy'"
             :fetchpriority="index === 0 ? 'high' : undefined"
             decoding="async"
@@ -293,7 +293,7 @@ const fallbackSubtitle = computed(() =>
 }
 
 .home-hero-carousel.is-mobile {
-  height: 226px;
+  height: 4.53rem;
   border-radius: 0;
 }
 
@@ -336,60 +336,55 @@ const fallbackSubtitle = computed(() =>
   top: 50%;
   transform: translateY(-50%);
   z-index: 3;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
+  width: 32px;
+  height: 44px;
   border: none;
-  background: rgba(255, 255, 255, 0.88);
+  background: transparent;
   color: #008016;
-  font-size: 24px;
-  line-height: 1;
+  font-size: 0;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
 }
-
-.carousel-arrow.prev {
-  left: 12px;
+.carousel-arrow::before {
+  content: '';
+  display: block;
+  width: 19px;
+  height: 19px;
+  border-top: 3px solid currentColor;
+  border-right: 3px solid currentColor;
 }
-
-.carousel-arrow.next {
-  right: 12px;
-}
-
-.home-hero-carousel.is-mobile .carousel-arrow {
-  width: 30px;
-  height: 30px;
-  font-size: 20px;
-}
+.carousel-arrow.prev { left: 4px; }
+.carousel-arrow.prev::before { transform: rotate(-135deg); }
+.carousel-arrow.next { right: 4px; }
+.carousel-arrow.next::before { transform: rotate(45deg); }
+.home-hero-carousel.is-mobile .carousel-arrow { display: none; }
 
 .carousel-dots {
   position: absolute;
   left: 50%;
-  bottom: 12px;
+  bottom: 10px;
   transform: translateX(-50%);
   z-index: 3;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
 }
 
 .carousel-dot {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   border: none;
   padding: 0;
-  background: rgba(255, 255, 255, 0.7);
+  background: rgba(0, 0, 0, .2);
   cursor: pointer;
 }
 
 .carousel-dot.active {
   background: #008016;
-  width: 22px;
-  border-radius: 5px;
+
 }
 
 .carousel-fallback {

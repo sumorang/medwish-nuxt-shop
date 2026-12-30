@@ -201,6 +201,10 @@ const assertHomeSsrMarkup = (html, expected, label) => {
     assert.equal(adImg.attrs['data-testid'], 'home-top-ad-img', `${label}: ad <img> data-testid`)
     assert.equal(adImg.attrs.src, expected.adImg, `${label}: ad <img> src`)
     assert.ok(Number(adImg.attrs.width) > 0 && Number(adImg.attrs.height) > 0, `${label}: ad <img> must reserve width & height`)
+    if (expected.device === "pc") {
+      assert.equal(Number(adImg.attrs.width), 240, label + ": legacy desktop ad width")
+      assert.equal(Number(adImg.attrs.height), 335, label + ": legacy desktop ad height")
+    }
     if (expected.forbiddenAdImg) {
       const leakedSecondAd = tags.find((t) => t.tag === 'img' && t.attrs.src === expected.forbiddenAdImg)
       assert.equal(leakedSecondAd, undefined, `${label}: forbidden 2nd ad <img> (${expected.forbiddenAdImg}) must not be rendered`)
@@ -223,6 +227,9 @@ const assertHomeSsrMarkup = (html, expected, label) => {
   ]) {
     const btnHtml = extractElementInnerHtmlByTestId(quickHtml, key, 'button')
     assert.ok(btnHtml !== null, `${label}: missing quick-entry <button data-testid="${key}">`)
+    const icons = collectVisibleTags(btnHtml).filter((t) => t.tag === 'img')
+    assert.equal(icons.length, 1, label + ": quick-entry button " + key + " requires one legacy image")
+    assert.ok(icons[0].attrs.src, label + ": quick-entry icon " + key + " requires src")
     const btnText = extractVisibleText(btnHtml)
     assert.ok(btnText.includes(expectedText), `${label}: quick-entry button ${key} text must include "${expectedText}" (got "${btnText}")`)
   }
@@ -246,14 +253,16 @@ const assertHomeSsrMarkup = (html, expected, label) => {
   assert.ok(switchCard, `${label}: missing real <a data-testid="home-site-switch-card">`)
   assert.equal(switchCard.attrs.href, expected.switchHref, `${label}: site-switch-card href`)
 
-  // 8. 资讯分类区域真实按钮及文案（复用布局文章分类）
-  const stripHtml = extractElementInnerHtmlByTestId(visibleBody, 'home-article-strip', 'section')
-  assert.ok(stripHtml !== null, `${label}: missing real <section data-testid="home-article-strip">`)
-  const articleBtnHtml = extractElementInnerHtmlByTestId(stripHtml, 'home-article-cat-1', 'button')
-  assert.ok(articleBtnHtml !== null, `${label}: missing real <button data-testid="home-article-cat-1">`)
-  const articleText = extractVisibleText(articleBtnHtml)
-  const expectedArticleLabel = expected.articleLabel ?? 'Hospital Projects'
-  assert.ok(articleText.includes(expectedArticleLabel), `${label}: article button text must include "${expectedArticleLabel}" (got "${articleText}")`)
+  // 8. Keep the real article category destination in the public PC footer.
+  // The invented homepage strip is not part of the legacy UI.
+  assert.equal(tags.some((t) => t.attrs["data-testid"] === "home-article-strip"), false, label + ": unapproved homepage article strip must be absent")
+  if (expected.device === "pc") {
+    const footer = visibleBody.match(/<footer\b[^>]*>([\s\S]*?)<\/footer>/i)
+    assert.ok(footer, label + ": missing public PC footer")
+    const expectedArticleLabel = expected.articleLabel ?? "Hospital Projects"
+    const articleButtons = [...footer[1].matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/gi)]
+    assert.ok(articleButtons.some((m) => extractVisibleText(m[1]).includes(expectedArticleLabel)), label + ' : footer article button text must include "' + expectedArticleLabel + '"')
+  }
 
   // 9. 未迁移站内目标（含主站 /solution、MX /mx/solution、站内绝对域名 /solution 等）不得输出 <a href>；真实外链放行
   const leakedUnmigrated = tags.find(
@@ -578,10 +587,10 @@ test('B2-01 首页首屏与接口接入：严格 DOM/文案校验、切换隔离
       includeSwitchCard = true,
     } = {}) => {
       const quick = quickMarkup ?? `<nav data-testid="home-quick-entries">
-        <button data-testid="home-quick-financial"><span>Financial Service</span></button>
-        <button data-testid="home-quick-city-partner"><span>City Partner</span></button>
-        <button data-testid="home-quick-ar-showroom"><span>AR Showroom</span></button>
-        <button data-testid="home-quick-live"><span>Live</span></button>
+        <button data-testid="home-quick-financial"><img src="/mock-icon.png" alt="" width="48" height="48"/><span>Financial Service</span></button>
+        <button data-testid="home-quick-city-partner"><img src="/mock-icon.png" alt="" width="48" height="48"/><span>City Partner</span></button>
+        <button data-testid="home-quick-ar-showroom"><img src="/mock-icon.png" alt="" width="48" height="48"/><span>AR Showroom</span></button>
+        <button data-testid="home-quick-live"><img src="/mock-icon.png" alt="" width="48" height="48"/><span>Live</span></button>
       </nav>`
       return `<!DOCTYPE html>
 <html>
@@ -602,16 +611,14 @@ test('B2-01 首页首屏与接口接入：严格 DOM/文案校验、切换隔离
       <div>
         <div data-testid="home-top-ad">
           <a data-testid="home-top-ad-link" href="${adHref}">
-            <img data-testid="home-top-ad-img" src="${adImg}" width="260" height="168" />
+            <img data-testid="home-top-ad-img" src="${adImg}" width="240" height="335" />
           </a>
           ${extraAdMarkup}
         </div>
         ${includeSwitchCard ? `<a data-testid="home-site-switch-card" href="${switchHref}">Switch</a>` : ''}
       </div>
     </section>
-    <section data-testid="home-article-strip">
-      <button data-testid="home-article-cat-1">${articleText}</button>
-    </section>
+    <footer class="footer-box"><button>${articleText}</button></footer>
     ${extraBodyLink}
   </div>
 </body>
@@ -663,7 +670,7 @@ test('B2-01 首页首屏与接口接入：严格 DOM/文案校验、切换隔离
     // 2. 保留第一张广告图同时额外输出第二张广告图
     assert.throws(
       () => assertHomeSsrMarkup(makeValidHtml({
-        extraAdMarkup: '<img src="http://127.0.0.1:9999/mock-img/main-pc-ad-2.svg" width="260" height="168" />',
+        extraAdMarkup: '<img src="http://127.0.0.1:9999/mock-img/main-pc-ad-2.svg" width="240" height="335" />',
       }), mainExpected, 'mut-extra-second-ad'),
       /must render strictly 1 ad <img>/
     )
@@ -680,8 +687,9 @@ test('B2-01 首页首屏与接口接入：严格 DOM/文案校验、切换隔离
     // 5. 清空文章分类按钮文案（保留 testid）
     assert.throws(
       () => assertHomeSsrMarkup(makeValidHtml({ articleText: '' }), mainExpected, 'mut-empty-article-text'),
-      /article button text must include "Hospital Projects"/
+      /footer article button text must include "Hospital Projects"/
     )
+    assert.throws(() => assertHomeSsrMarkup(makeValidHtml({ extraBodyLink: '<section data-testid="home-article-strip">Invented strip</section>' }), mainExpected, 'mut-invented-strip'), /unapproved homepage article strip must be absent/)
     // 6. 仅缺少 canonical
     assert.throws(
       () => assertHomeSsrMarkup(makeValidHtml({ includeCanonical: false }), mainExpected, 'mut-no-canonical'),

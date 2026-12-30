@@ -34,10 +34,6 @@
           </div>
         </div>
 
-        <HomeArticleCategoriesStrip
-          :article-categories="articleCategoryList"
-          :is-pc="true"
-        />
       </div>
     </section>
 
@@ -54,10 +50,6 @@
       <HomeTopAd
         :advertisement="advertisement"
         :status="adStatus"
-        :is-pc="false"
-      />
-      <HomeArticleCategoriesStrip
-        :article-categories="articleCategoryList"
         :is-pc="false"
       />
     </section>
@@ -93,7 +85,7 @@ definePageMeta({
 
 const { isPc } = useDevice()
 const { site } = useSite()
-const { navTreeList, articleCategoryList } = useShopCategories()
+const { navTreeList } = useShopCategories()
 const { banners, advertisement, bannersStatus, adStatus, asyncData } = useHomeAboveFold()
 
 await asyncData
@@ -105,23 +97,26 @@ const currentSiteCode = computed<SiteCode>(() => (site.value.siteCode === 'mx' ?
 .home-page {
   width: 100%;
   box-sizing: border-box;
+  font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Arial, sans-serif;
 }
 
 .home-top-pc {
-  padding: 16px 0 32px;
-  background: #f5f7f6;
+  padding: 25px 0 18px;
+  background: #f4f7fb;
 }
 
 .home-container {
-  max-width: 1360px;
+  width: 1370px;
+  max-width: 100%;
   margin: 0 auto;
-  padding: 0 16px;
+  padding: 18px 20px;
   box-sizing: border-box;
+  background: #fff;
 }
 
 .pc-grid {
   display: flex;
-  align-items: stretch;
+  align-items: flex-start;
   gap: 14px;
 }
 
@@ -133,7 +128,7 @@ const currentSiteCode = computed<SiteCode>(() => (site.value.siteCode === 'mx' ?
 }
 
 .pc-right-col {
-  width: 260px;
+  width: 240px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -141,7 +136,21 @@ const currentSiteCode = computed<SiteCode>(() => (site.value.siteCode === 'mx' ?
 }
 
 .home-top-h5 {
-  background: #f5f7f6;
-  padding-bottom: 16px;
+  background: #fff;
+  padding-bottom: 0.21rem;
+}
+
+@media (max-width: 1580px) {
+  .home-container { width: 87%; }
+}
+
+/* Keep the legacy breakpoint: the navigation is available in the header on narrow PC. */
+@media (max-width: 1290px) {
+  .pc-grid > :deep(.home-category-sidebar) { display: none; }
+}
+
+/* Protect the existing 751px PC breakpoint even on unusually narrow desktop windows. */
+@media (min-width: 751px) and (max-width: 900px) {
+  .pc-right-col { width: min(240px, 30%); }
 }
 </style>

@@ -112,8 +112,8 @@ const handleFallbackClick = () => {
         :key="currentMaterialKey || 'ad'"
         :src="advertisement!.imgUrl"
         :alt="advertisement!.alt || advertisement!.title || 'Medwish Featured Offer'"
-        :width="isPc ? 260 : 750"
-        :height="isPc ? 168 : 132"
+        :width="isPc ? 240 : 750"
+        :height="isPc ? 335 : 132"
         decoding="async"
         class="ad-img"
         :data-material-key="currentMaterialKey || ''"
@@ -135,8 +135,8 @@ const handleFallbackClick = () => {
         :key="currentMaterialKey || 'ad'"
         :src="advertisement!.imgUrl"
         :alt="advertisement!.alt || advertisement!.title || 'Medwish Featured Offer'"
-        :width="isPc ? 260 : 750"
-        :height="isPc ? 168 : 132"
+        :width="isPc ? 240 : 750"
+        :height="isPc ? 335 : 132"
         decoding="async"
         class="ad-img"
         :data-material-key="currentMaterialKey || ''"
@@ -161,18 +161,16 @@ const handleFallbackClick = () => {
 <style scoped>
 .home-top-ad {
   width: 100%;
-  height: 168px;
+  height: 335px;
   border-radius: 8px;
   overflow: hidden;
-  border: 1px solid #e6ece7;
-  background: #f6faf7;
+  background: #f1f3f4;
   box-sizing: border-box;
 }
 
 .home-top-ad.is-mobile {
-  height: 120px;
-  margin: 8px 12px 0;
-  width: auto;
+  height: auto;
+  width: 100%;
 }
 
 .ad-link {
@@ -188,6 +186,10 @@ const handleFallbackClick = () => {
   height: 100%;
   object-fit: cover;
 }
+
+.is-mobile .ad-link,
+.is-mobile .ad-img { height: auto; }
+.is-mobile .ad-fallback { min-height: 2rem; }
 
 .ad-fallback {
   display: flex;
