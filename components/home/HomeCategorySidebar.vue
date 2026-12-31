@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import type { NavTreeNode } from '~/types/shop'
 import { useShopNavigation } from '~/composables/useShopNavigation'
 import { useSitePath } from '~/composables/useSitePath'
+import CategoryCardImage from '~/components/layout/CategoryCardImage.vue'
 
 const props = defineProps<{
   categories: readonly NavTreeNode[]
@@ -96,7 +97,8 @@ const handleClickStatic = (path: string) => {
                 class="flyout-subitem"
                 @click="handleClickCategory(child, [activeCategory])"
               >
-                View all
+                <CategoryCardImage :src="child.imgUrl" :pic="child.pic" view-all />
+                <span>View all</span>
               </button>
               <button
                 v-for="grand in (child.children || [])"
@@ -105,13 +107,16 @@ const handleClickStatic = (path: string) => {
                 class="flyout-subitem"
                 @click="handleClickCategory(grand, [activeCategory, child])"
               >
-                <img v-if="grand.imgUrl" :src="grand.imgUrl" alt="" width="82" height="82" loading="lazy" />
+                <CategoryCardImage :src="grand.imgUrl" :pic="grand.pic" />
                 <span>{{ grand.label }}</span>
               </button>
             </div>
           </div>
         </div>
-        <button v-else type="button" class="flyout-subitem" @click="handleClickCategory(activeCategory)">View all</button>
+        <button v-else type="button" class="flyout-subitem" @click="handleClickCategory(activeCategory)">
+          <CategoryCardImage :src="activeCategory.imgUrl" :pic="activeCategory.pic" view-all />
+          <span>View all</span>
+        </button>
       </div>
     </div>
 
@@ -197,11 +202,17 @@ const handleClickStatic = (path: string) => {
 }
 .flyout-sublist { display: flex; flex-wrap: wrap; }
 .flyout-subitem {
-  width: 132px; min-height: 100px; padding: 8px;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 6px; background: transparent; border: 0; color: #333; font: inherit; font-size: 12px; cursor: pointer;
+  width: 132px; padding: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+  background: transparent; border: 0; color: #333; font: inherit; font-size: 14px; cursor: pointer;
 }
-.flyout-subitem img { width: 82px; height: 82px; object-fit: cover; border-radius: 50%; }
+.flyout-subitem span {
+  height: 44px; padding: 0 5px; line-height: 22px;
+  overflow: hidden; word-break: break-word; text-align: center;
+}
+.flyout-subitem:hover :deep(.category-card-image) {
+  transform: scale(1.1); box-shadow: 0 0 5px rgba(0,0,0,.3);
+}
 .flyout-subitem:hover { color: #008016; }
 
 .sidebar-fallback {

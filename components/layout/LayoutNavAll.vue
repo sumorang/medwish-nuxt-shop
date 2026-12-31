@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import fallbackImg from '~/assets/images/layout/navAll.webp'
+import CategoryCardImage from '~/components/layout/CategoryCardImage.vue'
 import type { NavTreeNode } from '~/types/shop'
 
 const props = withDefaults(
@@ -33,11 +33,6 @@ watch(() => props.items, () => {
 watch(activeFirst, () => {
   if (secondColumn.value) secondColumn.value.scrollTop = 0
 })
-
-function onCategoryImageError(event: Event) {
-  const image = event.currentTarget as HTMLImageElement
-  if (image.getAttribute('src') !== fallbackImg) image.src = fallbackImg
-}
 
 function handleSelect(node: NavTreeNode, ancestors: NavTreeNode[]) {
   emit('select', node, ancestors)
@@ -85,7 +80,7 @@ function handleSelect(node: NavTreeNode, ancestors: NavTreeNode[]) {
                 class="third-card"
                 @click="handleSelect(second, [activeFirst])"
               >
-                <img :key="second.imgUrl || second.pic || fallbackImg" :src="second.imgUrl || second.pic || fallbackImg" loading="lazy" alt="" @error="onCategoryImageError" />
+                <CategoryCardImage :src="second.imgUrl" :pic="second.pic" view-all />
                 <span>View all</span>
               </button>
               <button
@@ -95,7 +90,7 @@ function handleSelect(node: NavTreeNode, ancestors: NavTreeNode[]) {
                 class="third-card"
                 @click="handleSelect(third, [activeFirst, second])"
               >
-                <img :key="third.imgUrl || third.pic || fallbackImg" :src="third.imgUrl || third.pic || fallbackImg" loading="lazy" alt="" @error="onCategoryImageError" />
+                <CategoryCardImage :src="third.imgUrl" :pic="third.pic" />
                 <span>{{ third.label }}</span>
               </button>
             </div>
@@ -229,16 +224,7 @@ function handleSelect(node: NavTreeNode, ancestors: NavTreeNode[]) {
   font-size: 14px;
 }
 
-.third-card img {
-  display: block;
-  width: 82px;
-  height: 82px;
-  border-radius: 50%;
-  object-fit: cover;
-  transition: transform 0.2s, box-shadow 0.2s;
-}
-
-.third-card:hover img {
+.third-card:hover :deep(.category-card-image) {
   transform: scale(1.1);
   box-shadow: 0 0 5px rgba(0, 0, 0, 0.3);
 }

@@ -35,6 +35,7 @@ const result = spawnSync(process.execPath, [
   'tests/seo-concurrency.test.mjs',
   'tests/seo-spa.test.mjs',
   'tests/b1-category-navigation.test.mjs',
+  'tests/b1-category-images.test.mjs',
   'tests/b1-currency.test.mjs',
   'tests/b1-google-translate.test.mjs',
   'tests/b1-category-currency-browser.test.mjs',
