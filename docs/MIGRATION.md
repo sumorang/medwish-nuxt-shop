@@ -1,6 +1,6 @@
 # Medwish SSR 迁移清单
 
-**2026-12-30 · B1 与 B2-01 已签收。** B1（`528fd18`）及首页首屏、公共布局校准（`0104a2a`）均已由项目负责人签收。B2-00 解耦通过，B1-SNAPSHOT-01 与 SSR-PERF-01 技术验收已通过。B2-02 首页剩余模块开发中；未部署。
+**2026-12-31 · B1、B2-01 与 B2-02 已签收。** B1（`528fd18`）、首页首屏与公共布局（`0104a2a`）、首页剩余模块及全局超时修复（`cb966fa`）均已由项目负责人签收。B2-00、B1-SNAPSHOT-01 与 SSR-PERF-01 技术验收已通过。负责人批准 SSR 优先、旧 CSR 保留的混合上线方向，HYBRID-02 本地网关候选已开发，待独立验收；尚未部署。
 
 日常开发统一使用 GitHub 的 `gemini`。单次验收以表中列明的受测 SHA 和范围为准。开发交接、复测及发布按[协作规则](../AGENTS.md)执行。
 
@@ -9,6 +9,8 @@
 | 范围 | 固定版本 | 结论及出处 |
 |---|---|---|
 | 旧站只读对照 | `medwish-shop@10733e0` | [路由表](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/router/index.ts) · [路由守卫](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/permission.ts)。此提交用于历史复核，后续变动另记。 |
+| 混合上线旧站只读对照 | [`2d94c81a39933a8fc205543e9913c9303e16430f`](https://github.com/sumorang/medwish-shop/commit/2d94c81a39933a8fc205543e9913c9303e16430f) | 负责人 2026-12-31 指令：后续新批次使用最新 `develop` 固定 SHA，本批及 B2-02-CLOSEOUT 为该提交，历史基准不变。 |
+| B2-02 首页剩余模块与收口 | [`cb966fa72d2028d4a004502961d3dd3edf7a02c0`](https://github.com/sumorang/medwish-nuxt-shop/commit/cb966fa72d2028d4a004502961d3dd3edf7a02c0) | 项目负责人已签收（2026-12-31）；Kimi QA `install` / `typecheck` / `build` / `test:site` 首轮全部 exit 0，186/186，无 P0/P1；分类及视觉 55/55、超时取消性能 25/25（2 项 QA 探针笔误修正复测留档）。真实 Mock 请求 60003ms 截止，6.2–6.8s 推荐成功，保留独立 SSR 2800ms 预算。外部留档：`Kimi-QA-B2-02-CLOSEOUT-REPORT-cb966fa.md`。P2 H5 供应商高度差 6px、主动取消错误分类观察后续集中处理。未联调真实后端、未上线。 |
 | B1 公共布局及 11 个公开静态页 | [`528fd182dd2b98dc4c06f472a9dfb2d40df5c986`](https://github.com/sumorang/medwish-nuxt-shop/commit/528fd182dd2b98dc4c06f472a9dfb2d40df5c986) | 项目负责人已签收。Kimi QA 默认回归 163/163、SEO 33/33、内容直接对照 195/195、浏览器 22 地址 × 4 种访问方式共 88/88。此版本对照真实旧站的快照专项仍为 9/13、退出码 1，4 项指纹失败须保留。外部留档：`Kimi-QA-B1-Closeout-REPORT-528fd18.md`、`Kimi-QA-B1-Closeout-R1-REPORT-528fd18.md`、`Kimi-QA-B1-Closeout-R1-Addendum-RESULT-528fd18.md`。 |
 | B1-SNAPSHOT-01 | [`f212377cdf0824c00e5cfde5e27949687c690886`](https://github.com/sumorang/medwish-nuxt-shop/commit/f212377cdf0824c00e5cfde5e27949687c690886) | 技术验收通过（Kimi QA 独立测试通过，GPT 技术复审通过）。13 份样本与旧站固定提交按 CRLF 计量逐字节一致；内置、外部 LF、外部 CRLF 专项分别 13/13（内置与覆盖严格验原始字节，独立外部允许纯 LF 或 CRLF）。默认首跑 161/163，SPA 窗口标记用例和父套件计两条失败，同环境复跑 163/163，首次异常根因未定。外部留档：`Kimi-QA-B1-SNAPSHOT-01-REPORT-f212377.md`。 |
 | SSR-PERF-01 | [`7ec10511c69af010330d4ffae00e6605020f54dc`](https://github.com/sumorang/medwish-nuxt-shop/commit/7ec10511c69af010330d4ffae00e6605020f54dc) | GPT 技术复审通过（[布局实现](https://github.com/sumorang/medwish-nuxt-shop/blob/7ec10511c69af010330d4ffae00e6605020f54dc/layouts/default.vue#L14-L30) · [专项测试](https://github.com/sumorang/medwish-nuxt-shop/blob/7ec10511c69af010330d4ffae00e6605020f54dc/tests/b1-ssr-isolation.test.mjs#L328-L524)）。商品分类和文章分类并行获取。开发环境 80 端口绑定受限，131 通过、22 失败，另 12 个 SEO SPA 子测试未注册。Windows 独测专项 5/5、默认回归 165/165（117 顶层 + 48 子测试，零失败、跳过、取消）。独立测量 36/36，单侧与双侧降级、客户端恢复、三入口两设备的 6 次直访与 6 次同文档跳转通过，切站无串站。同台 Windows 测试机、本地 Mock、两接口各延迟 3 秒（每版 3 页，每页首次 1 次及预热 2 次，9 次慢场景 HTTP 完整响应合并中位数）：起点 6.040 秒 → 候选 3.031 秒（约降低 49.8%），候选 9/9 次接口重叠约 3 秒且各调用 1 次；快速场景两版中位数均约 24 毫秒（不含浏览器水合，不代表 LCP 或生产性能）。外部留档：`Kimi-QA-SSR-PERF-01-REPORT-7ec1051.md`。 |
@@ -25,11 +27,12 @@
 |---|---|
 | 线上首屏性能与历史 17 秒 | SSR-PERF-01 已解决公共布局两组分类串行等待（未调整重试、超时或缓存策略）。真实 Java/Nginx 链路下的线上首访、TTFB、LCP 及历史约 17 秒观测根因仍待联调核查。 |
 | 联调和上线 | 隔离测试未覆盖真实 Java/Nginx 后端、真实 Google Translate 脚本或生产切换。MX 独立 Host 的链接前缀与应用物理路由沿用既有规则，不扩展为新任务。相关验证和业务决策另行单列。 |
-| 首页和旧 URL | 首页首屏已签收（`0104a2a`）；B2-02 迁移医院方案、活动/库存、品牌、推荐、资讯及支持/认证/供应商展示。旧别名与动态映射待专项确认，未迁移路由继续 Deferred。 |
+| 首页和旧 URL | 首页全部模块已签收（`cb966fa`）。旧别名 `/registration-promotion`、`/returns` 暂归旧 CSR；动态商品及资讯 URL 待对应 SSR 批次验收。HYBRID-02 只实施已签收公开页的精确网关归属；业务入口 Deferred 保留至 HYBRID-03 双向交接开发。 |
+| 混合上线 | [HYBRID-02 本地网关合同](plans/deployment/HYBRID-02-LOCAL-GATEWAY.md)：精确公开页白名单、旧站 CSR/资源/API 保留、双站点测试及回滚。真实 Nginx 语法/转发、既有受保护服务、旧 PWA Service Worker、登录态、独立 MX Host 及真实预发布需继续验证；未允许生产启用。HYBRID-03 双向交接、HYBRID-04 商品 SSR、HYBRID-05 资讯 SSR、HYBRID-RELEASE 预发布验收按此顺序推进。 |
 | B2-01 非阻塞待办（P2） | PC 6px 滚动条、H5 Header 行高/Logo/右侧图标顺序、侧栏 flyout 激活色及 View all 圆图列、搜索框内部宽度、首页 keywords；另跟踪 SPA 滚动与点击时序测试稳定性，不阻塞 B2-02。 |
 | 快照脚本维护（低） | B1-SNAPSHOT-01 已解决样本与旧站固定提交不一致问题；快照诊断与读取重复判定仍有维护风险，后续按需整理。 |
 
-后续批次以[业务迁移计划第 7.3 节](plans/business-migration/M3.4-BUSINESS-MIGRATION-PLAN.md#L495-L505)和[未决事项](plans/business-migration/M3.4-BUSINESS-MIGRATION-PLAN.md#L509-L525)为参考，未批准的批次继续待命。
+历史[业务迁移计划第 7.3 节](plans/business-migration/M3.4-BUSINESS-MIGRATION-PLAN.md#L495-L505)和[未决事项](plans/business-migration/M3.4-BUSINESS-MIGRATION-PLAN.md#L509-L525)保留作规则参考；自 2026-12-31 按负责人批准的 SSR 优先混合上线顺序推进，不再将所有 CSR 页面重写作为首期准入条件。未批准的批次继续待命。
 
 ## 逐路由跟踪
 
@@ -61,7 +64,7 @@
 
 | 原站路由 | 旧别名 | 原组件 | 当前状态 | 新站依据或后续证据 |
 |---|---|---|---|---|
-| [`/index`](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/router/index.ts#L142) | `/registration-promotion`、`/returns` | [views/index.vue](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/views/index.vue) | 首屏已签收；剩余模块开发中 | [B2-01 签收页面](https://github.com/sumorang/medwish-nuxt-shop/blob/0104a2a08a7adf2a9f1e58c846c80e7217cc68fa/pages/index.vue) · [基准与证据](#基准与证据)；旧别名尚未专项签收。 |
+| [`/index`](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/router/index.ts#L142) | `/registration-promotion`、`/returns` | [views/index.vue](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/views/index.vue) | 首页全部模块已签收 | [B2-02 签收页面](https://github.com/sumorang/medwish-nuxt-shop/blob/cb966fa72d2028d4a004502961d3dd3edf7a02c0/pages/index.vue) · [基准与证据](#基准与证据)；旧别名暂保留 CSR。 |
 | [`/brand`](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/router/index.ts#L230) | — | [brand/index.vue](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/views/shop/adapt/brand/index.vue) | 未迁移 | — |
 | [`/solution`](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/router/index.ts#L240) | `/hospital-solution`、`/hospital-solution-stg-9`、`/hospital-solution-stg-9a` | [adapt/solution.vue](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/views/shop/adapt/solution.vue) | 未迁移 | — |
 | [`/city-partner`](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/router/index.ts#L484) | — | [static/cityPartner.vue](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/views/shop/static/cityPartner.vue) | 未迁移 | — |
