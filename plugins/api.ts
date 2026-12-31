@@ -1,4 +1,3 @@
-import type { H3Event } from 'h3'
 import type {
   ApiClient,
   ApiErrorKind,
@@ -42,12 +41,14 @@ const normalizeTimeoutError = (err: unknown): { kind: ApiErrorKind; message: str
  * - CSR：统一走相对路径 runtimeConfig.public.apiBase（/dev-api），由开发代理或 Nginx 剥离前缀后转发
  * - 所有请求上下文（Cookie / Token / Headers）均在单次请求内构建，禁止模块级缓存用户态，避免并发串号
  */
-export default defineNuxtPlugin(() => {
+export default defineNuxtPlugin((nuxtApp) => {
   const config = useRuntimeConfig()
   const publicApiBase = config.public.apiBase || API_PROXY_PREFIX
   const hybrid = config.public.hybridHandoffEnabled === true
+  // Capture only this Nuxt application's request event during setup. Async
+  // service chains may resume outside the composable context. No module state.
+  const requestEvent = import.meta.server ? nuxtApp.ssrContext?.event : undefined
 
-  // 同一 Nuxt 应用实例内 SSR 请求共享插件闭包，绝不把 event / cookie / token 存入闭包变量
   const request: ApiRequester = async <T = unknown>(
     url: string,
     method: HttpMethod,
@@ -85,11 +86,9 @@ export default defineNuxtPlugin(() => {
     headers.set('Content-Language', 'en_US')
     headers.set('Db-Language', 'en')
 
-    // 每次请求从当前上下文读取 Cookie / Authorization（仅透传，不保存到任何全局变量）
-    let event: H3Event | undefined
-    if (import.meta.server) {
-      event = useRequestEvent()
-      const reqHeaders = event?.node.req.headers
+    // Read credentials from the captured per-request event, never a later composable.
+    if (import.meta.server && !hybrid) {
+      const reqHeaders = requestEvent?.node.req.headers
       const cookie = toSingleHeader(reqHeaders?.cookie)
       const authorization = toSingleHeader(reqHeaders?.authorization)
       if (!hybrid && cookie) headers.set('Cookie', cookie)

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { setResponseStatus, setHeader } from 'h3'
-import { catalogOwns } from '~/config/catalog-routing.mjs'
+import { isLegacyImageSearch } from '~/config/catalog-routing.mjs'
 import { readLegacyToken } from '~/config/hybrid-handoff.mjs'
 import { DEFAULT_API_TIMEOUT_MS } from '~/config/api'
 import { catalogSpec, fetchCatalog, catalogFailure, catalogUserId, CATALOG_SSR_TIMEOUT_MS, CATALOG_PC_SIZES, CATALOG_SORTS, type CatalogNav, type CatalogResult } from '~/api/shop/catalog'
@@ -14,12 +14,11 @@ import type { CatalogPageSeo } from '~/types/catalog'
 import CatalogProductImage from '~/components/catalog/CatalogProductImage.vue'
 
 definePageMeta({
-  validate: (route) => {
-    const config = useRuntimeConfig()
-    const path = route.path.startsWith('/mx/') ? route.path.slice(3) : route.path
-    return config.public.catalogEnabled === true && config.public.hybridHandoffEnabled === true
-      && !Object.hasOwn(route.query, 'picSearchVal')
-      && catalogOwns(path + route.fullPath.slice(route.path.length), { catalogEnabled: true, catalogCategoryPaths: config.public.catalogCategoryPaths })
+  // Only /product?picSearchVal=picSearch remains on legacy CSR. A direct
+  // Nitro navigation to it is an error, not a catalogue result.
+  middleware: (to) => {
+    const target = to.fullPath.startsWith('/mx/') ? to.fullPath.slice(3) : to.fullPath
+    if (isLegacyImageSearch(target)) return createError({statusCode: 404, fatal: true})
   },
   seo: { title: 'Products' },
   shopLayout: { headWrap: true, headWrapObj: { headWrapPerch: true, backBtnShow: true, navStairShow: true } },

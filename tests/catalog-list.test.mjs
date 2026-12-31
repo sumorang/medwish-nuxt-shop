@@ -7,6 +7,9 @@ import { parseCatalogCategoryPaths } from '../config/catalog-routing.mjs'
 import { createHandoffManifest, legacyTarget, ssrDocumentFor } from '../config/hybrid-handoff.mjs'
 import { renderHybridNginx } from '../scripts/render-hybrid-nginx.mjs'
 import { httpRequest, startNitroServer } from './helpers/http.mjs'
+import { findChrome, launchBrowserSession, withHostProxy, captureSpaBaseline, assertSameDocumentSpa, getSettledHeadSnapshot } from './helpers/cdp-browser.mjs'
+import { assertHeadContract, normalizeBrowserSnapshot } from './helpers/head-contract.mjs'
+import { buildExpectedHead } from './helpers/head-fixtures.mjs'
 
 const categoryPaths = ['/medical-imaging','/medical-imaging/ultrasound-system','/absent-category']
 const options = {catalogEnabled:true,catalogCategoryPaths:categoryPaths}
@@ -78,7 +81,7 @@ test('HYBRID-04A production Nitro six-cell SSR, backend contracts, metadata, iso
   try{
     server=await startNitroServer({NUXT_MX_HOSTS:'mx.medwish.test',NUXT_API_INTERNAL_BASE:'http://127.0.0.1:'+mock.port,
       NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED:'true',NUXT_PUBLIC_CATALOG_ENABLED:'true',NUXT_PUBLIC_CATALOG_CATEGORY_PATHS:JSON.stringify(categoryPaths)})
-    const get=(p,hostname=host,ua=pc)=>httpRequest(server.port,p,{Host:hostname,'User-Agent':ua,Cookie:'shop_Admin-Token=secret-cookie',Authorization:'secret-auth'})
+    const get=(p,hostname=host,ua=pc,credential='A')=>httpRequest(server.port,p,{Host:hostname,'User-Agent':ua,Cookie:'shop_Admin-Token=secret-cookie-'+credential,Authorization:'secret-auth-'+credential})
     for(const [hostname,prefix,site] of [[host,'','main'],[host,'/mx','mx'],['mx.medwish.test','','mx']]){
       for(const [ua,size] of [[pc,12],[h5,20]]){
         const start=mock.calls.length
@@ -102,6 +105,13 @@ test('HYBRID-04A production Nitro six-cell SSR, backend contracts, metadata, iso
         assert.equal(calls.filter(x=>x.path==='/shop/pm/user/getInfo').length,0)
       }
     }
+    // Interleave the two sites with independent credentials. The async API
+    // client must retain its own context across awaits without leaking either.
+    const concurrent=await Promise.all(Array.from({length:8},(_,i)=>get(i%2?'/mx/medical-imaging/ultrasound-system':'/medical-imaging/ultrasound-system',host,pc,String(i))))
+    for(let i=0;i<concurrent.length;i++){
+      const r=concurrent[i];assert.equal(r.status,200);assert.match(visible(r.body),i%2?/MX ultrasound probe/:/Public ultrasound probe/);assert.doesNotMatch(r.body,/secret-cookie|secret-auth|PRIVATE-MEMBER-ROW/)
+    }
+    assert.ok(mock.calls.every(x=>!x.authorization&&!x.cookie))
     const search=await get('/product?pageFlag=search&searchVal=probe&sort=4&pageSize=24')
     assert.equal(search.status,200)
     const searchCall=mock.calls.filter(x=>x.path==='/shop/pm/product/list').at(-1).body
@@ -165,4 +175,90 @@ test('HYBRID-04A catalogue data contract, scope validation and anonymous filteri
   const busted=await lib.fetchCatalog({...api,post:async()=>{throw Error('fail')}},s,tree,controller.signal,500)
   assert.equal(busted.status,'error')
   assert.equal(busted.items.length,0)
+})
+
+// R1: test actual API plugin in SSR mode, not a stub implementation of its
+// request logic. A contextual composable must not be invoked after setup.
+test('HYBRID-04A-R1 SSR API plugin survives awaits and isolates event/headers across apps', async()=>{
+  const {build}=await import('esbuild')
+  const compiled=await build({entryPoints:['plugins/api.ts'],bundle:true,write:false,platform:'node',format:'esm',
+    define:{'import.meta.server':'true','import.meta.client':'false'}})
+  const old=new Map(['defineNuxtPlugin','useRuntimeConfig','useRequestEvent','$fetch'].map(k=>[k,Object.getOwnPropertyDescriptor(globalThis,k)]))
+  const calls=[]
+  let hybrid=false, inSetup=false
+  try{
+    globalThis.defineNuxtPlugin=fn=>fn
+    globalThis.useRuntimeConfig=()=>{assert.equal(inSetup,true);return {apiInternalBase:'http://127.0.0.1:1',public:{apiBase:'/dev-api',hybridHandoffEnabled:hybrid}}}
+    globalThis.useRequestEvent=()=>{throw Error('[nuxt] instance unavailable')}
+    globalThis.$fetch={raw:async(url,opts)=>{await Promise.resolve();calls.push({url,headers:Object.fromEntries(opts.headers),credentials:opts.credentials});return {_data:{code:200,data:[]},status:200}}}
+    const plugin=(await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].text).toString('base64'))).default
+    const make=(token,enabled)=>{hybrid=enabled;inSetup=true;try{return plugin({ssrContext:{event:{node:{req:{headers:{cookie:'session='+token,authorization:token}}}}}}).provide.api}finally{inSetup=false}}
+    const a=make('A',false),b=make('B',false),h=make('PRIVATE',true)
+    await Promise.resolve()
+    await Promise.all([a.get('/a'),b.get('/b'),h.post('/hybrid',{}, {headers:{Authorization:'forged',Cookie:'forged'}})])
+    await b.post('/b-second',{})
+    await a.get('/a-public',{withToken:false})
+    const byPath=Object.fromEntries(calls.map(c=>[c.url,c]))
+    for(const [path,token] of [['/a','A'],['/b','B'],['/b-second','B']]){
+      assert.equal(byPath[path].headers.cookie,'session='+token);assert.equal(byPath[path].headers.authorization,token)
+    }
+    assert.equal(byPath['/a-public'].headers.cookie,'session=A')
+    assert.equal(byPath['/a-public'].headers.authorization,undefined)
+    assert.equal(byPath['/hybrid'].headers.cookie,undefined)
+    assert.equal(byPath['/hybrid'].headers.authorization,undefined)
+    assert.equal(byPath['/hybrid'].credentials,'omit')
+  }finally{for(const [key,descriptor] of old){if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete globalThis[key]}}
+})
+
+test('HYBRID-04A-R1 runtime router has literal catalogue routes only; unknown URLs are unmatched in both modes',async()=>{
+  const {build}=await import('esbuild')
+  const compiled=await build({entryPoints:['config/catalog-router.ts'],bundle:true,write:false,platform:'node',format:'esm'})
+  const {resolveCatalogRouteRecords}=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].text).toString('base64'))
+  const {createRouter,createMemoryHistory}=await import('vue-router')
+  const component={}
+  const base=[{path:'/',name:'index',component},{path:'/mx',name:'mx-index',component,meta:{site:'mx'},alias:'/mx/index'},
+    {path:'/product',name:'product',component,meta:{seo:{title:'Products'}}},{path:'/mx/product',name:'mx-product',component,meta:{site:'mx'}},
+    {path:'/ssr-test',name:'ssr-test',component}]
+  for(const enabled of [false,true]){
+    const routes=resolveCatalogRouteRecords(base,{catalogEnabled:enabled,catalogCategoryPaths:categoryPaths})
+    const router=createRouter({history:createMemoryHistory(),routes})
+    for(const path of ['/','/mx','/mx/index','/ssr-test'])assert.equal(router.resolve(path).matched.length,1)
+    for(const prefix of ['', '/mx']){
+      for(const p of ['/product','/ce-product','/fda-product',...categoryPaths]){
+        const r=router.resolve(prefix+p)
+        assert.equal(r.matched.length,enabled?1:0,prefix+p)
+        if(enabled&&prefix)assert.equal(r.meta.site,'mx')
+      }
+    }
+    for(const path of ['/not-registered','/mx/ssr-test','/medical-imaging/ultrasound-system/probe-123','/mx/non-exist','/PRODUCT','/product/','/cart'])
+      assert.equal(router.resolve(path).matched.length,0,path)
+    assert.ok(router.getRoutes().every(r=>!r.path.includes(':pathMatch')&&!r.path.includes('(.*)')))
+  }
+  assert.throws(()=>resolveCatalogRouteRecords([...base,{path:'/medical-imaging',name:'existing',component}],options),/collision/)
+  assert.equal(base.length,5,'never mutate shared generated route records')
+})
+
+test('HYBRID-04A-R1 enabled catalogue to unmatched SPA 404 uses original head contract', {timeout:90000},async()=>{
+  const chrome=findChrome();assert.ok(chrome,'real Chrome/Edge required')
+  const mock=await startMock()
+  let server
+  try{
+    server=await startNitroServer({NUXT_MX_HOSTS:'mx.medwish.test',NUXT_API_INTERNAL_BASE:'http://127.0.0.1:'+mock.port,
+      NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED:'true',NUXT_PUBLIC_CATALOG_ENABLED:'true',NUXT_PUBLIC_CATALOG_CATEGORY_PATHS:JSON.stringify(categoryPaths)})
+    await withHostProxy(server.port,async proxy=>{
+      const browser=await launchBrowserSession(chrome)
+      try{
+        for(const [hostname,entry,target,site] of [[host,'/product','/non-exist-page-test','main'],[host,'/mx/product','/mx/ssr-test','mx'],['mx.medwish.test','/product','/mx/non-exist','mx']]){
+          await browser.navigate('http://'+hostname+entry)
+          await browser.waitOrThrow(()=>browser.evalInPage(`document.querySelector('#__nuxt')?.__vue_app__?.$nuxt?.isHydrating === false && !!document.querySelector('[data-testid="catalog-list"]')`),'catalogue hydration')
+          const baseline=await captureSpaBaseline(browser,proxy)
+          assert.equal(await browser.evalInPage(`document.querySelector('#__nuxt').__vue_app__.$nuxt.$router.resolve(${JSON.stringify(target)}).matched.length`),0,'unknown route matched a catalogue')
+          await browser.evalInPage(`(() => { void document.querySelector('#__nuxt').__vue_app__.$nuxt.$router.push(${JSON.stringify(target)}); return true })()`)
+          await browser.waitOrThrow(()=>browser.evalInPage(`location.pathname === ${JSON.stringify(target)} && document.title.startsWith('404 - Page Not Found')`),'original 404 head')
+          await assertSameDocumentSpa(browser,proxy,baseline,target)
+          assertHeadContract(normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser)),buildExpectedHead({host:hostname,path:target,siteCode:site,routeKind:'404',statusCode:404}),target)
+        }
+      }finally{await browser.close()}
+    })
+  }finally{await server?.stop();await mock.stop()}
 })
