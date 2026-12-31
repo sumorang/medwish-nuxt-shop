@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
 import test from 'node:test'
 import { classifyHybridRequest, hybridPaths } from '../config/hybrid-routing.mjs'
 import { parseCatalogCategoryPaths } from '../config/catalog-routing.mjs'
@@ -261,4 +264,87 @@ test('HYBRID-04A-R1 enabled catalogue to unmatched SPA 404 uses original head co
       }finally{await browser.close()}
     })
   }finally{await server?.stop();await mock.stop()}
+})
+
+test('HYBRID-04A-R2 catalogue image recovers pre-hydration failures and keeps current source identity',async()=>{
+  // Compile and mount the actual SFC with Vue's renderer. The renderer models
+  // the browser's already-completed image state, without firing an error event.
+  // Real SSR/browser timing is independently checked by the QA 404 probe.
+  const require=createRequire(import.meta.url)
+  const vue=require('vue'),compiler=require('@vue/compiler-sfc'),esbuild=require('esbuild')
+  const filename=resolve('components/catalog/CatalogProductImage.vue')
+  const {descriptor,errors}=compiler.parse(readFileSync(filename,'utf8'),{filename})
+  assert.deepEqual(errors,[])
+  const compiled=compiler.compileScript(descriptor,{id:'catalog-image-r2',inlineTemplate:true})
+  const built=await esbuild.build({stdin:{contents:compiled.content,resolveDir:process.cwd(),loader:'ts',sourcefile:filename+'.ts'},
+    bundle:true,write:false,platform:'node',format:'cjs',external:['vue'],alias:{'~':process.cwd()},loader:{'.jpg':'dataurl'}})
+  const module={exports:{}}
+  new Function('require','module','exports',built.outputFiles[0].text)(require,module,module.exports)
+  const Component=module.exports.default
+  const fallback='data:image/jpeg;base64,'+readFileSync(resolve('assets/images/layout/productImg.jpg')).toString('base64')
+
+  // Real HTML elements are not proxied by Vue; model that same identity.
+  const element=tag=>vue.markRaw({tag,parent:null,children:[],props:{},dataset:{},listeners:{},complete:false,naturalWidth:0,sourceWrites:[]})
+  const remove=node=>{if(node.parent){const a=node.parent.children;a.splice(a.indexOf(node),1);node.parent=null}}
+  const renderer=vue.createRenderer({
+    createElement:element,createText:()=>element('#text'),createComment:()=>element('#comment'),setText(){},setElementText(){},
+    insert(node,parent,anchor){remove(node);node.parent=parent;const i=anchor?parent.children.indexOf(anchor):-1;if(i<0)parent.children.push(node);else parent.children.splice(i,0,node)},
+    remove,parentNode:node=>node.parent,nextSibling:node=>node.parent?.children[node.parent.children.indexOf(node)+1]||null,
+    patchProp(node,key,previous,value){
+      if(key==='onError'){node.listeners.error=value;return}
+      node.props[key]=value
+      if(key==='data-source')node.dataset.source=value
+      if(key==='src'){
+        node.sourceWrites.push(value)
+        node.complete=!String(value).includes('pending')
+        node.naturalWidth=node.complete&&!String(value).includes('broken')?300:0
+      }
+    }
+  })
+  function mount(initial){
+    const root=element('root'),source=vue.ref(initial)
+    const app=renderer.createApp({render:()=>vue.h(Component,{src:source.value,alt:'Product image'})})
+    app.mount(root)
+    return {app,source,img:()=>root.children.find(node=>node.tag==='img')}
+  }
+  const instance=mount('/mock/broken-before-mount.jpg')
+  try{
+    await vue.nextTick()
+    const broken=instance.img()
+    assert.equal(broken.props.src,fallback,'completed 404 before listener must use the real fallback without an error event')
+    assert.equal(broken.dataset.source,'/mock/broken-before-mount.jpg')
+    assert.equal(broken.props.alt,'Product image')
+    assert.equal(broken.props.loading,'lazy')
+    const lateError=broken.listeners.error
+    instance.source.value='/mock/healthy.jpg';await vue.nextTick()
+    const healthy=instance.img()
+    assert.notEqual(healthy,broken,'different source must replace the keyed image')
+    assert.equal(healthy.props.src,'/mock/healthy.jpg')
+    lateError({currentTarget:broken});await vue.nextTick()
+    assert.equal(healthy.props.src,'/mock/healthy.jpg','late error must not hide the replacement')
+
+    instance.source.value='/mock/pending.jpg';await vue.nextTick()
+    const pending=instance.img()
+    assert.equal(pending.complete,false)
+    assert.equal(pending.props.src,'/mock/pending.jpg','unloaded lazy image is not broken')
+    pending.complete=true;pending.naturalWidth=0
+    pending.listeners.error({currentTarget:pending});await vue.nextTick()
+    assert.equal(pending.props.src,fallback,'normal post-mount error still recovers')
+    const writes=pending.sourceWrites.length
+    pending.complete=true;pending.naturalWidth=0
+    pending.listeners.error({currentTarget:pending});await vue.nextTick()
+    assert.equal(pending.sourceWrites.length,writes,'fallback error must not cause repeated source writes')
+
+    instance.source.value='/mock/broken-cached.jpg';await vue.nextTick()
+    assert.equal(instance.img().props.src,fallback,'replacement already complete with zero width must recover')
+    instance.source.value='/mock/healthy-again.jpg';await vue.nextTick()
+    assert.equal(instance.img().props.src,'/mock/healthy-again.jpg')
+    instance.source.value='';await vue.nextTick()
+    assert.equal(instance.img().props.src,fallback,'missing source retains existing fallback')
+  }finally{instance.app.unmount()}
+  for(const src of ['/mock/healthy-initial.jpg','/mock/pending-initial.jpg']){
+    const control=mount(src)
+    try{await vue.nextTick();assert.equal(control.img().props.src,src,'valid/pending initial image must not be replaced')}
+    finally{control.app.unmount()}
+  }
 })
