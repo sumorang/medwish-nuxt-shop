@@ -1,5 +1,6 @@
 import type { ApiClient, ApiRequestConfig } from '~/types/api'
 import type { HomeBannerDevice } from '~/types/home'
+import { createApiDeadline, DEFAULT_API_TIMEOUT_MS } from '../../config/api'
 
 type RecordValue = Record<string, unknown>
 export type HomeSiteId = 0 | 1
@@ -14,7 +15,7 @@ export interface HomeBrand { id: string; name: string; image: string }
 export interface HomeNews { id: string; title: string; image: string; langCode: string; webUrl: string }
 export interface HomeCertificate { id: string; image: string; url: string }
 export interface HomePage<T> { items: T[]; total: number }
-export const HOME_CONTENT_TIMEOUT_MS = 5000
+export const HOME_CONTENT_TIMEOUT_MS = DEFAULT_API_TIMEOUT_MS
 export const HOME_CONTENT_API = {
   activity: '/shop/pm/activity/list/productList',
   solution: '/shop/pm/hospitalSolution/list',
@@ -64,7 +65,7 @@ const products = (value: unknown): HomeProduct[] => list(value).flatMap(raw => {
 const option = (signal: AbortSignal, withToken: boolean): ApiRequestConfig => ({
   withToken, timeout: HOME_CONTENT_TIMEOUT_MS,
   // ofetch skips its own timeout when a caller supplies a signal. Compose both deadlines.
-  fetchOptions: { retry: 0, signal: AbortSignal.any([signal, AbortSignal.timeout(HOME_CONTENT_TIMEOUT_MS)]) },
+  fetchOptions: { retry: 0, signal: createApiDeadline(HOME_CONTENT_TIMEOUT_MS, signal) },
 })
 type Api = Pick<ApiClient, 'get' | 'post'>
 

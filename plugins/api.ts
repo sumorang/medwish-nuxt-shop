@@ -7,9 +7,9 @@ import type {
   HttpMethod
 } from '~/types/api'
 import { ApiError } from '~/types/api'
+import { createApiDeadline, DEFAULT_API_TIMEOUT_MS } from '~/config/api'
 
 const TOKEN_COOKIE_NAME = 'shop_Admin-Token'
-const DEFAULT_TIMEOUT_MS = 30000
 const API_PROXY_PREFIX = '/dev-api'
 
 const hasOwn = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(obj, key)
@@ -59,7 +59,7 @@ export default defineNuxtPlugin(() => {
       checkBusinessCode = true,
       headers: customHeaders,
       fetchOptions,
-      timeout = Number(config.public.apiTimeout) || DEFAULT_TIMEOUT_MS
+      timeout = Number(config.public.apiTimeout) || DEFAULT_API_TIMEOUT_MS
     } = options
 
     if (!url.startsWith('/') || url.startsWith('//')) {
@@ -132,6 +132,8 @@ export default defineNuxtPlugin(() => {
     try {
       const res = await $fetch.raw<unknown>(url, {
         ...fetchOptions,
+        // A caller-provided signal must not disable the timeout in ofetch.
+        signal: createApiDeadline(timeout, fetchOptions?.signal),
         baseURL,
         method,
         query: Object.keys(mergedQuery).length > 0 ? mergedQuery : undefined,

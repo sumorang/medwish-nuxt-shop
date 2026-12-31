@@ -190,7 +190,7 @@ PORT=3000 node .output/server/index.mjs
 |---|---|---|---|
 | `NUXT_API_INTERNAL_BASE` | `http://43.130.53.83:8080` | **仅服务端私有** | Java 后端源地址，映射到 `runtimeConfig.apiInternalBase`，供 SSR 直连与 dev 代理使用，绝不暴露到浏览器 |
 | `NUXT_PUBLIC_API_BASE` | `/dev-api` | 客户端公开 | 浏览器请求前缀，固定为 `/dev-api`（配置校验强制约束），映射到 `runtimeConfig.public.apiBase` |
-| `NUXT_PUBLIC_API_TIMEOUT` | `30000` | 客户端公开 | 默认请求超时时间（毫秒），可在单次请求 `options.timeout` 覆盖 |
+| `NUXT_PUBLIC_API_TIMEOUT` | `60000` | 客户端公开 | 默认请求超时时间（毫秒），可在单次请求 `options.timeout` 覆盖；首页 SSR 轮播及顶部广告仍保留独立的 2800ms 渲染预算 |
 | `NUXT_PUBLIC_SITE_ORIGIN` | `https://www.medwish.com` | 客户端公开 | 站点正式域名（Canonical 等用途） |
 | `NUXT_PUBLIC_SITE_ENV` | `dev`（dev）/ `prod`（build） | 客户端公开 | **首选**站点环境变量（`prod` / `staging` / `dev`），启动 Nitro 时读取并同步至客户端；兼容别名 `NUXT_SITE_ENV`（同时设置时 `NUXT_PUBLIC_SITE_ENV` 优先） |
 | `NUXT_PUBLIC_MX_ALLOWED_HOSTS` / `NUXT_MX_HOSTS` | 空 | 客户端公开 | MX 独立域名精确 Host 白名单（禁止通配符与 URL），启动 Nitro 时读取，SSR 经 `useState('mx-allowed-hosts')` 下发客户端 |

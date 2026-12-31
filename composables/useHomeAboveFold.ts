@@ -4,6 +4,7 @@ import type { SiteCode } from '~/types'
 import type { ApiClient } from '~/types/api'
 import type { HomeAboveFoldData, HomeBannerDevice } from '~/types/home'
 import { fetchHomeAboveFold, HOME_ABOVE_FOLD_TIMEOUT_MS } from '~/api/shop/home'
+import { DEFAULT_API_TIMEOUT_MS } from '~/config/api'
 import { useSite } from '~/composables/useSite'
 import { useDevice } from '~/composables/useDevice'
 
@@ -50,7 +51,7 @@ export const selectScopedHomeAboveFold = (
  *   1. 读取侧（aboveFold computed）强校验 siteCode / siteId / device，不匹配立即返回当前目标安全降级；
  *   2. 请求侧取消在途旧请求；若旧请求仍迟到结束，绝不向错误归属的键写入其他站点的数据。
  */
-export function useHomeAboveFold(timeoutMs = HOME_ABOVE_FOLD_TIMEOUT_MS) {
+export function useHomeAboveFold(timeoutMs = import.meta.server ? HOME_ABOVE_FOLD_TIMEOUT_MS : DEFAULT_API_TIMEOUT_MS) {
   const nuxtApp = useNuxtApp()
   const { site } = useSite()
   const { isPc } = useDevice()

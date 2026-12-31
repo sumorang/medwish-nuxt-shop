@@ -13,6 +13,7 @@ const compile = async path => {
   return import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64'))
 }
 const apiModule = await compile('api/shop/home-content.ts')
+const { DEFAULT_API_TIMEOUT_MS, createApiDeadline } = await compile('config/api.ts')
 const { createHomeContentGeneration } = await compile('utils/home-content-generation.ts')
 const {
   fetchHomeActivity, fetchHomeBrands, fetchHomeSolutions, fetchHomeRecommendations, fetchHomeNews, fetchHomeCertificates,
@@ -66,7 +67,9 @@ test('B2-02 old site API contract, site distinctions and read-only price values'
     ['POST','/shop/pm/article/list',{pageNum:1,pageSize:6,articleType:'2'}],
     ['GET','/system/dict/data/type/index_join',null],
   ])
-  assert.ok(calls.every(c => c.config.fetchOptions.retry === 0 && c.config.fetchOptions.signal instanceof AbortSignal && !c.config.fetchOptions.signal.aborted && c.config.timeout === 5000))
+  assert.equal(DEFAULT_API_TIMEOUT_MS, 60000)
+  assert.equal(apiModule.HOME_CONTENT_TIMEOUT_MS, DEFAULT_API_TIMEOUT_MS)
+  assert.ok(calls.every(c => c.config.fetchOptions.retry === 0 && c.config.fetchOptions.signal instanceof AbortSignal && !c.config.fetchOptions.signal.aborted && c.config.timeout === DEFAULT_API_TIMEOUT_MS))
   assert.equal(calls[0].config.withToken,true)
   assert.equal((await fetchHomeRecommendations(api, main, 2, signal, 20)).items.length, 20)
   assert.deepEqual(calls.at(-1).body,{pageNum:2,pageSize:20,userId:'',exNation:'0'})
@@ -101,7 +104,15 @@ const listen = async (handler, port = 0) => {
   await new Promise((resolve,reject) => {server.once('error',reject);server.listen(port,'127.0.0.1',resolve)})
   return { server, port:server.address().port, close:()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve)}) }
 }
-test('B2-02-R1 actual ofetch deadline closes a hung request, preserves siblings, and honors caller cancellation', {timeout:15000}, async () => {
+test('B2-02 actual ofetch 60s deadline closes a hung request, preserves siblings, and honors caller cancellation (scaled deadline)', {timeout:15000}, async (t) => {
+  // Observe the actual configured deadline, then shorten only that timer for the
+  // real socket-abort regression so the default suite does not wait a full minute.
+  const nativeTimeout = AbortSignal.timeout.bind(AbortSignal)
+  const observedDeadlines = []
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    observedDeadlines.push(ms)
+    return nativeTimeout(ms === 60000 ? 1500 : ms)
+  })
   const hits = []
   const closed = new Set()
   const mock = await listen((req,res) => {
@@ -122,10 +133,11 @@ test('B2-02-R1 actual ofetch deadline closes a hung request, preserves siblings,
     timer=setTimeout(()=>caller.abort(),150)
     assert.equal((await fetchHomeActivity(api,scope,2,parent.signal)).title,'Sibling')
     await cancelled
-    assert.ok(performance.now()-started < 2000,'caller abort must not wait for 5s deadline')
+    assert.ok(performance.now()-started < 1200,'caller abort must not wait for the scaled deadline')
     await hung
     const elapsed=performance.now()-started
-    assert.ok(elapsed>=4700&&elapsed<7500,'deadline elapsed: '+elapsed)
+    assert.ok(elapsed>=1300&&elapsed<4500,'scaled deadline elapsed: '+elapsed)
+    assert.ok(observedDeadlines.filter(ms=>ms===60000).length >= 3,'configured deadline must be 60000ms')
     assert.equal(parent.signal.aborted,false,'one request deadline must not abort the section generation')
     // The transport should see both formerly open connections close.
     const closeDeadline=performance.now()+2000
@@ -133,6 +145,28 @@ test('B2-02-R1 actual ofetch deadline closes a hung request, preserves siblings,
     assert.ok(closed.has('1')&&closed.has('3'),'hung and cancelled sockets must close')
     assert.deepEqual(hits.sort(),['1','2','3'],'no retry or duplicate request')
   } finally { clearTimeout(timer); parent.abort(); caller.abort(); await mock.close() }
+})
+
+test('B2-02 recommendation response after 5s still succeeds under the 60s request deadline', {timeout:15000}, async () => {
+  const hits = []
+  const mock = await listen((req,res) => {
+    hits.push(req.url)
+    res.writeHead(200,{'Content-Type':'application/json'})
+    res.flushHeaders()
+    const timer=setTimeout(()=>res.end(JSON.stringify({code:200,total:1,rows:[product(7,'Slow recommendation')]})),5300)
+    res.on('close',()=>clearTimeout(timer))
+  })
+  const api = { post:(path,body,config) => $fetch(path,{baseURL:'http://127.0.0.1:'+mock.port,method:'POST',body,timeout:config.timeout,...config.fetchOptions,signal:createApiDeadline(config.timeout,config.fetchOptions.signal)}) }
+  const parent = new AbortController()
+  try {
+    const started=performance.now()
+    const result=await fetchHomeRecommendations(api,{siteId:0,device:'pc'},1,parent.signal)
+    assert.ok(performance.now()-started>=5000)
+    assert.equal(result.total,1)
+    assert.equal(result.items[0].name,'Slow recommendation product 7')
+    assert.equal(parent.signal.aborted,false)
+    assert.deepEqual(hits,['/shop/pm/product/list'])
+  } finally { parent.abort(); await mock.close() }
 })
 
 const startMock = async () => {

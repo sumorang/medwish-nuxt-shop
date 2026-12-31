@@ -780,6 +780,7 @@ test('B2-01 首页首屏与接口接入：严格 DOM/文案校验、切换隔离
       get: (_url, opts = {}) => new Promise((resolveReq, rejectReq) => {
         const entry = {
           query: opts.query || {},
+          timeout: opts.timeout,
           signal: opts.signal,
           aborted: false,
           resolve: (data) => resolveReq({ code: 200, data }),
@@ -862,6 +863,7 @@ test('B2-01 首页首屏与接口接入：严格 DOM/文案校验、切换隔离
     const state = useHomeAboveFold()
     // 1) 初始 Main PC 两请求发出并完成
     assert.equal(pendingQueue.length, 2)
+    assert.ok(pendingQueue.slice(0, 2).every(entry => entry.timeout === 60000), 'client banner requests use the global 60s deadline')
     pendingQueue[0].resolve([{ id: 'm1', imgUrl: '/main-pc.svg', url: '/about-medwish' }])
     pendingQueue[1].resolve([{ id: 'ma1', imgUrl: '/main-pc-ad.svg', url: '/contact-us' }])
     await new Promise((r) => setTimeout(r, 10))
@@ -1221,7 +1223,7 @@ test('B2-01 首页首屏与接口接入：严格 DOM/文案校验、切换隔离
     assert.ok(recTags.some((t) => t.tag === 'img' && t.attrs['data-testid'] === 'home-hero-first-img'))
   })
 
-  await t.test('慢响应超时预算：后端超过 2800ms 预算时可取消并优雅降级（不拖满 30s）', async (st) => {
+  await t.test('慢响应超时预算：后端超过 2800ms 预算时可取消并优雅降级（不拖满全局 60s）', async (st) => {
     mockApi.setMode('slow')
     const start = Date.now()
     const res = await httpRequest(server.port, '/', { host: 'www.medwish.com', 'user-agent': PC_UA })

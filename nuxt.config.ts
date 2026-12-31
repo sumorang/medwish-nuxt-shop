@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path'
 import type { ProxyOptions } from 'vite'
 import type { SiteEnvironment } from './types'
 import { DEFAULT_CANONICAL_ORIGIN } from './config/sites'
+import { DEFAULT_API_TIMEOUT_MS } from './config/api'
 import { assertMxHostConfig, normalizeSiteEnvironment, parseMxHosts } from './utils/site'
 import { assertLegacyMxPagesRemoved, assertResolvedMxRoutes, cloneMxRoutes } from './config/mx-routes'
 
@@ -65,7 +66,7 @@ export default defineNuxtConfig({
       // 客户端公开：API 代理前缀（固定 /dev-api，开发由 devProxy、测试/生产由 Nginx 转发并剥离前缀）
       apiBase: publicApiBase,
       // 客户端请求默认超时时间（毫秒）
-      apiTimeout: 30000,
+      apiTimeout: DEFAULT_API_TIMEOUT_MS,
       // 站点正式域名（Canonical 唯一 Origin 来源，不信任请求 Host）
       siteOrigin,
       // Host 白名单环境（prod / staging / dev，SSR 与客户端 SPA 路由切换共用同一来源）
