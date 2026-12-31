@@ -8,6 +8,7 @@ import type {
 } from '~/types/api'
 import { ApiError } from '~/types/api'
 import { createApiDeadline, DEFAULT_API_TIMEOUT_MS } from '~/config/api'
+import { readLegacyToken } from '~/config/hybrid-handoff.mjs'
 
 const TOKEN_COOKIE_NAME = 'shop_Admin-Token'
 const API_PROXY_PREFIX = '/dev-api'
@@ -44,6 +45,7 @@ const normalizeTimeoutError = (err: unknown): { kind: ApiErrorKind; message: str
 export default defineNuxtPlugin(() => {
   const config = useRuntimeConfig()
   const publicApiBase = config.public.apiBase || API_PROXY_PREFIX
+  const hybrid = config.public.hybridHandoffEnabled === true
 
   // 同一 Nuxt 应用实例内 SSR 请求共享插件闭包，绝不把 event / cookie / token 存入闭包变量
   const request: ApiRequester = async <T = unknown>(
@@ -90,13 +92,13 @@ export default defineNuxtPlugin(() => {
       const reqHeaders = event?.node.req.headers
       const cookie = toSingleHeader(reqHeaders?.cookie)
       const authorization = toSingleHeader(reqHeaders?.authorization)
-      if (cookie) headers.set('Cookie', cookie)
-      if (withToken && authorization) headers.set('Authorization', authorization)
+      if (!hybrid && cookie) headers.set('Cookie', cookie)
+      if (!hybrid && withToken && authorization) headers.set('Authorization', authorization)
     }
 
     if (withToken) {
       let token = ''
-      if (import.meta.client) {
+      if (!hybrid && import.meta.client) {
         // 过渡期兼容旧站 sessionStorage；后续 user store Cookie 化完成后统一从 Cookie 读取
         const rawToken = sessionStorage.getItem(TOKEN_COOKIE_NAME)
         if (rawToken) {
@@ -107,7 +109,7 @@ export default defineNuxtPlugin(() => {
           }
         }
       }
-      if (!token) {
+      if (!hybrid && !token) {
         const cookieToken = documentCookieValue(TOKEN_COOKIE_NAME)
         if (cookieToken) token = cookieToken
       }
@@ -123,6 +125,16 @@ export default defineNuxtPlugin(() => {
     }
 
     // 开发代理 / Nginx 统一将 /dev-api/xxx 剥离为 /xxx，因此 CSR 拼上 /dev-api，SSR 直连 Java 根路径
+    if (hybrid) {
+      headers.delete('Authorization')
+      headers.delete('Cookie')
+      if (import.meta.client && withToken) {
+        try {
+          const token = readLegacyToken(window.localStorage)
+          if (token) headers.set('Authorization', token)
+        } catch { /* storage blocked */ }
+      }
+    }
     const baseURL = import.meta.server
       ? String(config.apiInternalBase || '').replace(/\/+$/, '')
       : publicApiBase.replace(/\/+$/, '')
@@ -140,7 +152,7 @@ export default defineNuxtPlugin(() => {
         body: data as BodyInit | Record<string, unknown> | null | undefined,
         headers,
         timeout,
-        credentials: fetchOptions?.credentials ?? (import.meta.client ? 'same-origin' : undefined),
+        credentials: hybrid && (import.meta.server || !withToken) ? 'omit' : (fetchOptions?.credentials ?? (import.meta.client ? 'same-origin' : undefined)),
         onRequestError({ error }) {
           throw new ApiError({
             ...normalizeTimeoutError(error),

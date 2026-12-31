@@ -2,9 +2,10 @@
 // route contract as the Node gateway. Never replace the real staging config
 // with this: its upstreams represent separate local adapters, not production.
 import { pathToFileURL } from 'node:url'
-import { DEFAULT_OWNER, HYBRID_RULES, MAIN_HOSTS, PRESERVED_OWNERS, TEST_MX_HOST, UNSAFE_PATH_PATTERNS } from '../config/hybrid-routing.mjs'
+import { DEFAULT_OWNER, HYBRID_RULES, MAIN_HOSTS, PRESERVED_OWNERS, SSR_LOGICAL_PATHS, TEST_MX_HOST, UNSAFE_PATH_PATTERNS } from '../config/hybrid-routing.mjs'
 
 export const DEFAULT_PORTS = Object.freeze({ gateway: 14200, nuxt: 14201, legacy_main: 14202, legacy_mx: 14203, dev_api: 14204, prod_api: 14205, admin: 14206, supplier: 14207 })
+import { createHandoffManifest } from '../config/hybrid-handoff.mjs'
 const ownerUpstreams = {
   'nuxt-page': 'nuxt', 'nuxt-asset': 'nuxt', 'nuxt-robots': 'nuxt', 'nitro-health': 'nuxt',
   'legacy-main-page': 'legacy_main', 'legacy-main-asset': 'legacy_main',
@@ -17,7 +18,7 @@ function mapBlock(input, output, defaultValue, lines) {
   return [`    map ${input} $${output} {`, `        default ${defaultValue};`, ...lines, '    }'].join('\n')
 }
 
-export function renderHybridNginx({ ports = DEFAULT_PORTS, ssrEnabled = true, testMxHost = false } = {}) {
+export function renderHybridNginx({ ports = DEFAULT_PORTS, ssrEnabled = true, testMxHost = false, handoffEnabled = false } = {}) {
   const p = { ...DEFAULT_PORTS, ...ports }
   if (Object.keys(p).some(k => !(k in DEFAULT_PORTS)) || Object.values(p).some(n => !Number.isInteger(n) || n < 1024 || n > 65535) || new Set(Object.values(p)).size !== Object.keys(p).length) throw new Error('Distinct non-privileged loopback ports required')
   const mapRules = HYBRID_RULES.map(r => regexLine(r.pattern, r.owner, r.ignoreCase))
@@ -62,6 +63,11 @@ export function renderHybridNginx({ ports = DEFAULT_PORTS, ssrEnabled = true, te
     '        if ($hybrid_owner = missing) { return 404; }',
     '        if ($hybrid_owner = reserved) { return 503; }',
     '        if ($hybrid_owner = redirect-mx) { return 308 /mx/$is_args$args; }',
+    '        location = /__hybrid/manifest {',
+    '            default_type application/json;',
+    `            if ($hybrid_host_site = mx) { return 200 '${JSON.stringify(createHandoffManifest(SSR_LOGICAL_PATHS, false))}'; }`,
+    `            return 200 '${JSON.stringify(createHandoffManifest(SSR_LOGICAL_PATHS, ssrEnabled && handoffEnabled))}';`,
+    '        }',
     '        location / { proxy_pass http://$hybrid_upstream$hybrid_target; }',
     '    }', '}', '',
   ]
@@ -70,6 +76,6 @@ export function renderHybridNginx({ ports = DEFAULT_PORTS, ssrEnabled = true, te
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2)
-  if (args.some(a => !['--rollback', '--test-mx'].includes(a))) throw new Error('Usage: node scripts/render-hybrid-nginx.mjs [--rollback] [--test-mx]')
-  process.stdout.write(renderHybridNginx({ ssrEnabled: !args.includes('--rollback'), testMxHost: args.includes('--test-mx') }))
+  if (args.some(a => !['--rollback', '--test-mx', '--handoff'].includes(a))) throw new Error('Usage: node scripts/render-hybrid-nginx.mjs [--rollback] [--test-mx] [--handoff]')
+  process.stdout.write(renderHybridNginx({ ssrEnabled: !args.includes('--rollback'), testMxHost: args.includes('--test-mx'), handoffEnabled: args.includes('--handoff') }))
 }

@@ -11,6 +11,7 @@ withDefaults(
 
 const { goBack } = useShopNavigation()
 const { notifyDeferred } = useShopDeferred()
+const config = useRuntimeConfig()
 </script>
 
 <template>
@@ -30,7 +31,7 @@ const { notifyDeferred } = useShopDeferred()
         type="button"
         class="nav-right"
         aria-label="Search"
-        @click="notifyDeferred('search')"
+        @click="notifyDeferred('search', config.public.hybridHandoffEnabled ? { path: '/search' } : undefined)"
       >
         <img src="~/assets/images/layout/wrap/icon_search@2x.png" alt="" />
       </button>

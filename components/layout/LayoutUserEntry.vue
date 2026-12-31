@@ -3,6 +3,7 @@ import googleIcon from '~/assets/images/layout/wrap/Login_icon_google@2x.png'
 import facebookIcon from '~/assets/images/layout/wrap/Login_icon_facebook@2x.png'
 
 const { notifyDeferred } = useShopDeferred()
+const config = useRuntimeConfig()
 
 const socialItems = [
   { key: 'google', label: 'Google', image: googleIcon },
@@ -20,7 +21,7 @@ const socialItems = [
     </template>
     <div class="auth-panel">
       <button type="button" class="auth-btn primary" data-testid="user-login-btn" @click="notifyDeferred('auth')">Login</button>
-      <button type="button" class="auth-btn outline" @click="notifyDeferred('auth')">Register</button>
+      <button type="button" class="auth-btn outline" @click="notifyDeferred('auth', config.public.hybridHandoffEnabled ? { path: '/profiles-add' } : undefined)">Register</button>
       <div class="divider">Or</div>
       <div class="social-row">
         <button

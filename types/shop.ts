@@ -49,6 +49,8 @@ export type DeferredFeatureKey =
 export interface ShopRouteTarget {
   path: string
   query?: Record<string, string>
+  /** Exact encoded query/hash for backend-provided link targets at a document handoff. */
+  rawSuffix?: string
 }
 
 export interface ShopDeferredPayload {

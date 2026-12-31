@@ -124,7 +124,7 @@ const handleBannerClick = (item: HomeBannerItem) => {
   if (resolved.kind === 'none') return
   if (resolved.kind === 'deferred') {
     void navigateOrDefer(
-      { path: resolved.path, ...(resolved.query ? { query: resolved.query } : {}) },
+      { path: resolved.path, ...(resolved.query ? { query: resolved.query } : {}), ...(resolved.rawSuffix ? { rawSuffix: resolved.rawSuffix } : {}) },
       resolved.feature
     )
     return

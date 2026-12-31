@@ -5,7 +5,8 @@ import fs from 'node:fs'
 import { realpath, stat, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { classifyHybridRequest } from '../config/hybrid-routing.mjs'
+import { classifyHybridRequest, SSR_LOGICAL_PATHS } from '../config/hybrid-routing.mjs'
+import { createHandoffManifest } from '../config/hybrid-handoff.mjs'
 
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
@@ -126,6 +127,10 @@ export async function createHybridGateway(config = {}) {
       if (d.owner === 'local') {
         if (d.location) res.setHeader('location', d.location)
         return fail(res, d.status, d.reason)
+      }
+      if (d.owner === 'hybrid-manifest') {
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        return res.end(JSON.stringify(createHandoffManifest(SSR_LOGICAL_PATHS, enabled && config.handoffEnabled === true && d.site !== 'mx')))
       }
       if (d.owner.startsWith('legacy-')) return await serveLegacy(req, res, d, roots[d.site])
       const origin = d.owner.startsWith('nuxt-') || d.owner === 'nitro-health' ? origins.nuxt : origins[d.owner]

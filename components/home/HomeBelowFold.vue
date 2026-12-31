@@ -167,7 +167,7 @@ function openProduct(product: HomeProduct) {
       ? store.navTreeObjId[product.productTypes]?.crumbsArr ?? []
       : []
     const parts = [...chain.map(id => store.navTreeObjId[String(id)]?.langCode ?? ''), product.langCode].map(slugifyCategoryLabel).filter(Boolean)
-    if (parts.length) return go('/' + parts.join('/'))
+    if (parts.length) return navigateOrDefer({ path: '/' + parts.join('/') }, 'category', true)
   }
   return go('/product-detail', { id: product.id })
 }
@@ -183,11 +183,11 @@ function followLink(url: string) {
   })
   if (resolved.kind === 'external') openExternal(resolved.href)
   else if (resolved.kind === 'internal') void navigateTo(resolved.to)
-  else if (resolved.kind === 'deferred') void go(resolved.path, resolved.query, resolved.feature)
+  else if (resolved.kind === 'deferred') void navigateOrDefer({ path: resolved.path, query: resolved.query, rawSuffix: resolved.rawSuffix }, resolved.feature)
 }
 function openNews(article: HomeNews) {
   if (article.webUrl) return followLink(article.webUrl)
-  if (article.langCode) return go('/blog/' + slugifyCategoryLabel(article.langCode), undefined, 'article')
+  if (article.langCode) return navigateOrDefer({ path: '/blog/' + slugifyCategoryLabel(article.langCode) }, 'article', true)
   return go('/blog-detail', { id: article.id }, 'article')
 }
 // Supplier portal is a distinct existing application rather than an unmigrated shop route.

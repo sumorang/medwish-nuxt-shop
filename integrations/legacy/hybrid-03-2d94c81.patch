@@ -1,0 +1,554 @@
+diff --git a/index.html b/index.html
+index 19a1bb0..05b15a9 100644
+--- a/index.html
++++ b/index.html
+@@ -31,16 +31,8 @@
+         navigator.serviceWorker.register('/sw.js')
+           .then(reg => {
+             console.log('Service Worker registered!', reg);
+-            // 新版 Service Worker 安装完成后自动刷新页面，避免旧缓存
+-            reg.addEventListener('updatefound', () => {
+-              const newWorker = reg.installing;
+-              newWorker.addEventListener('statechange', () => {
+-                if (newWorker.state === 'activated') {
+-                  console.log('New Service Worker activated, reloading for fresh content.');
+-                  window.location.reload();
+-                }
+-              });
+-            });
++            // Let the browser activate the updated worker without reloading transactions.
++
+           })
+           .catch(err => console.error('Service Worker registration failed:', err));
+       }
+diff --git a/public/sw.js b/public/sw.js
+index cc92de6..e13cc6c 100644
+--- a/public/sw.js
++++ b/public/sw.js
+@@ -1,87 +1,35 @@
+-const CACHE_NAME = 'medwish-pwa-cache-v260731';
+-
+-// 需要预缓存的关键资源（安装时即缓存）
+-const urlsToCache = [
+-  '/',
+-  '/index.html'
+-];
+-
+-// 需要缓存的静态资源匹配规则（同源）
+-const STATIC_ASSET_PATTERNS = [
+-  /\.(?:js|css|png|jpg|jpeg|gif|svg|webp|ico|woff|woff2|ttf|otf|eot|json|mp3|mp4|webm|ogg)(\?.*)?$/i
+-];
+-
+-// 判断请求是否为需要缓存的静态资源
+-function isStaticAsset(request) {
+-  const { pathname } = new URL(request.url);
+-  return request.method === 'GET' && STATIC_ASSET_PATTERNS.some(pattern => pattern.test(pathname));
+-}
+-
+-// 安装：预缓存关键资源，并立即激活
+-self.addEventListener('install', event => {
+-  self.skipWaiting();
+-  event.waitUntil(
+-    caches.open(CACHE_NAME).then(cache => cache.addAll(urlsToCache))
+-  );
+-});
+-
+-// 激活：接管所有客户端，清理旧版本缓存
+-self.addEventListener('activate', event => {
+-  event.waitUntil(
+-    Promise.all([
+-      self.clients.claim(),
+-      caches.keys().then(cacheNames => {
+-        return Promise.all(
+-          cacheNames
+-            .filter(name => name !== CACHE_NAME)
+-            .map(name => caches.delete(name))
+-        );
+-      })
+-    ])
+-  );
+-});
+-
+-// 拦截请求：Network-First 优先网络，静态资源可回退缓存
+-self.addEventListener('fetch', event => {
+-  if (event.request.method !== 'GET') return;
+-
+-  // 跳过 chrome-extension 和跨域请求
+-  const requestUrl = new URL(event.request.url);
+-  if (requestUrl.origin !== self.location.origin) return;
+-
+-  // 1. 页面导航请求：优先网络，失败回退缓存的 index.html
+-  if (event.request.mode === 'navigate') {
+-    event.respondWith(
+-      fetch(event.request)
+-        .then(response => {
+-          if (response && response.status === 200) {
+-            const clone = response.clone();
+-            caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+-          }
+-          return response;
+-        })
+-        .catch(() => caches.match('/index.html'))
+-    );
+-    return;
+-  }
+-
+-  // 2. 静态资源：Stale-While-Revalidate，优先返回缓存同时后台更新
+-  if (isStaticAsset(event.request)) {
+-    event.respondWith(
+-      caches.match(event.request).then(cachedResponse => {
+-        const fetchPromise = fetch(event.request).then(networkResponse => {
+-          if (networkResponse && networkResponse.status === 200) {
+-            const clone = networkResponse.clone();
+-            caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+-          }
+-          return networkResponse;
+-        }).catch(() => cachedResponse);
+-
+-        return cachedResponse || fetchPromise;
+-      })
+-    );
+-    return;
+-  }
+-
+-  // 3. 其他请求（如 API）直接走浏览器默认网络，不经过 Service Worker，避免 Network 面板出现两条记录
++// Hybrid-safe replacement of the original root worker. Never cache documents,
++// Nuxt chunks, APIs, authentication responses, or another origin. Old cache
++// namespaces deliberately remain untouched; this worker never reads them.
++const CACHE_NAME = 'medwish-pwa-cache-hybrid-v1';
++const LEGACY_ASSET = /^\/(?:mx\/)?assets\/.+\.(?:js|css|png|jpg|jpeg|gif|svg|webp|ico|woff2?|ttf|otf|eot|mp3|mp4|webm|ogg)$/i;
++
++self.addEventListener('install', event => { event.waitUntil(self.skipWaiting()); });
++self.addEventListener('activate', event => { event.waitUntil(self.clients.claim()); });
++self.addEventListener('fetch', event => {
++  const req = event.request;
++  if (req.method !== 'GET') return;
++  const url = new URL(req.url);
++  if (url.origin !== self.location.origin) return;
++  // Fail closed while offline rather than rendering a cached old shell at an
++  // SSR URL or a private transaction page. A normal reconnect uses the network.
++  if (req.mode === 'navigate') {
++    event.respondWith(fetch(req).catch(() => new Response('Offline. Reconnect and try again.', {
++      status: 503, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }
++    })));
++    return;
++  }
++  if (!LEGACY_ASSET.test(url.pathname) || url.search || req.headers.has('authorization') || req.headers.has('range')) return;
++  event.respondWith((async () => {
++    const cache = await caches.open(CACHE_NAME);
++    try {
++      const res = await fetch(req);
++      if (res.ok && !res.redirected && !/no-store|private/i.test(res.headers.get('cache-control') || '') && !/text\/html/i.test(res.headers.get('content-type') || '')) {
++        await cache.put(req, res.clone()).catch(() => {});
++      }
++      return res;
++    } catch (err) {
++      return await cache.match(req) || new Response('', { status: 503 });
++    }
++  })());
+ });
+diff --git a/src/permission.ts b/src/permission.ts
+index 22a2d88..8b93b67 100644
+--- a/src/permission.ts
++++ b/src/permission.ts
+@@ -8,9 +8,12 @@ import useUserStore from '@/store/modules/user';
+ import useDialogStore from '@/store/modules/dialog';
+ import useSettingsStore from '@/store/modules/settings';
+ import { comWinW } from '@/utils/rem';
++import { HANDOFF_PATH, loadHandoffManifest, ssrDocumentFor, legacyTarget } from '@/utils/hybrid-handoff.mjs';
++import { clearHybridReturn } from '@/utils/hybrid-return';
+ //首屏加载动画
+ NProgress.configure({ showSpinner: false });
+ const whiteList = [
++  HANDOFF_PATH,
+   '/mx',
+   '/social-callback',
+   '/login',
+@@ -71,20 +74,37 @@ export const pcNoList = [
+ 
+ let count = 0; // 记录进入系统跳转次数
+ const pageEnterTimeMap = new Map<string, number>(); // 页面停留时间
+-router.beforeEach((to: any, from: any, next: any) => {
++router.beforeEach(async (to: any, from: any, next: any) => {
++  // Initial document routing is the gateway's responsibility (including rollback).
++  // Only SPA navigation out of an already mounted legacy document can hand off.
++  const initial = !from?.matched?.length;
++  const base = import.meta.env.VITE_APP_CONTEXT_PATH === '/mx/' ? '/mx' : '';
++  if (to.path !== HANDOFF_PATH && !['/login', '/register', '/profiles-add', '/forgot'].includes(to.path)) {
++    if (!initial && ['/','/index','/privacy-policy','/terms-and-conditions','/shipping-policy','/return-and-refund-policy','/transaction-rules','/pntellectual-property-policy','/logistics-terms','/certifications','/level-rules','/about-medwish','/contact-us'].includes(to.path)) {
++      const doc = ssrDocumentFor(to.fullPath, base, await loadHandoffManifest());
++      if (doc) { clearHybridReturn(); window.location.assign(doc); next(false); return; }
++    }
++    if (initial || from.path !== HANDOFF_PATH) clearHybridReturn();
++  }
++  // Existing guards assume a previous mounted page on PC. A direct protected
++  // document instead mounts the dedicated legacy login shell first.
++  if (initial && !getToken() && to.path !== HANDOFF_PATH && !whiteList.includes(to.path) && !(to.name && whiteListName.includes(String(to.name).split('-')[0]))) {
++    const manifest = await loadHandoffManifest();
++    if (legacyTarget(to.fullPath, manifest)) { next({ path: HANDOFF_PATH, query: { target: to.fullPath, returnTo: '/index' }, replace: true }); return; }
++  }
+   // seo拦截开始
+   if (to?.path == '/hospital-projects-register') {
+-    next({ path: '/blog/hospital-projects-register' });
++    next({ path: '/blog/hospital-projects-register', query: to.query, hash: to.hash }); return;
+   } else if (to?.path == '/financing-services-form') {
+-    next({ path: '/financing-application' });
++    next({ path: '/financing-application', query: to.query, hash: to.hash }); return;
+   } else if (to?.path == '/solution') {
+-    next({ path: '/hospital-solution' });
++    next({ path: '/hospital-solution', query: to.query, hash: to.hash }); return;
+   }
+   // seo拦截结束
+   count++;
+   // pc和h5多余页面全部返回首页
+   if (useAppStore().winW > comWinW && pcNoList.indexOf(to.path) !== -1) {
+-    next({ path: '/index' });
++    next({ path: '/index' }); return;
+   }
+   // 页面计入存进入时间
+   useAppStore()?.setTimeObj(Date.now() || 0, to.path);
+@@ -105,9 +125,10 @@ router.beforeEach((to: any, from: any, next: any) => {
+   }
+   useAppStore().changeNavImgObj({}); // 清空分类信息 - 分类图片
+   let token = getToken();
++  useUserStore().loginFun(token || '');
+   if (token) {
+     to.meta.title && useSettingsStore().setTitle(to.meta.title as string);
+-    useUserStore().loginFun(token); // token同步
++    // useUserStore().loginFun(token); // token同步
+     useUserStore().getInfo(); // 记录个人信息
+     useUserStore().fnCartCount(); // 记录购物车数量
+     useUserStore().fnCollectCount(); // 记录收藏数量
+diff --git a/src/router/index.ts b/src/router/index.ts
+index 5cff181..c3f8e11 100644
+--- a/src/router/index.ts
++++ b/src/router/index.ts
+@@ -160,6 +160,13 @@ export const constantRoutes: RouteOption[] = [
+               bubbleFlag: true
+             }
+           },
++          {
++            path: '/__legacy-handoff',
++            name: 'HybridHandoff',
++            component: () => import('@/views/hybridHandoff.vue'),
++            meta: { title: 'Medwish.com' },
++            hidden: true
++          },
+           /* 2025.11 - set meal 套餐 */
+           {
+             path: '/set-meal',
+diff --git a/src/store/modules/user.ts b/src/store/modules/user.ts
+index b99e0d3..3a70dc7 100644
+--- a/src/store/modules/user.ts
++++ b/src/store/modules/user.ts
+@@ -142,6 +142,13 @@ export const useUserStore = defineStore(
+     };
+ 
+     const loginFun = (str: any = '') => {
++      if (token.value !== (str || '')) {
++        name.value = ''; nickname.value = ''; userId.value = ''; avatar.value = '';
++        roles.value = []; permissions.value = []; rolesFlag.value = ''; userInfo.value = {};
++        cartCount.value = 0; collectCount.value = 0; pointsCount.value = 0;
++        signInFlag.value = false; signInLastTime.value = ''; signInCount.value = 0; levelObj.value = {};
++        pointsGainMonth.value = 0; pointsExpired.value = 0; withdrawCount.value = 0; orderAllCount.value = 0; afterSaleCount.value = 0;
++      }
+       token.value = str || '';
+     };
+ 
+diff --git a/src/utils/hybrid-handoff.d.mts b/src/utils/hybrid-handoff.d.mts
+new file mode 100644
+index 0000000..d4e700a
+--- /dev/null
++++ b/src/utils/hybrid-handoff.d.mts
+@@ -0,0 +1,12 @@
++export const MANIFEST_PATH: string
++export const HANDOFF_PATH: string
++export const HANDOFF_VERSION: number
++export interface HandoffManifest { version: number; enabled: boolean; paths: string[] }
++export function splitLogical(input: unknown): { path: string; suffix: string } | null
++export function createHandoffManifest(paths: readonly string[], enabled: boolean): HandoffManifest
++export function loadHandoffManifest(fetcher?: typeof fetch): Promise<HandoffManifest | null>
++export function legacyTarget(input: string, manifest: HandoffManifest | null, allowDynamic?: boolean): { path: string; suffix: string; input: string; guest: boolean } | null
++export function makeLegacyDocument(input: string, options: { base: '' | '/mx'; manifest: HandoffManifest | null; allowDynamic?: boolean; returnTo?: string }): string | null
++export function ssrDocumentFor(input: string, base: string, manifest: HandoffManifest | null, initial?: boolean): string | null
++export function safeReturnTarget(input: unknown, manifest: HandoffManifest | null): string | null
++export function readLegacyToken(storage?: Pick<Storage, 'getItem'>): string
+diff --git a/src/utils/hybrid-handoff.mjs b/src/utils/hybrid-handoff.mjs
+new file mode 100644
+index 0000000..880bf64
+--- /dev/null
++++ b/src/utils/hybrid-handoff.mjs
+@@ -0,0 +1,80 @@
++// Same-origin handoff protocol, shared verbatim with the isolated legacy patch.
++// Only the gateway decides whether the paired builds are enabled.
++export const MANIFEST_PATH = '/__hybrid/manifest'
++export const HANDOFF_PATH = '/__legacy-handoff'
++export const HANDOFF_VERSION = 1
++const exact = new Set(['/registration-promotion','/returns','/set-meal','/purchase','/purchase-freeshipping','/purchase-bundledeals','/purchase-discount','/search','/matching','/brand','/solution','/hospital-solution','/hospital-solution-stg-9','/hospital-solution-stg-9a','/product-solution','/my','/my-info','/my-info-edit','/cart','/cartshare','/order','/track','/settlement','/address','/address-edit','/after-sale','/after-sale-detail','/coupon','/grade','/daily-check-in','/withdraw-cash','/withdraw-list','/pointexchange','/pointsdetails','/invite-for-rewards','/faq-issue','/suggestions','/settings','/financing-services','/financing-services-form','/financing-application','/city-partner','/blog','/news','/blog-detail','/news-detail','/hospital-projects-register','/blog/hospital-projects-register','/hospital-projects-register-form','/blog/hospital-projects-register-form','/product','/fda-product','/ce-product','/product-detail','/ar','/start','/register','/profiles-add','/login','/forgot'])
++// Protected routes are dealt with by the original legacy guard/login UI.
++const guest = new Set(['/product','/product-detail','/fda-product','/ce-product','/product-solution','/solution','/hospital-solution','/hospital-solution-stg-9','/hospital-solution-stg-9a','/blog','/news','/blog-detail','/news-detail','/blog/hospital-projects-register','/hospital-projects-register','/city-partner','/ar','/start','/purchase','/purchase-freeshipping','/purchase-bundledeals','/purchase-discount','/search','/register','/profiles-add','/forgot','/login'])
++const restrictedRoots = new Set(['api','dev-api','prod-api','system','gys','mx','admin','site-only','ssr-test','ssr-error-test','robots','sitemap','pay','confirm','redirect','social-callback','login-other','live'])
++
++export function splitLogical(input) {
++  if (typeof input !== 'string' || input.length > 4096 || !input.startsWith('/') || /[\\\x00-\x20\x7f]/.test(input)) return null
++  const path = input.split(/[?#]/, 1)[0]
++  if (!/^\/(?:[a-zA-Z0-9-]+(?:\/[a-zA-Z0-9-]+)*)?$/.test(path)) return null
++  const suffix = input.slice(path.length)
++  if (suffix.startsWith('?') && [...new URLSearchParams(suffix.split('#', 1)[0]).keys()].some(k => /^(?:token|access_token|refresh_token|authorization|password|shop_admin-token)$/i.test(k))) return null
++  return { path, suffix }
++}
++
++export function createHandoffManifest(paths, enabled) {
++  return { version: HANDOFF_VERSION, enabled: enabled === true, paths: [...paths] }
++}
++
++export async function loadHandoffManifest(fetcher = fetch) {
++  const controller = new AbortController()
++  const timer = setTimeout(() => controller.abort(), 1500)
++  try {
++    const r = await fetcher(MANIFEST_PATH, { cache: 'no-store', credentials: 'same-origin', redirect: 'error', signal: controller.signal })
++    if (!r.ok) return null
++    const m = await r.json()
++    if (m?.version !== HANDOFF_VERSION || m.enabled !== true || !Array.isArray(m.paths) || !m.paths.includes('/') || !m.paths.includes('/index') || !m.paths.every(p => splitLogical(p)?.path === p)) return null
++    return m
++  } catch { return null } finally { clearTimeout(timer) }
++}
++
++export function legacyTarget(input, manifest, allowDynamic = false) {
++  const target = splitLogical(input)
++  if (!target || !manifest?.enabled || manifest.paths.includes(target.path)) return null
++  const root = target.path.split('/')[1]
++  if (!root || restrictedRoots.has(root.toLowerCase())) return null
++  if (exact.has(target.path)) return { ...target, input, guest: guest.has(target.path) }
++  // Only generated category/product/known article slug targets can use the catch-all.
++  if (allowDynamic && /^[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(target.path.slice(1))) return { ...target, input, guest: true }
++  return null
++}
++
++export function makeLegacyDocument(input, { base, manifest, allowDynamic = false, returnTo = '/' }) {
++  if (base !== '' && base !== '/mx') return null
++  const target = legacyTarget(input, manifest, allowDynamic)
++  if (!target) return null
++  // PC login and anonymous protected paths require a mounted legacy shell before the original dialog opens.
++  if (target.path === '/login' || !target.guest) {
++    const ret = splitLogical(returnTo)
++    const safeReturn = ret && manifest.paths.includes(ret.path) ? returnTo : '/index'
++    const query = new URLSearchParams({ target: input, returnTo: safeReturn })
++    return `${base}${HANDOFF_PATH}?${query}`
++  }
++  return `${base}${input}`
++}
++
++export function ssrDocumentFor(input, base, manifest, initial = false) {
++  const target = splitLogical(input)
++  if (initial || !target || !manifest?.enabled || !manifest.paths.includes(target.path) || (base !== '' && base !== '/mx')) return null
++  return `${base}${input}`
++}
++
++export function safeReturnTarget(input, manifest) {
++  const target = splitLogical(input)
++  if (!target || !manifest?.enabled) return null
++  if (manifest.paths.includes(target.path)) return input
++  return legacyTarget(input, manifest)?.input ?? null
++}
++
++/** VueUse useStorage(null) uses the `any` serializer (the raw string). */
++export function readLegacyToken(storage) {
++  try {
++    const v = storage?.getItem('shop_Admin-Token')
++    return typeof v === 'string' && v.length <= 8192 && v.trim() === v && v !== 'null' && v !== 'undefined' && !/[\x00-\x1f\x7f]/.test(v) ? v : ''
++  } catch { return '' }
++}
+diff --git a/src/utils/hybrid-return.ts b/src/utils/hybrid-return.ts
+new file mode 100644
+index 0000000..9e225af
+--- /dev/null
++++ b/src/utils/hybrid-return.ts
+@@ -0,0 +1,17 @@
++import { loadHandoffManifest, safeReturnTarget } from './hybrid-handoff.mjs';
++
++const key = 'medwish.hybrid.return.' + (import.meta.env.VITE_APP_CONTEXT_PATH === '/mx/' ? 'mx' : 'main');
++export function clearHybridReturn() {
++  try { sessionStorage.removeItem(key); } catch { /* browser denied storage */ }
++}
++export function saveHybridReturn(path: string) {
++  try { sessionStorage.setItem(key, JSON.stringify({ path, expires: Date.now() + 15 * 60_000 })); return true; }
++  catch { return false; }
++}
++export async function takeHybridReturn(): Promise<string | null> {
++  let value: { path?: string; expires?: number } | null = null;
++  try { value = JSON.parse(sessionStorage.getItem(key) || 'null'); } catch { /* invalid/blocked storage */ }
++  clearHybridReturn();
++  if (!value || typeof value.expires !== 'number' || value.expires < Date.now()) return null;
++  return safeReturnTarget(value.path, await loadHandoffManifest());
++}
+diff --git a/src/views/hybridHandoff.vue b/src/views/hybridHandoff.vue
+new file mode 100644
+index 0000000..de57eea
+--- /dev/null
++++ b/src/views/hybridHandoff.vue
+@@ -0,0 +1,52 @@
++<template>
++  <section class="handoff-box" data-testid="legacy-handoff">
++    <h2>{{ failed ? 'This link is unavailable' : 'Continue to your Medwish account' }}</h2>
++    <button v-if="!failed" type="button" @click="continueLogin">Continue</button>
++    <router-link to="/index">Home</router-link>
++  </section>
++</template>
++
++<script setup lang="ts">
++import { onMounted, onBeforeUnmount, ref } from 'vue';
++import { useRoute, useRouter } from 'vue-router';
++import { getToken } from '@/utils/auth';
++import useAppStore from '@/store/modules/app';
++import useDialogStore from '@/store/modules/dialog';
++import { comWinW } from '@/utils/rem';
++import { legacyTarget, loadHandoffManifest, safeReturnTarget } from '@/utils/hybrid-handoff.mjs';
++import { clearHybridReturn, saveHybridReturn } from '@/utils/hybrid-return';
++
++const router = useRouter();
++const route = useRoute();
++const app = useAppStore();
++const dialog = useDialogStore();
++const failed = ref(false);
++let destination: string | null = null;
++let active = true;
++let robots: HTMLMetaElement | undefined;
++function continueLogin() {
++  if (!active || !destination || !saveHybridReturn(destination)) { failed.value = true; return; }
++  app.changeFirstUrl('/index'); // scoped handoff return is independent from the old path/query pair
++  if (app.winW > comWinW) dialog.fnDialogLogin({ hybridHandoff: true });
++  else void router.replace('/login');
++}
++onMounted(async () => {
++  robots = document.createElement('meta'); robots.name = 'robots'; robots.content = 'noindex, nofollow'; document.head.appendChild(robots);
++  clearHybridReturn();
++  const manifest = await loadHandoffManifest();
++  if (!active) return;
++  const raw = typeof route.query.target === 'string' ? route.query.target : '';
++  const target = legacyTarget(raw, manifest);
++  if (!target) { failed.value = true; return; }
++  if (target.path !== '/login' && (getToken() || target.guest)) { await router.replace(target.input); return; }
++  if (getToken() && target.path === '/login') { await router.replace('/my'); return; }
++  destination = target.path === '/login' ? safeReturnTarget(route.query.returnTo, manifest) || '/index' : target.input;
++  continueLogin();
++});
++onBeforeUnmount(() => { active = false; robots?.remove(); });
++</script>
++
++<style scoped>
++.handoff-box { min-height: 220px; padding: 32px 16px; text-align: center; }
++.handoff-box button, .handoff-box a { display: inline-block; margin: 16px 10px; color: #008016; }
++</style>
+diff --git a/src/views/loginPc.vue b/src/views/loginPc.vue
+index cff66fa..5f78498 100644
+--- a/src/views/loginPc.vue
++++ b/src/views/loginPc.vue
+@@ -54,6 +54,7 @@
+ </template>
+ 
+ <script setup lang="ts">
++import { takeHybridReturn } from '@/utils/hybrid-return';
+ import { fnLocalCacheSet, fnLocalCacheGet, fnLocalCacheRemove } from '@/store/index';
+ import { Toast } from 'vant';
+ import { getCodeImg, getTenantList } from '@/api/login';
+@@ -129,6 +130,14 @@ const handleLogin = () => {
+           type: 'success',
+           message: 'Login successful',
+           onClose: async () => {
++            const hybridReturn = await takeHybridReturn();
++            if (hybridReturn) {
++              appStore.changeFirstUrl('/index');
++              dialogStore?.closeDialog();
++              await router.replace(hybridReturn);
++              await userStore?.loginAfter();
++              return;
++            }
+             const firstUrl = appStore.firstUrl || '/index';
+             const firstUrlObj = appStore.firstUrlObj || {};
+             appStore.changeFirstUrl('/index'); // 清除登录url标识
+diff --git a/src/views/loginWrap.vue b/src/views/loginWrap.vue
+index d313387..5b1d139 100644
+--- a/src/views/loginWrap.vue
++++ b/src/views/loginWrap.vue
+@@ -62,6 +62,7 @@
+ </template>
+ 
+ <script setup lang="ts">
++import { takeHybridReturn } from '@/utils/hybrid-return';
+ import { fnLocalCacheSet, fnLocalCacheGet, fnLocalCacheRemove } from '@/store/index';
+ import { Toast } from 'vant';
+ import { getCodeImg, getTenantList } from '@/api/login';
+@@ -129,7 +130,14 @@ const handleLogin = () => {
+         type: 'success',
+         message: 'Login successful',
+         onClose: async () => {
+-          const firstUrl = appStore.firstUrl || '/index';
++          const hybridReturn = await takeHybridReturn();
++            if (hybridReturn) {
++              appStore.changeFirstUrl('/index');
++              await router.replace(hybridReturn);
++              await userStore?.loginAfter();
++              return;
++            }
++            const firstUrl = appStore.firstUrl || '/index';
+           const firstUrlObj = appStore.firstUrlObj || {};
+           appStore.changeFirstUrl('/index'); // 清除登录url标识
+           router.push({ path: firstUrl || '/index', query: firstUrlObj || {} });
+diff --git a/src/views/registerPc.vue b/src/views/registerPc.vue
+index d8f3e06..0687b55 100644
+--- a/src/views/registerPc.vue
++++ b/src/views/registerPc.vue
+@@ -115,6 +115,7 @@
+ </template>
+ 
+ <script setup lang="ts">
++import { takeHybridReturn } from '@/utils/hybrid-return';
+ import { Toast } from 'vant';
+ import { getFlagIconData } from '@/api/shop/flagIcon'
+ import { getCodeImg, register, getTenantList } from '@/api/login';
+@@ -272,7 +273,15 @@ const handleLogin = async (obj: any = {}) => {
+       type: 'success',
+       message: 'Login successful',
+       onClose: async () => {
+-        const firstUrl = appStore.firstUrl || '/index';
++        const hybridReturn = await takeHybridReturn();
++            if (hybridReturn) {
++              appStore.changeFirstUrl('/index');
++              dialogStore?.closeDialog();
++              await router.replace(hybridReturn);
++              await userStore?.loginAfter();
++              return;
++            }
++            const firstUrl = appStore.firstUrl || '/index';
+         appStore.changeFirstUrl('/index'); // 清除登录url标识
+         if(dialogStore?.dialogPares?.dialogFlag) {
+           userStore.getInfo(); // 记录个人信息
+diff --git a/src/views/registerWrap.vue b/src/views/registerWrap.vue
+index 9109d1c..98bd1ba 100644
+--- a/src/views/registerWrap.vue
++++ b/src/views/registerWrap.vue
+@@ -192,6 +192,7 @@
+ </template>
+ 
+ <script setup lang="ts">
++import { takeHybridReturn } from '@/utils/hybrid-return';
+ import { Toast } from 'vant';
+ import NavBarView from "@/views/common/wrap/navBar.vue";
+ import { getFlagIconData } from '@/api/shop/flagIcon'
+@@ -319,7 +320,14 @@ const handleLogin = async(obj: any = {}) => {
+       type: 'success',
+       message: 'Login successful',
+       onClose: async () => {
+-        const firstUrl = appStore.firstUrl || '/index';
++        const hybridReturn = await takeHybridReturn();
++            if (hybridReturn) {
++              appStore.changeFirstUrl('/index');
++              await router.replace(hybridReturn);
++              await userStore?.loginAfter();
++              return;
++            }
++            const firstUrl = appStore.firstUrl || '/index';
+         appStore.changeFirstUrl('/index'); // 清除登录url标识
+         router.push({ path: firstUrl || '/index' });
+         await userStore?.loginAfter();

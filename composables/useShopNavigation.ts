@@ -14,6 +14,7 @@ import {
 } from '~/utils/shop-navigation'
 import type { SiteCode } from '~/types'
 import type { ArticleCategory, DeferredFeatureKey, NavTreeNode, ShopRouteTarget } from '~/types/shop'
+import { splitLogical } from '~/config/hybrid-handoff.mjs'
 
 export function useShopNavigation() {
   const { site, requestContext } = useSite()
@@ -45,7 +46,7 @@ export function useShopNavigation() {
     const query = target.query ? { ...target.query } : undefined
     return {
       fullTarget: { path: sitePath(physicalPath), ...(query ? { query } : {}) },
-      logicalTarget: { path: logicalPath, ...(query ? { query } : {}) },
+      logicalTarget: { path: logicalPath, ...(query ? { query } : {}), ...(target.rawSuffix ? { rawSuffix: target.rawSuffix } : {}) },
       migrated: isMigratedPath(physicalPath),
     }
   }
@@ -55,14 +56,20 @@ export function useShopNavigation() {
    */
   async function navigateOrDefer(
     target: ShopRouteTarget,
-    feature: DeferredFeatureKey
+    feature: DeferredFeatureKey,
+    allowDynamic = false
   ): Promise<boolean> {
     const resolved = resolveSiteTarget(target)
     if (resolved.migrated) {
       await navigateTo(resolved.fullTarget)
       return true
     }
-    await notifyDeferred(feature, resolved.logicalTarget)
+    // Never normalize an unsafe backend URL into an allowed legacy document.
+    if (!splitLogical(target.path)) {
+      await notifyDeferred(feature, { path: target.path })
+      return false
+    }
+    await notifyDeferred(feature, resolved.logicalTarget, allowDynamic)
     return false
   }
 
@@ -75,7 +82,7 @@ export function useShopNavigation() {
     ancestors: readonly NavTreeNode[] = []
   ): Promise<boolean> {
     const target = buildCategoryTarget(node, currentBasePath.value, ancestors, currentSiteCode.value)
-    return navigateOrDefer(target, 'category')
+    return navigateOrDefer(target, 'category', true)
   }
 
   async function goAllCategories(): Promise<boolean> {
@@ -91,7 +98,7 @@ export function useShopNavigation() {
   async function goNewsCategory(item: ArticleCategory): Promise<boolean> {
     if (item.langCode) {
       const slug = slugifyCategoryLabel(item.langCode)
-      return navigateOrDefer({ path: `/blog/${slug}` }, 'article')
+      return navigateOrDefer({ path: `/blog/${slug}` }, 'article', true)
     }
     if (String(item.id) === '3') {
       return navigateOrDefer({ path: '/blog/hospital-projects-register' }, 'article')

@@ -28,6 +28,7 @@ export type ResolvedHomeLink =
       path: string
       query?: Record<string, string>
       hash?: string
+      rawSuffix?: string
       feature: DeferredFeatureKey
       href: undefined
     }
@@ -152,6 +153,7 @@ export const resolveHomeLinkTarget = (
       path: parsed.pathname,
       ...(deferredQuery ? { query: deferredQuery } : {}),
       ...(hash ? { hash } : {}),
+      ...(parsed.search || parsed.hash ? { rawSuffix: parsed.search + parsed.hash } : {}),
       feature: ctx.defaultDeferredFeature ?? 'category',
       href: undefined,
     }

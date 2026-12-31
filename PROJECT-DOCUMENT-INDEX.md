@@ -17,6 +17,7 @@
 | B1 公共布局、逐路由进度与测试证据 | [docs/MIGRATION.md](./docs/MIGRATION.md) |
 | M3.3.2 部署阶段边界 | [M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md](./docs/plans/deployment/M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md) |
 | HYBRID-02 SSR/CSR 混合路由与本地网关 | [HYBRID-02-LOCAL-GATEWAY.md](./docs/plans/deployment/HYBRID-02-LOCAL-GATEWAY.md) |
+| HYBRID-03 双向交接 | [HYBRID-03-HANDOFF.md](./docs/plans/deployment/HYBRID-03-HANDOFF.md) |
 | M3.4 后续批次准入 / 风险 / TBD-01~11 | [M3.4-BUSINESS-MIGRATION-PLAN.md](./docs/plans/business-migration/M3.4-BUSINESS-MIGRATION-PLAN.md) §1.5 §6 §7.2 §7.3 §8 |
 
 ---
@@ -44,7 +45,8 @@
 |---|---|---|---|---|---|
 | 6 | [M3.4-BUSINESS-MIGRATION-PLAN.md](./docs/plans/business-migration/M3.4-BUSINESS-MIGRATION-PLAN.md) | M3.4 业务迁移总规划：旧 `shop` 181 视图/74 路由/28 处 `exNation`/9 Store 审计、F3 与私有路径规则、登录态候选链路、风险登记册、§7.2 框架整体验收门禁、§7.3 A~F 业务组路线图与 TBD-01~11 | **执行计划**（阶段规划与准入条件） | M3.4 | **必须引用**：评估业务迁移与后续批次准入前必读；未获批准不得据此直接编码 |
 | 7 | [M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md](./docs/plans/deployment/M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md) | Linux `.output` 自包含部署、systemd、Nginx 与 Stage A/B/C 总体验收方案 | **执行计划 / 部署边界依据**（按阶段核对部署要求） | M3.3.2 | **必须引用**：部署、Nginx 与 Stage C 边界依据（仓库无独立 Stage C Cutover 文件） |
-| 38 | [HYBRID-02-LOCAL-GATEWAY.md](./docs/plans/deployment/HYBRID-02-LOCAL-GATEWAY.md) | 混合路由归属、本地网关、Nginx 样板、回滚、独立测试和真实部署边界 | **当前技术合同**（待独立验收，非生产配置） | HYBRID-02 | **必须引用**：混合分流与后续交接前核对 |
+| 38 | [HYBRID-02-LOCAL-GATEWAY.md](./docs/plans/deployment/HYBRID-02-LOCAL-GATEWAY.md) | 混合路由归属、本地网关、Nginx 样板、回滚、独立测试和真实部署边界 | **当前技术合同**（本地已签收，真实 Nginx 待验证，非生产配置） | HYBRID-02 | **必须引用**：混合分流与后续交接前核对 |
+| 39 | [HYBRID-03-HANDOFF.md](./docs/plans/deployment/HYBRID-03-HANDOFF.md) | 双向交接、旧站隔离补丁、登录态、Service Worker 与回滚 | **当前候选合同**（待独立验收） | HYBRID-03 | **必须引用**：交接验收与预发布 |
 
 ### 1.4 `docs/plans/` · B1 公开布局与 11 页计划
 
