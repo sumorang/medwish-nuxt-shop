@@ -27,7 +27,7 @@
     <div class="hospital-ticker" aria-live="off">{{ hospitals[hospitalIndex] }}</div>
 
     <section v-if="brands.length" class="brands" data-testid="home-brands">
-      <HomeSectionHeading title="Brand Zone" description="HIGH-QUALITY COOPERATION" compact @open="go('/brand')" />
+      <HomeSectionHeading title="Brand Zone" description="HIGH-QUALITY COOPERATION" variant="brand" compact @open="go('/brand')" />
       <div class="brand-grid">
         <button v-for="brand in brands" :key="brand.id" type="button" :aria-label="brand.name" @click="go('/product', { pageFlag: 'brand', brandId: brand.id, brandname: brand.name })">
           <HomeContentImage :src="brand.image" :alt="brand.name" />
@@ -50,10 +50,7 @@
           </button>
         </div>
       </section>
-      <div class="partners">
-        <div class="partner-block"><h3>WE SUPPORT</h3><p>Advancing The UN Global Compact Principles Since2026: Committed To A Sustainable And Responsible Future</p><div class="partner-images"><button v-for="item in support" :key="item.id" type="button" @click="followLink(item.url)"><HomeContentImage :src="item.image" alt="Support" /></button></div></div>
-        <div class="partner-block"><h3>GLOBALLY RECOGNIZED CERTIFICATIONS</h3><p>Our Commitment</p><div class="partner-images certificates"><button v-for="item in certificates" :key="item.id" type="button" @click="followLink(item.url)"><HomeContentImage :src="item.image" alt="Certification" /></button></div></div>
-      </div>
+      <HomePartnerSection :support="support" :certificates="certificates" :is-pc="isPc" @follow="followLink" />
       <div class="supplier"><div><h3>SUPPLIER ONBOARDING</h3><p>Connect Directly With High-Intent Buyers, Access Exclusive Procurement Leads,<br>And Grow Your Sales Channels Through Our Trusted Network.</p></div><button type="button" @click="openSupplier">Apply Now ›</button></div>
     </template>
 
@@ -74,11 +71,19 @@
         </article>
       </div>
       <div v-if="loadingPage" role="status" class="page-message">Loading...</div>
-      <button v-else-if="recommendationFailed" type="button" class="page-message retry" @click="loadPage(failedPage)">Try again</button>
-      <div v-if="isPc && total > 10" class="recommendation-pagination">
-        <button type="button" :disabled="page === 1 || loadingPage" @click="loadPage(page - 1)">‹</button>
-        <span>{{ page }} / {{ Math.ceil(total / 10) }}</span>
-        <button type="button" :disabled="page >= Math.ceil(total / 10) || loadingPage" @click="loadPage(page + 1)">›</button>
+      <button v-else-if="recommendationFailed" type="button" class="page-message retry" @click="loadPage(failedPage, failedPageSize)">Try again</button>
+      <div v-if="isPc && total > 0" class="recommendation-pagination" aria-label="Product pagination">
+        <span class="pagination-total">Total {{ total }}</span>
+        <select aria-label="Products per page" :value="pageSize" :disabled="loadingPage" @change="changePageSize">
+          <option v-for="size in HOME_PC_PAGE_SIZES" :key="size" :value="size">{{ size }}/page</option>
+        </select>
+        <button type="button" aria-label="Previous page" :disabled="page === 1 || loadingPage" @click="loadPage(page - 1)">‹</button>
+        <template v-for="(number, index) in pageNumbers" :key="index">
+          <span v-if="number === null" class="page-ellipsis">…</span>
+          <button v-else type="button" :aria-label="'Page ' + number" :aria-current="number === page ? 'page' : undefined" :disabled="loadingPage" @click="number !== page && loadPage(number)">{{ number }}</button>
+        </template>
+        <button type="button" aria-label="Next page" :disabled="page >= pageCount || loadingPage" @click="loadPage(page + 1)">›</button>
+        <label class="pagination-jump">Go to <input v-model="jumpPage" type="number" min="1" :max="pageCount" aria-label="Go to page" :disabled="loadingPage" @keydown.enter.prevent="goToPage" @change="goToPage" /> </label>
       </div>
       <button v-if="!isPc && recommendations.length && recommendations.length < total && !loadingPage && !recommendationFailed" ref="loadMoreButton" type="button" class="load-more" @click="loadPage(page + 1)">Load more</button>
     </section>
@@ -92,10 +97,7 @@
           </button>
         </div>
       </section>
-      <div class="partners">
-        <div class="partner-block"><h3>WE SUPPORT</h3><p>Advancing The UN Global Compact Principles Since2026: Committed To A Sustainable And Responsible Future</p><div class="partner-images"><button v-for="item in support" :key="item.id" type="button" @click="followLink(item.url)"><HomeContentImage :src="item.image" alt="Support" /></button></div></div>
-        <div class="partner-block"><h3>GLOBALLY RECOGNIZED CERTIFICATIONS</h3><p>Our Commitment</p><div class="partner-images certificates"><button v-for="item in certificates" :key="item.id" type="button" @click="followLink(item.url)"><HomeContentImage :src="item.image" alt="Certification" /></button></div></div>
-      </div>
+      <HomePartnerSection :support="support" :certificates="certificates" :is-pc="isPc" @follow="followLink" />
       <div class="supplier"><div><h3>SUPPLIER ONBOARDING</h3><p>Connect Directly With High-Intent Buyers, Access Exclusive Procurement Leads,<br>And Grow Your Sales Channels Through Our Trusted Network.</p></div><button type="button" @click="openSupplier">Apply Now ›</button></div>
     </template>
   </div>
@@ -106,6 +108,7 @@ import { navigateTo } from '#app'
 import HomeActivitySection from './HomeActivitySection.vue'
 import HomeContentImage from './HomeContentImage.vue'
 import HomeSectionHeading from './HomeSectionHeading.vue'
+import HomePartnerSection from './HomePartnerSection.vue'
 import { useHomeContent } from '~/composables/useHomeContent'
 import { useShopNavigation } from '~/composables/useShopNavigation'
 import { useSitePath } from '~/composables/useSitePath'
@@ -114,13 +117,35 @@ import { useAppStore } from '~/stores/app'
 import { formatPrice } from '~/utils/price'
 import { slugifyCategoryLabel } from '~/utils/shop-navigation'
 import { resolveHomeLinkTarget } from '~/utils/home-link'
-import { homeActivityTarget, type HomeActivity, type HomeProduct, type HomeSolution, type HomeNews } from '~/api/shop/home-content'
+import { HOME_PC_PAGE_SIZES, homeActivityTarget, type HomeActivity, type HomeProduct, type HomeSolution, type HomeNews } from '~/api/shop/home-content'
 import type { SiteCode } from '~/types'
 import type { DeferredFeatureKey } from '~/types/shop'
 
-const { scope, categories, activities, solutions, brands, news, support, certificates, recommendations, total, page, loadingPage, recommendationFailed, failedPage, loadPage } = useHomeContent()
+const { scope, categories, activities, solutions, brands, news, support, certificates, recommendations, total, page, pageSize, loadingPage, recommendationFailed, failedPage, failedPageSize, loadPage } = useHomeContent()
 const isPc = computed(() => scope.value.device === 'pc')
 const isMx = computed(() => scope.value.siteId === 1)
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
+const pageNumbers = computed<(number | null)[]>(() => {
+  const count = pageCount.value
+  if (count <= 7) return Array.from({ length: count }, (_, i) => i + 1)
+  if (page.value <= 4) return [1, 2, 3, 4, 5, null, count]
+  if (page.value >= count - 3) return [1, null, count - 4, count - 3, count - 2, count - 1, count]
+  return [1, null, page.value - 1, page.value, page.value + 1, null, count]
+})
+const jumpPage = ref<string | number>(1)
+watch([page, pageSize, scope], () => { jumpPage.value = page.value })
+function goToPage() {
+  const number = Number(jumpPage.value)
+  if (!Number.isInteger(number) || number < 1 || number > pageCount.value) { jumpPage.value = page.value; return }
+  if (number !== page.value && !loadingPage.value) void loadPage(number)
+}
+function changePageSize(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const size = Number(select.value)
+  // Keep the last successful page size selected if the request fails.
+  select.value = String(pageSize.value)
+  if (size !== pageSize.value && HOME_PC_PAGE_SIZES.some(value => value === size)) void loadPage(1, size)
+}
 const store = useAppStore()
 const { site, requestContext } = useSite()
 const { sitePath } = useSitePath()
@@ -210,7 +235,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); loadObserver?.disconnec
 .solution-product-image { width: 72px; max-width: 90%; aspect-ratio: 1; margin: 0 auto 12px; border: 1px solid #ccc; border-radius: 50%; overflow: hidden; }
 .solution-product span, .product-name, .news-card span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .hospital-ticker { padding: 10px 0; font-size: 14px; line-height: 1.5; }
-.brands { margin-bottom: 24px; padding: 15px 8px 20px; background: linear-gradient(180deg,rgba(120,192,113,.3),rgba(120,192,113,0)); }
+.brands { margin-bottom: 24px; padding: 0 0 20px; background: transparent; }
 .brand-grid { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 10px; }
 .brand-grid button { border: 0; background: white; height: 100px; padding: 10px; cursor: pointer; }
 .certified-activities { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
@@ -221,13 +246,17 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); loadObserver?.disconnec
 .private-badge { position: absolute; right: 4px; top: 6px; border-radius: 14px; background: #008016; color: white; padding: 4px 8px; font-size: 12px; }
 .product-name { font-size: 16px; line-height: 20px; min-height: 40px; width: 100%; border: 0; text-align: left; background: white; cursor: pointer; padding: 3px 10px; }
 .product-prices { display: flex; flex-direction: column; padding: 5px 10px; }
-.product-prices strong { color: #008016; font-size: 18px; }
+.product-prices strong { color: #f86339; font-size: 20px; font-weight: 700; }
 .product-prices del { color: #999; font-size: 12px; }
 .quotation { background: #008016; color: #fff; border: 0; width: calc(100% - 20px); margin: 6px 10px; padding: 7px 2px; border-radius: 15px; cursor: pointer; }
 .page-message, .load-more { display: block; margin: 10px auto; border: 0; color: #555; background: none; text-align: center; }
 .retry, .load-more { color: #008016; cursor: pointer; }
-.recommendation-pagination { display: flex; align-items: center; justify-content: center; gap: 16px; margin-top: 14px; }
-.recommendation-pagination button { background: #fff; border: 1px solid #ddd; border-radius: 4px; padding: 4px 15px; cursor: pointer; }
+.recommendation-pagination { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 14px; font-size: 14px; color: #606266; }
+.recommendation-pagination button { background: transparent; border: 0; border-radius: 3px; min-width: 32px; height: 32px; padding: 0 8px; cursor: pointer; color: #303133; font-weight: 700; }
+.recommendation-pagination button[aria-current="page"] { color: #008016; }
+.recommendation-pagination button:not(:disabled):hover { color: #008016; background: #f1f6f1; }
+.recommendation-pagination select, .pagination-jump input { border: 1px solid #dcdfe6; border-radius: 4px; height: 32px; padding: 0 8px; box-sizing: border-box; background: #fff; color: #606266; font: inherit; }
+.pagination-jump input { width: 62px; text-align: center; margin-left: 5px; }
 .recommendation-pagination button:disabled { opacity: .45; cursor: default; }
 .news { background: rgba(0,128,22,.03); border-radius: 4px; margin-bottom: 44px; overflow: hidden; }
 .news-grid { display: grid; gap: 12px 36px; padding: 0 18px 16px; grid-template-columns: repeat(4,minmax(0,1fr)); }
@@ -238,17 +267,10 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); loadObserver?.disconnec
 .featured-news { grid-auto-rows: auto; max-height: 484px; overflow: hidden; }
 .featured-news .news-card:first-child { grid-column: span 2; grid-row: span 2; }
 .featured-news .news-card:first-child .news-image { height: 397px; }
-.partners { display: grid; grid-template-columns: 1fr 3fr; gap: 20px; padding-bottom: 50px; }
-.partner-block { min-width: 0; background: #f2f8f3; border-radius: 4px; padding: 20px 24px; }
-.partner-block h3 { margin: 0 0 5px; font-size: 20px; }
-.partner-block p { color: #008016; margin: 0 0 10px; font-size: 12px; }
-.partner-images { display: flex; overflow-x: auto; scrollbar-width: thin; }
-.partner-images button { min-width: 100%; height: 140px; padding: 5px; border: 0; background: white; cursor: pointer; }
-.partner-images.certificates button { min-width: 33.333%; }
-.supplier { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 22px; margin: 0 0 35px; background: #f2f8f3; border-radius: 4px; }
+.supplier { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 30px 30px 30px 50px; margin: 0 0 50px; background: #e8f5e9; border-radius: 4px; }
 .supplier h3 { font-size: 16px; margin: 0 0 4px; }
 .supplier p { color: #424242; font-size: 14px; line-height: 1.5; margin: 0; }
-.supplier button { background: #008016; color: #fff; border: none; padding: 12px 20px; cursor: pointer; white-space: nowrap; }
+.supplier button { background: #2e7d32; color: #fff; border: none; border-radius: 20px; padding: 10px 30px; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 @media (max-width: 1580px) {
   .home-lower { width: 87%; }
   .product-image { height: 3.9rem; }
@@ -283,15 +305,9 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer); loadObserver?.disconnec
   .news-card { flex: 0 0 4.4rem; }
   .news-image { height: 2.6rem; }
   .news-card span { font-size: .26rem; padding: .12rem 0; }
-  .partners { grid-template-columns: minmax(0,1fr); gap: .14rem; padding-bottom: .21rem; }
-  .partner-block { padding: .2rem; }
-  .partner-block h3 { font-size: .32rem; }
-  .partner-block p { font-size: .24rem; }
-  .partner-images button { height: 1.66rem; }
-  .partner-images.certificates button { min-width: 50%; }
-  .supplier { padding: .18rem; margin-bottom: .24rem; gap: .15rem; }
-  .supplier h3 { font-size: .29rem; }
-  .supplier p { font-size: .25rem; }
-  .supplier button { font-size: .24rem; padding: .14rem; }
+  .supplier { flex-direction: column; align-items: stretch; padding: 20px; margin-bottom: .24rem; gap: 12px; }
+  .supplier h3 { font-size: 16px; }
+  .supplier p { font-size: 14px; }
+  .supplier button { font-size: 14px; padding: 10px 30px; width: 100%; }
 }
 </style>

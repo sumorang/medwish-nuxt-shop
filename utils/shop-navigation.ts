@@ -10,6 +10,7 @@ export function slugifyCategoryLabel(label: string): string {
     .toLowerCase()
     .replace(/&/g, ' and ')
     .replace(/[\s/]+/g, '-')
+    .replace(/[^a-z0-9-]+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
 }

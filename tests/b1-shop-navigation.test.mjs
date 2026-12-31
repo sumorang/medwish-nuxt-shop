@@ -44,6 +44,9 @@ test('B1.1 站内路径构建：Main 无前缀，MX 子路径与独立域名均�
 test('B1.1 分类 URL 构建与旧站 useProductPageturns 规则一致', () => {
   assert.equal(slugifyCategoryLabel('Hospital Furniture & Equipment'), 'hospital-furniture-and-equipment')
   assert.equal(slugifyCategoryLabel('  ICU / Operating Room  '), 'icu-operating-room')
+  assert.equal(slugifyCategoryLabel("Doctor's Guide: Beds"), 'doctor-s-guide-beds')
+  assert.equal(slugifyCategoryLabel(' -- ICU @ Room! //  '), 'icu-room')
+  assert.equal(slugifyCategoryLabel('???'), '')
   assert.equal(
     buildCategorySlugPath([
       { id: 1, label: 'Medical', langCode: 'Medical' },

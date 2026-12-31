@@ -6,7 +6,7 @@ import { useAppStore } from '~/stores/app'
 import { createHomeContentGeneration } from '~/utils/home-content-generation'
 import {
   fetchHomeActivity, fetchHomeBrands, fetchHomeCertificates, fetchHomeNews,
-  fetchHomeRecommendations, fetchHomeSolutions, homeActivityIds, homeNewsIds,
+  fetchHomeRecommendations, fetchHomeSolutions, homeActivityIds, homeNewsIds, homeRecommendationPageSize,
   type HomeActivity, type HomeBrand, type HomeCertificate, type HomeContentScope,
   type HomeNews, type HomeProduct, type HomeSolution,
 } from '~/api/shop/home-content'
@@ -38,6 +38,8 @@ export function useHomeContent() {
   const recommendations = ref<HomeProduct[]>([])
   const total = ref(0)
   const page = ref(1)
+  const pageSize = ref(homeRecommendationPageSize(scope.value.device))
+  const failedPageSize = ref(pageSize.value)
   const loadingPage = ref(false)
   const recommendationFailed = ref(false)
   const failedPage = ref(1)
@@ -51,6 +53,8 @@ export function useHomeContent() {
     activities.value = {}; solutions.value = []; brands.value = []
     support.value = []; certificates.value = []; recommendations.value = []
     page.value = 1; total.value = 0
+    pageSize.value = homeRecommendationPageSize(target.device)
+    failedPageSize.value = pageSize.value
     loadingPage.value = false; recommendationFailed.value = false
     failedPage.value = 1
     const publish = <T>(promise: Promise<T>, set: (data: T) => void) => {
@@ -68,14 +72,14 @@ export function useHomeContent() {
     void loadPage(1)
   }
 
-  async function loadPage(next: number) {
+  async function loadPage(next: number, requestedSize = pageSize.value) {
     if (!mounted.value || loadingPage.value || next < 1) return
     const target = { ...scope.value }
     const request = paging.start()
     loadingPage.value = true
     recommendationFailed.value = false
     try {
-      const result = await fetchHomeRecommendations($api, target, next, request.signal)
+      const result = await fetchHomeRecommendations($api, target, next, request.signal, requestedSize)
       if (!request.current()) return
       const append = target.device === 'mobile' && next > 1
       const newItems = append ? result.items.filter(item => !recommendations.value.some(old => old.id === item.id)) : result.items
@@ -83,8 +87,9 @@ export function useHomeContent() {
       // Avoid an endless load-more loop if a stale total accompanies an empty/duplicate page.
       total.value = append && !newItems.length ? recommendations.value.length : result.total
       page.value = next
+      pageSize.value = requestedSize
     } catch {
-      if (request.current()) { recommendationFailed.value = true; failedPage.value = next }
+      if (request.current()) { recommendationFailed.value = true; failedPage.value = next; failedPageSize.value = requestedSize }
     } finally {
       if (request.current()) loadingPage.value = false
     }
@@ -110,6 +115,6 @@ export function useHomeContent() {
   onBeforeUnmount(() => { mounted.value = false; generation.stop(); paging.stop(); newsGeneration.stop() })
   return {
     scope, categories, activities, solutions, brands, news, support, certificates,
-    recommendations, total, page, loadingPage, recommendationFailed, failedPage, loadPage,
+    recommendations, total, page, pageSize, loadingPage, recommendationFailed, failedPage, failedPageSize, loadPage,
   }
 }

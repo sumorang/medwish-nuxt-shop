@@ -9,6 +9,7 @@ import {
   buildCategoryTarget,
   buildSearchTarget,
   createMigratedRouteMatcher,
+  slugifyCategoryLabel,
   toShopPath,
 } from '~/utils/shop-navigation'
 import type { SiteCode } from '~/types'
@@ -89,11 +90,7 @@ export function useShopNavigation() {
 
   async function goNewsCategory(item: ArticleCategory): Promise<boolean> {
     if (item.langCode) {
-      const slug = item.langCode
-        .trim()
-        .toLowerCase()
-        .replace(/&/g, ' and ')
-        .replace(/[\s/]+/g, '-')
+      const slug = slugifyCategoryLabel(item.langCode)
       return navigateOrDefer({ path: `/blog/${slug}` }, 'article')
     }
     if (String(item.id) === '3') {

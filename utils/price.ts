@@ -84,7 +84,7 @@ export const formatPrice = (
   const amount = Number.isFinite(safeCents) && safeCents > 0 ? safeCents / 100 : 0
   const converted = convertPrice(amount, currency, rates)
   const sign = CURRENCY_SIGN[currency] ?? CURRENCY_SIGN.USD
-  return `${sign}${round2(converted).toFixed(2)}`
+  return `${sign}${new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(round2(converted))}`
 }
 
 /** 旧站 main.ts fnComThousandbitDivision：千分位格式化 */

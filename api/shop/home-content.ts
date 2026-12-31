@@ -63,13 +63,15 @@ const products = (value: unknown): HomeProduct[] => list(value).flatMap(raw => {
 })
 const option = (signal: AbortSignal, withToken: boolean): ApiRequestConfig => ({
   withToken, timeout: HOME_CONTENT_TIMEOUT_MS,
-  fetchOptions: { retry: 0, signal },
+  // ofetch skips its own timeout when a caller supplies a signal. Compose both deadlines.
+  fetchOptions: { retry: 0, signal: AbortSignal.any([signal, AbortSignal.timeout(HOME_CONTENT_TIMEOUT_MS)]) },
 })
 type Api = Pick<ApiClient, 'get' | 'post'>
 
 // The homepage renders after hydration; backend data is kept in the page instance,
 // never in a shared SSR cache. Legacy prices are integer cents, not dollars.
 export const homeActivityIds = (siteId: HomeSiteId): number[] => siteId === 1 ? [19, 15] : [1, 2, 3, 15]
+export const HOME_PC_PAGE_SIZES = [10, 20, 30, 50] as const
 export const homeRecommendationPageSize = (device: HomeBannerDevice) => device === 'pc' ? 10 : 20
 export const homeNewsIds = (device: HomeBannerDevice): string[] => device === 'pc' ? ['2', '1'] : ['2']
 export const homeActivityTarget = (activity: HomeActivity) => activity.id === 2
@@ -104,8 +106,8 @@ export async function fetchHomeBrands(api: Api, scope: HomeContentScope, signal:
     return id ? [{ id, name: str(row.name), image: safeHomeMedia(row.logoUrl) }] : []
   }).slice(0, limit)
 }
-export async function fetchHomeRecommendations(api: Api, scope: HomeContentScope, pageNum: number, signal: AbortSignal): Promise<HomePage<HomeProduct>> {
-  const pageSize = homeRecommendationPageSize(scope.device)
+export async function fetchHomeRecommendations(api: Api, scope: HomeContentScope, pageNum: number, signal: AbortSignal, requestedSize = homeRecommendationPageSize(scope.device)): Promise<HomePage<HomeProduct>> {
+  const pageSize = scope.device === 'pc' && HOME_PC_PAGE_SIZES.some(size => size === requestedSize) ? requestedSize : homeRecommendationPageSize(scope.device)
   const raw = await api.post(HOME_CONTENT_API.product, { pageNum, pageSize, userId: '', exNation: String(scope.siteId) }, option(signal, true))
   const items = products(raw).slice(0, pageSize)
   const total = positive(record(raw).total ?? record(homeResponseData(raw)).total) ?? items.length

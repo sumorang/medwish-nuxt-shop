@@ -179,6 +179,10 @@ test('B1.5 价格换算与格式化纯函数：旧站 fnComExchange / fnComPrice
 
   // 分转元（÷100）再换算，两位小数
   assert.equal(formatPrice(1234, 'USD'), '$12.34')
+  assert.equal(formatPrice(120000000, 'USD'), '$1,200,000.00')
+  assert.equal(formatPrice(120000000, 'MXN', { MXN: 18.5 }), 'Mex$22,200,000.00')
+  assert.equal(formatPrice(99999, 'USD'), '$999.99')
+  assert.equal(formatPrice(100000, 'USD'), '$1,000.00')
   assert.equal(formatPrice(1234, 'MXN'), 'Mex$246.80')
   assert.equal(formatPrice(1234, 'MXN', { MXN: 20.5 }), 'Mex$252.97') // 12.34 × 20.5 = 252.97
 })

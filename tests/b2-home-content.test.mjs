@@ -4,6 +4,7 @@ import http from 'node:http'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { build } from 'esbuild'
+import { $fetch } from 'ofetch'
 import { httpRequest, startNitroServer } from './helpers/http.mjs'
 import { findChrome, launchBrowserSession } from './helpers/cdp-browser.mjs'
 
@@ -65,8 +66,14 @@ test('B2-02 old site API contract, site distinctions and read-only price values'
     ['POST','/shop/pm/article/list',{pageNum:1,pageSize:6,articleType:'2'}],
     ['GET','/system/dict/data/type/index_join',null],
   ])
-  assert.ok(calls.every(c => c.config.fetchOptions.retry === 0 && c.config.fetchOptions.signal === signal))
+  assert.ok(calls.every(c => c.config.fetchOptions.retry === 0 && c.config.fetchOptions.signal instanceof AbortSignal && !c.config.fetchOptions.signal.aborted && c.config.timeout === 5000))
   assert.equal(calls[0].config.withToken,true)
+  assert.equal((await fetchHomeRecommendations(api, main, 2, signal, 20)).items.length, 20)
+  assert.deepEqual(calls.at(-1).body,{pageNum:2,pageSize:20,userId:'',exNation:'0'})
+  await fetchHomeRecommendations(api, mx, 2, signal, 50)
+  assert.equal(calls.at(-1).body.pageSize,20)
+  await fetchHomeRecommendations(api, main, 1, signal, 99)
+  assert.equal(calls.at(-1).body.pageSize,10)
   assert.equal(calls[1].config.withToken,false)
   assert.deepEqual(homeNewsIds('pc'), ['2','1'])
   assert.deepEqual(homeNewsIds('mobile'), ['2'])
@@ -94,9 +101,43 @@ const listen = async (handler, port = 0) => {
   await new Promise((resolve,reject) => {server.once('error',reject);server.listen(port,'127.0.0.1',resolve)})
   return { server, port:server.address().port, close:()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve)}) }
 }
+test('B2-02-R1 actual ofetch deadline closes a hung request, preserves siblings, and honors caller cancellation', {timeout:15000}, async () => {
+  const hits = []
+  const closed = new Set()
+  const mock = await listen((req,res) => {
+    const id = new URL(req.url,'http://127.0.0.1').searchParams.get('id')
+    hits.push(id)
+    res.on('close', () => closed.add(id))
+    if (id === '2') { res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({data:{activityName:'Sibling',productVoList:[]}})) }
+    // Requests 1 and 3 deliberately never send a response.
+  })
+  const api = { get: (path,config) => $fetch(path,{baseURL:'http://127.0.0.1:'+mock.port,query:config.query,timeout:config.timeout,...config.fetchOptions}) }
+  const scope = {siteId:0,device:'pc'}
+  const parent = new AbortController(), caller = new AbortController()
+  let timer
+  try {
+    const started=performance.now()
+    const hung=assert.rejects(fetchHomeActivity(api,scope,1,parent.signal))
+    const cancelled=assert.rejects(fetchHomeActivity(api,scope,3,caller.signal))
+    timer=setTimeout(()=>caller.abort(),150)
+    assert.equal((await fetchHomeActivity(api,scope,2,parent.signal)).title,'Sibling')
+    await cancelled
+    assert.ok(performance.now()-started < 2000,'caller abort must not wait for 5s deadline')
+    await hung
+    const elapsed=performance.now()-started
+    assert.ok(elapsed>=4700&&elapsed<7500,'deadline elapsed: '+elapsed)
+    assert.equal(parent.signal.aborted,false,'one request deadline must not abort the section generation')
+    // The transport should see both formerly open connections close.
+    const closeDeadline=performance.now()+2000
+    while ((!closed.has('1')||!closed.has('3')) && performance.now()<closeDeadline) await new Promise(r=>setTimeout(r,20))
+    assert.ok(closed.has('1')&&closed.has('3'),'hung and cancelled sockets must close')
+    assert.deepEqual(hits.sort(),['1','2','3'],'no retry or duplicate request')
+  } finally { clearTimeout(timer); parent.abort(); caller.abort(); await mock.close() }
+})
+
 const startMock = async () => {
   const calls = []
-  const control = { failBrand: false, delay: 0 }
+  const control = { failBrand: false, delay: 0, failPageOnce: false }
   const mock = await listen(async (req,res) => {
     const u = new URL(req.url,'http://127.0.0.1')
     if (u.pathname.startsWith('/mock-img/')) {
@@ -121,9 +162,13 @@ const startMock = async () => {
     if (path.endsWith('/activity/list/productList')) return send({data:{activityName:site+' Activity '+params.id,description:'QA Activity',discount:10,productVoList:fixture(7,site)}})
     if (path.endsWith('/hospitalSolution/list')) return send({data:Array.from({length:8},(_,i)=>({solutionId:i+1,solutionName:'Hospital Solution '+(i+1),imgUrl:'/dev-api/mock-img/solution.svg',categoryVoList:[{categoryName:'Equipment'},{categoryName:'Medical Devices'}],productVoList:fixture(3,'Solution')}))})
     if (path.endsWith('/brand/list')) return control.failBrand ? send({},500) : send({rows:Array.from({length:params.pageSize},(_,i)=>({id:i+1,name:site+' Brand '+(i+1),logoUrl:'/dev-api/mock-img/brand.svg'}))})
-    if (path.endsWith('/product/list')) return send({total:params.pageSize*2,rows:fixture(params.pageSize,site,(params.pageNum-1)*params.pageSize)})
+    if (path.endsWith('/product/list')) {
+      if (control.failPageOnce && params.pageNum === 2) { control.failPageOnce=false; return send({},500) }
+      const offset=(params.pageNum-1)*params.pageSize
+      return send({total:45,rows:fixture(Math.min(params.pageSize,Math.max(0,45-offset)),site,offset)})
+    }
     if (path.endsWith('/article/list')) return send({rows:Array.from({length:params.pageSize},(_,i)=>({articleId:i+1,title:'News '+params.articleType+' '+(i+1),mainImgUrl:'/dev-api/mock-img/news.svg'}))})
-    if (path.includes('/system/dict/data/type/')) return send({data:[{dictValue:'1',dictLabel:'/dev-api/mock-img/certificate.svg',remark:''}]})
+    if (path.includes('/system/dict/data/type/')) return send({data:Array.from({length:path.endsWith('index_join_sp')?1:4},(_,i)=>({dictValue:String(i+1),dictLabel:'/dev-api/mock-img/certificate-'+i+'.svg',remark:''}))})
     return send({data:[]})
   })
   return {...mock,calls,control}
@@ -166,7 +211,7 @@ test('B2-02 production Chrome: six entries, legacy order, counts, prices and def
       res.on('close',()=>{if(!res.writableEnded)upstream.destroy()})
     }, 80)
     assert.ok(findChrome(),'Chrome required for homepage browser proof')
-    browser=await launchBrowserSession(findChrome(),['MAP * ~NOTFOUND'],['--force-device-scale-factor=1','--no-proxy-server','--disable-features=HttpsUpgrades'])
+    browser=await launchBrowserSession(findChrome(),['EXCLUDE 127.0.0.1', 'MAP * ~NOTFOUND'],['--force-device-scale-factor=1','--no-proxy-server','--disable-features=HttpsUpgrades'])
     if(process.env.HOME_CONTENT_DIAG){
       await browser.send('Network.enable')
       browser.onEvent('Network.loadingFailed',e=>console.log('FAILED',e.errorText,e.type))
@@ -214,16 +259,79 @@ test('B2-02 production Chrome: six entries, legacy order, counts, prices and def
         assert.deepEqual(requestSlice.filter(c=>c.path.endsWith('/activity/list/productList')).map(c=>Number(c.params.id)).sort((a,b)=>a-b),mx?[15,19]:[1,2,3,15])
         assert.ok(requestSlice.filter(c=>c.path.endsWith('/product/list')).every(c=>c.params.exNation===(mx?'1':'0')&&c.params.pageSize===(mobile?20:10)))
         assert.equal(requestSlice.filter(c=>c.path.endsWith('/articleCategory/listTree')).length,1)
-        // Wait for client currency rate; the existing cents convention is $100.00 / Mex$2150.00.
+        // Wait for client currency rate; the legacy display is $100.00 / Mex$2,150.00.
         const price=await browser.waitOrThrow(async()=>{
-          const x=await browser.evalInPage(read);return x?.price===(mx?'Mex$2150.00':'$100.00')?x.price:null
+          const x=await browser.evalInPage(read);return x?.price===(mx?'Mex$2,150.00':'$100.00')?x.price:null
         },label+' '+device+' price')
-        evidence.push({label,device,...s,price})
+        const visual=await browser.waitOrThrow(()=>browser.evalInPage(`(() => {
+          const activity=document.querySelector('.activity-section:not(.compact-activity)');
+          const brand=document.querySelector('.brands .section-heading');
+          const partners=document.querySelector('.partners');
+          const supplier=document.querySelector('.supplier');
+          if(!activity||!brand||!partners?.querySelector('.certificates button')||!supplier)return null;
+          const activityPrice=getComputedStyle(activity.querySelector('.activity-price'));
+          const partnerCards=[...partners.querySelectorAll('.partner-block')].map(x=>x.getBoundingClientRect());
+          return {activityPrice:activityPrice.color,activityWeight:activityPrice.fontWeight,
+            activitySize:activityPrice.fontSize,activityAlignment:activityPrice.textAlign,
+            activityWidth:activity.querySelector('.activity-card').getBoundingClientRect().width,
+            activityArrows:activity.querySelectorAll('.slide-control').length,
+            brandTitle:getComputedStyle(brand.querySelector('.section-title')).color,
+            brandDesc:getComputedStyle(brand.querySelector('.section-description')).color,
+            brandStripe:getComputedStyle(brand,'::before').width,brandStripeDisplay:getComputedStyle(brand,'::before').display,
+            brandBackground:getComputedStyle(document.querySelector('.brands')).backgroundImage,
+            activityIcon:!!activity.querySelector('.activity-heading-icon'),certArrows:partners.querySelectorAll('.partner-arrow').length,
+            partnersOnSameRow:Math.abs(partnerCards[0].top-partnerCards[1].top)<1,
+            supplierBg:getComputedStyle(supplier).backgroundColor,supplierDirection:getComputedStyle(supplier).flexDirection,
+            supplierRadius:getComputedStyle(supplier.querySelector('button')).borderRadius};
+        })()`),'legacy visual details')
+        assert.equal(visual.activityPrice,'rgb(248, 99, 57)')
+        assert.equal(visual.activityWeight,'700')
+        assert.equal(visual.activityAlignment,'left')
+        assert.equal(visual.activitySize,mobile?'15px':'24px')
+        assert.equal(visual.brandTitle,'rgb(0, 0, 0)')
+        assert.equal(visual.brandDesc,'rgb(0, 128, 22)')
+        assert.equal(visual.brandBackground,'none')
+        assert.equal(visual.brandStripeDisplay,mobile?'none':'block')
+        if(!mobile) assert.equal(visual.brandStripe,'5px')
+        assert.equal(visual.activityIcon,true)
+        assert.equal(visual.activityArrows,2)
+        assert.equal(visual.certArrows,2)
+        assert.equal(visual.partnersOnSameRow,true)
+        assert.equal(visual.supplierBg,'rgb(232, 245, 233)')
+        assert.equal(visual.supplierDirection,mobile?'column':'row')
+        assert.equal(visual.supplierRadius,'20px')
+        if(mobile) assert.ok(Math.abs(visual.activityWidth-80)<1)
+        evidence.push({label,device,...s,price,visual})
         if(screenshotDir){
           await browser.evalInPage("document.querySelector('[data-testid=home-solutions]').scrollIntoView({block:'start'});true")
           await browser.waitTwoFrames()
           const shot=await browser.send('Page.captureScreenshot',{format:'png',fromSurface:true})
           writeFileSync(join(screenshotDir,label+'-'+device+'.png'),Buffer.from(shot.data,'base64'))
+        }
+        if(label==='Main'&&!mobile){
+          stage='PC pagination complete control, failure/retry, size and jump'
+          const pag=()=>browser.evalInPage(`(() => ({active:document.querySelector('.recommendation-pagination [aria-current=page]')?.textContent, total:document.querySelector('.pagination-total')?.textContent, size:document.querySelector('.recommendation-pagination select')?.value, names:[...document.querySelectorAll('.product-name')].map(x=>x.textContent)}))()`)
+          const beforePage=await pag()
+          assert.equal(beforePage.total,'Total 45');assert.equal(beforePage.active,'1');assert.equal(beforePage.size,'10')
+          mock.control.failPageOnce=true
+          await browser.evalInPage(`document.querySelector('[aria-label="Next page"]').click();true`)
+          await browser.waitOrThrow(()=>browser.evalInPage('!!document.querySelector(".page-message.retry")'),'failed next page retry')
+          assert.deepEqual(await pag(),beforePage)
+          await browser.evalInPage('document.querySelector(".page-message.retry").click();true')
+          await browser.waitOrThrow(async()=> (await pag()).active==='2','retry loads page 2')
+          await browser.evalInPage(`document.querySelector('[aria-label="Previous page"]').click();true`)
+          await browser.waitOrThrow(async()=> (await pag()).active==='1','previous page')
+          await browser.evalInPage(`(() => {const el=document.querySelector('[aria-label="Products per page"]');el.value='20';el.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)
+          await browser.waitOrThrow(async()=> {const x=await pag();return x.size==='20'&&x.names.length===20},'page size changes backend request')
+          await browser.evalInPage(`(() => {const el=document.querySelector('[aria-label="Go to page"]');el.value='3';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));return true})()`)
+          await browser.waitOrThrow(async()=> {const x=await pag();return x.active==='3'&&x.names.length===5},'go to last page')
+          const reqs=mock.calls.filter(c=>c.path.endsWith('/product/list')).slice(-5).map(c=>[c.params.pageNum,c.params.pageSize])
+          assert.deepEqual(reqs,[[2,10],[2,10],[1,10],[1,20],[3,20]])
+        }
+        if(label==='Main'&&mobile){
+          stage='H5 certification carousel'
+          await browser.evalInPage(`document.querySelector('.partner-block:nth-child(2) .partner-arrow.next').click();true`)
+          await browser.waitOrThrow(()=>browser.evalInPage(`document.querySelector('.partner-images.certificates').scrollLeft>10`),'certificate next slide')
         }
       }
     }

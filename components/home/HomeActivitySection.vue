@@ -1,6 +1,6 @@
 <template>
   <section v-if="activity?.products.length" class="activity-section" :class="{ 'compact-activity': compact }" :data-testid="'home-activity-' + activity.id">
-    <HomeSectionHeading :title="activity.title" :description="activity.description" compact @open="$emit('open-section', activity)" />
+    <HomeSectionHeading :title="activity.title" :description="activity.description" :variant="compact ? undefined : 'activity'" compact @open="$emit('open-section', activity)" />
     <div class="activity-carousel" @mouseenter="paused = true" @mouseleave="paused = false" @focusin="paused = true" @focusout="paused = false">
       <div ref="strip" class="activity-strip">
         <article v-for="product in visibleProducts" :key="product.id" class="activity-card">
@@ -12,7 +12,7 @@
           <button v-else type="button" class="quotation" @click="$emit('quotation', product)">Get Quotation</button>
         </article>
       </div>
-      <template v-if="!compact && isPc && activity.products.length > 5">
+      <template v-if="!compact && activity.products.length > (isPc ? 5 : 4)">
         <button class="slide-control previous" type="button" aria-label="Previous products" @click="move(-1)">‹</button>
         <button class="slide-control next" type="button" aria-label="Next products" @click="move(1)">›</button>
       </template>
@@ -39,7 +39,8 @@ const visibleProducts = computed(() => {
 function move(direction: number) {
   const el = strip.value
   if (!el) return
-  const step = (el.firstElementChild?.getBoundingClientRect().width ?? el.clientWidth) + 12
+  const gap = Number.parseFloat(getComputedStyle(el).columnGap) || 0
+  const step = (el.firstElementChild?.getBoundingClientRect().width ?? el.clientWidth) + gap
   el.scrollBy({ left: direction * step, behavior: 'smooth' })
 }
 let timer: ReturnType<typeof setInterval> | undefined
@@ -64,20 +65,25 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
 .activity-image :deep(img) { transition: transform .3s; }
 .activity-image:hover :deep(img) { transform: scale(1.04); }
 .activity-discount { position: absolute; top: 0; left: 0; padding: 6px 10px; background: #008016; color: white; font-size: 18px; }
-.activity-price { border: 0; background: transparent; width: 100%; color: #e55042; font-size: 20px; font-weight: 600; line-height: 40px; cursor: pointer; }
+.activity-price { border: 0; background: transparent; width: 100%; color: #f86339; font-size: 24px; font-weight: 700; line-height: 40px; text-align: left; padding: 0 8px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .quotation { color: white; border: 0; background: #008016; border-radius: 16px; padding: 6px 12px; margin-top: 4px; width: 100%; cursor: pointer; }
 .slide-control { position: absolute; top: 42%; width: 30px; height: 45px; border: 0; background: rgba(0,0,0,.3); color: white; font-size: 30px; cursor: pointer; }
 .previous { left: 12px; } .next { right: 12px; }
 .compact-activity .activity-card { flex-basis: calc((100% - 24px)/3); }
 .compact-activity .activity-image { height: 225px; }
+@media (min-width: 751px) and (max-width: 1580px) {
+  .activity-section:not(.compact-activity) .activity-image { height: 3.52rem; }
+}
 @media (max-width: 750px) {
   .activity-section { margin: 0 0 .24rem; padding-bottom: .14rem; border-radius: 4px; }
   .activity-carousel { padding: 0 .12rem; }
-  .activity-strip { gap: .12rem; }
-  .activity-card { flex: 0 0 2.18rem; min-width: 0; }
-  .activity-image { height: 2.82rem; padding: .1rem; }
+  .activity-strip { gap: .07rem; }
+  .activity-card { flex: 0 0 1.6rem; min-width: 0; }
+  .activity-image { height: 2.16rem; padding: .1rem; }
   .activity-discount { font-size: .24rem; padding: .06rem .12rem; }
-  .activity-price { font-size: .30rem; line-height: .62rem; }
+  .activity-price { font-size: .30rem; line-height: .60rem; padding: 0; }
+  .slide-control { width: .38rem; height: .58rem; font-size: .4rem; color: #008016; background: rgba(255,255,255,.82); }
+  .previous { left: .12rem; } .next { right: .12rem; }
   .quotation { font-size: .24rem; padding: .1rem .06rem; margin-top: .07rem; }
   .compact-activity .activity-card { flex-basis: calc((100% - .12rem)/2); }
   .compact-activity .activity-image { height: 2.2rem; }
