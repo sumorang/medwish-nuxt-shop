@@ -149,7 +149,7 @@ function changePageSize(event: Event) {
 const store = useAppStore()
 const { site, requestContext } = useSite()
 const { sitePath } = useSitePath()
-const { navigateOrDefer, goNewsCategory, openExternal } = useShopNavigation()
+const { navigateOrDefer, goNewsCategory, openExternal, catalogRouting } = useShopNavigation()
 const money = (cents: number) => formatPrice(cents, store.currency, store.currencyRateObj)
 const go = (path: string, query?: Record<string, string>, feature: DeferredFeatureKey = 'category') => navigateOrDefer({ path, query }, feature)
 function openActivity(activity: HomeActivity) {
@@ -179,6 +179,7 @@ function followLink(url: string) {
     siteCode: site.value.siteCode as SiteCode,
     requestBasePath: requestContext.value?.requestBasePath ?? '',
     requestHost: requestContext.value?.requestHost,
+    catalog: catalogRouting?.value,
     sitePath, defaultDeferredFeature: 'article',
   })
   if (resolved.kind === 'external') openExternal(resolved.href)

@@ -14,7 +14,7 @@ const props = defineProps<{
   isPc: boolean
 }>()
 
-const { navigateOrDefer, openExternal, openSiteEntry } = useShopNavigation()
+const { navigateOrDefer, openExternal, openSiteEntry, catalogRouting } = useShopNavigation()
 const { site, requestContext } = useSite()
 const { sitePath } = useSitePath()
 
@@ -42,6 +42,7 @@ const resolvedLink = computed<ResolvedHomeLink>(() =>
     siteCode: currentSiteCode.value,
     requestBasePath: currentBasePath.value,
     requestHost: requestContext.value?.requestHost ?? null,
+    catalog: catalogRouting?.value,
     sitePath,
     pagePlusImage: props.advertisement?.pagePlusImage,
     defaultDeferredFeature: 'category',

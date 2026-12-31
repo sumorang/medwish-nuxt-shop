@@ -1,6 +1,6 @@
 # Medwish SSR 迁移清单
 
-**2026-12-31 · B1、B2-01 与 B2-02 已签收。** B1（`528fd18`）、首页首屏与公共布局（`0104a2a`）、首页剩余模块及全局超时修复（`cb966fa`）均已由项目负责人签收。B2-00、B1-SNAPSHOT-01 与 SSR-PERF-01 技术验收已通过。负责人批准 SSR 优先、旧 CSR 保留的混合上线方向，HYBRID-02（`ce2a23c`）本地验收已签收；HYBRID-03 双向交接开发候选待独立验收。真实 Nginx 与预发布尚未验证；尚未部署。
+**2026-12-31 · B1、B2-01 与 B2-02 已签收。** B1（`528fd18`）、首页首屏与公共布局（`0104a2a`）、首页剩余模块及全局超时修复（`cb966fa`）均已由项目负责人签收。B2-00、B1-SNAPSHOT-01 与 SSR-PERF-01 技术验收已通过。负责人批准 SSR 优先、旧 CSR 保留的混合上线方向，HYBRID-02（`ce2a23c`）本地验收已签收；HYBRID-03（`a63788b`）已正式签收，HYBRID-04A 商品列表 SSR 进入开发。真实 Nginx 与预发布尚未验证；尚未部署。
 
 日常开发统一使用 GitHub 的 `gemini`。单次验收以表中列明的受测 SHA 和范围为准。开发交接、复测及发布按[协作规则](../AGENTS.md)执行。
 
@@ -11,6 +11,7 @@
 | 旧站只读对照 | `medwish-shop@10733e0` | [路由表](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/router/index.ts) · [路由守卫](https://github.com/sumorang/medwish-shop/blob/10733e0af12cd3d5d6d153ae0355d40d6abd74ac/src/permission.ts)。此提交用于历史复核，后续变动另记。 |
 | 混合上线旧站只读对照 | [`2d94c81a39933a8fc205543e9913c9303e16430f`](https://github.com/sumorang/medwish-shop/commit/2d94c81a39933a8fc205543e9913c9303e16430f) | 负责人 2026-12-31 指令：后续新批次使用最新 `develop` 固定 SHA，本批及 B2-02-CLOSEOUT 为该提交，历史基准不变。 |
 | HYBRID-02 本地混合网关 | [`ce2a23c080b6ed8a55df0b515f4566ae3c55d3f8`](https://github.com/sumorang/medwish-nuxt-shop/commit/ce2a23c080b6ed8a55df0b515f4566ae3c55d3f8) | 负责人批准本地验收签收；Kimi QA install/typecheck/build 全通过，全量首轮 190/190，真实旧站产物专项 4/4（51 项 HTTP）、独立黑盒 19/19、Chrome 16/16。真实 Nginx 未验证，列为预发布门禁；非生产配置。外部留档：`Kimi-QA-HYBRID-02-REPORT-ce2a23c.md`。 |
+| HYBRID-03 双向交接 | [`a63788b8b69b0c236a0c97eea8a6857fe9aa5a1a`](https://github.com/sumorang/medwish-nuxt-shop/commit/a63788b8b69b0c236a0c97eea8a6857fe9aa5a1a) | 项目负责人正式签收，Kimi QA 195/195、专项 5/5、51 项真实产物 HTTP 和 49/49 浏览器交接；P0/P1/P2=0。报告 `Kimi-QA-HYBRID-03-REPORT-a63788b.md`。真实 Nginx、真实 Java/第三方登录和支付退款、旧→新 Worker 浏览器级替换仍为预发布门禁；未部署。 |
 | B2-02 首页剩余模块与收口 | [`cb966fa72d2028d4a004502961d3dd3edf7a02c0`](https://github.com/sumorang/medwish-nuxt-shop/commit/cb966fa72d2028d4a004502961d3dd3edf7a02c0) | 项目负责人已签收（2026-12-31）；Kimi QA `install` / `typecheck` / `build` / `test:site` 首轮全部 exit 0，186/186，无 P0/P1；分类及视觉 55/55、超时取消性能 25/25（2 项 QA 探针笔误修正复测留档）。真实 Mock 请求 60003ms 截止，6.2–6.8s 推荐成功，保留独立 SSR 2800ms 预算。外部留档：`Kimi-QA-B2-02-CLOSEOUT-REPORT-cb966fa.md`。P2 H5 供应商高度差 6px、主动取消错误分类观察后续集中处理。未联调真实后端、未上线。 |
 | B1 公共布局及 11 个公开静态页 | [`528fd182dd2b98dc4c06f472a9dfb2d40df5c986`](https://github.com/sumorang/medwish-nuxt-shop/commit/528fd182dd2b98dc4c06f472a9dfb2d40df5c986) | 项目负责人已签收。Kimi QA 默认回归 163/163、SEO 33/33、内容直接对照 195/195、浏览器 22 地址 × 4 种访问方式共 88/88。此版本对照真实旧站的快照专项仍为 9/13、退出码 1，4 项指纹失败须保留。外部留档：`Kimi-QA-B1-Closeout-REPORT-528fd18.md`、`Kimi-QA-B1-Closeout-R1-REPORT-528fd18.md`、`Kimi-QA-B1-Closeout-R1-Addendum-RESULT-528fd18.md`。 |
 | B1-SNAPSHOT-01 | [`f212377cdf0824c00e5cfde5e27949687c690886`](https://github.com/sumorang/medwish-nuxt-shop/commit/f212377cdf0824c00e5cfde5e27949687c690886) | 技术验收通过（Kimi QA 独立测试通过，GPT 技术复审通过）。13 份样本与旧站固定提交按 CRLF 计量逐字节一致；内置、外部 LF、外部 CRLF 专项分别 13/13（内置与覆盖严格验原始字节，独立外部允许纯 LF 或 CRLF）。默认首跑 161/163，SPA 窗口标记用例和父套件计两条失败，同环境复跑 163/163，首次异常根因未定。外部留档：`Kimi-QA-B1-SNAPSHOT-01-REPORT-f212377.md`。 |
@@ -26,10 +27,11 @@
 
 | 范围 | 当前证据或待确认内容 |
 |---|---|
+| HYBRID-04A 商品列表 SSR | [本批范围及开关](plans/deployment/HYBRID-04A-CATALOG.md)；开发候选待独立验收，默认仍为旧站 CSR。商品详情 HYBRID-04B、资讯 HYBRID-05、真实预发布门禁仍待完成。 |
 | 线上首屏性能与历史 17 秒 | SSR-PERF-01 已解决公共布局两组分类串行等待（未调整重试、超时或缓存策略）。真实 Java/Nginx 链路下的线上首访、TTFB、LCP 及历史约 17 秒观测根因仍待联调核查。 |
 | 联调和上线 | 隔离测试未覆盖真实 Java/Nginx 后端、真实 Google Translate 脚本或生产切换。MX 独立 Host 的链接前缀与应用物理路由沿用既有规则，不扩展为新任务。相关验证和业务决策另行单列。 |
-| 首页和旧 URL | 首页全部模块已签收（`cb966fa`）。旧别名 `/registration-promotion`、`/returns` 暂归旧 CSR；动态商品及资讯 URL 待对应 SSR 批次验收。HYBRID-02 只实施已签收公开页的精确网关归属；[HYBRID-03 候选](plans/deployment/HYBRID-03-HANDOFF.md) 实现双开关同源交接，默认仍 Deferred，待独立验收。 |
-| 混合上线 | [HYBRID-02 本地网关合同](plans/deployment/HYBRID-02-LOCAL-GATEWAY.md)：精确公开页白名单、旧站 CSR/资源/API 保留、双站点测试及回滚。真实 Nginx 语法/转发、既有受保护服务、旧 PWA Service Worker、登录态、独立 MX Host 及真实预发布需继续验证；未允许生产启用。[HYBRID-03 双向交接](plans/deployment/HYBRID-03-HANDOFF.md) 候选待独测、HYBRID-04 商品 SSR、HYBRID-05 资讯 SSR、HYBRID-RELEASE 预发布验收按此顺序推进。 |
+| 首页和旧 URL | 首页全部模块已签收（`cb966fa`）。旧别名 `/registration-promotion`、`/returns` 暂归旧 CSR；动态商品及资讯 URL 待对应 SSR 批次验收。HYBRID-02 只实施已签收公开页的精确网关归属；[HYBRID-03 签收](plans/deployment/HYBRID-03-HANDOFF.md) 实现双开关同源交接，默认仍 Deferred，已签收。 |
+| 混合上线 | [HYBRID-02 本地网关合同](plans/deployment/HYBRID-02-LOCAL-GATEWAY.md)：精确公开页白名单、旧站 CSR/资源/API 保留、双站点测试及回滚。真实 Nginx 语法/转发、既有受保护服务、旧 PWA Service Worker、登录态、独立 MX Host 及真实预发布需继续验证；未允许生产启用。[HYBRID-03 双向交接](plans/deployment/HYBRID-03-HANDOFF.md) 已签收、HYBRID-04A 商品列表 SSR、HYBRID-04B 商品详情 SSR、HYBRID-05 资讯 SSR、HYBRID-RELEASE 预发布验收按此顺序推进。 |
 | B2-01 非阻塞待办（P2） | PC 6px 滚动条、H5 Header 行高/Logo/右侧图标顺序、侧栏 flyout 激活色及 View all 圆图列、搜索框内部宽度、首页 keywords；另跟踪 SPA 滚动与点击时序测试稳定性，不阻塞 B2-02。 |
 | 快照脚本维护（低） | B1-SNAPSHOT-01 已解决样本与旧站固定提交不一致问题；快照诊断与读取重复判定仍有维护风险，后续按需整理。 |
 

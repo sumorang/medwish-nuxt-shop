@@ -1,3 +1,4 @@
+import { catalogOwns, type CatalogRoutingOptions } from '~/config/catalog-routing.mjs'
 import { normalizeLogicalPath } from '~/utils/site'
 import { resolveSitePath } from '~/composables/useSitePath'
 import { SITE_DEFINITIONS } from '~/config/sites'
@@ -131,7 +132,7 @@ export function isMigratedShopLogicalPath(logicalPath: string): boolean {
   return MIGRATED_SHOP_LOGICAL_PATHS.some((item) => normalizeLogicalPath(item) === normalized)
 }
 
-export function createMigratedRouteMatcher(basePath: string, siteCode?: SiteCode) {
+export function createMigratedRouteMatcher(basePath: string, siteCode?: SiteCode, catalog: CatalogRoutingOptions = {}) {
   const isMx = siteCode === 'mx' || basePath === '/mx'
   return (fullPath: string): boolean => {
     const rawPath = fullPath.split(/[?#]/)[0] || '/'
@@ -147,6 +148,6 @@ export function createMigratedRouteMatcher(basePath: string, siteCode?: SiteCode
         return false
       }
     }
-    return isMigratedShopLogicalPath(logical)
+    return isMigratedShopLogicalPath(logical) || catalogOwns(logical + fullPath.slice(rawPath.length), catalog)
   }
 }

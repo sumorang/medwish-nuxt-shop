@@ -1,3 +1,4 @@
+import type { CatalogRoutingOptions } from '~/config/catalog-routing.mjs'
 import { SITE_DEFINITIONS } from '~/config/sites'
 import { normalizeLogicalPath, stripBasePath } from '~/utils/site'
 import { createMigratedRouteMatcher, toShopPath } from '~/utils/shop-navigation'
@@ -5,6 +6,7 @@ import type { SiteCode } from '~/types'
 import type { DeferredFeatureKey } from '~/types/shop'
 
 export interface ResolveHomeLinkContext {
+  catalog?: CatalogRoutingOptions
   siteCode: SiteCode
   requestBasePath: '' | '/mx'
   requestHost?: string | null
@@ -142,7 +144,7 @@ export const resolveHomeLinkTarget = (
 
   // 站内目标（相对地址或站内绝对地址）
   const physicalPath = toShopPath(parsed.pathname, ctx.requestBasePath, ctx.siteCode)
-  const isMigrated = createMigratedRouteMatcher(ctx.requestBasePath, ctx.siteCode)(physicalPath)
+  const isMigrated = createMigratedRouteMatcher(ctx.requestBasePath, ctx.siteCode, ctx.catalog)(physicalPath + parsed.search + parsed.hash)
   const deferredQuery = searchParamsToRecord(parsed.searchParams)
   const internalQuery = searchParamsToMultiRecord(parsed.searchParams)
   const hash = parsed.hash || undefined

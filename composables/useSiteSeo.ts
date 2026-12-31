@@ -1,5 +1,7 @@
 import { computed } from 'vue'
-import { useHead, useRoute, useRuntimeConfig, useSeoMeta } from '#app'
+import { useHead, useRoute, useRuntimeConfig, useSeoMeta, useState } from '#app'
+import type { CatalogPageSeo } from '~/types/catalog'
+import { catalogOwns } from '~/config/catalog-routing.mjs'
 import type { RouteMeta } from 'vue-router'
 import { SITE_DEFINITIONS } from '~/config/sites'
 import { isPrivatePath, resolvePageSeoTitle, resolveSiteLogicalPath } from '~/utils/site'
@@ -36,20 +38,31 @@ export const useSiteSeo = () => {
     return resolveSiteLogicalPath(route.path, currentSiteCode.value)
   })
 
+  const catalogState = useState<CatalogPageSeo | null>('catalog-page-seo', () => null)
+  const catalogSeo = computed(() => {
+    const logical = route.path.startsWith('/mx/') ? route.path.slice(3) : route.path
+    if (config.public.catalogEnabled !== true || config.public.hybridHandoffEnabled !== true || !catalogOwns(logical + route.fullPath.slice(route.path.length), { catalogEnabled: true, catalogCategoryPaths: config.public.catalogCategoryPaths })) return null
+    return catalogState.value?.scope === currentSiteCode.value + ':' + route.fullPath.split('#', 1)[0] ? catalogState.value : null
+  })
+  const canonical = computed(() => {
+    const value = requestContext.value?.canonicalUrl
+    return value && catalogSeo.value ? value.split('?')[0] + catalogSeo.value.search : value
+  })
+
   const resolvedTitle = computed(() => {
     return resolvePageSeoTitle({
       siteCode: currentSiteCode.value,
       logicalPath: logicalPath.value,
-      rawTitle: pageMeta.value.seo?.title
+      rawTitle: catalogSeo.value?.title || pageMeta.value.seo?.title
     })
   })
 
   const resolvedDescription = computed(() =>
-    pageMeta.value.seo?.description?.trim() || siteSeo.value.defaultDescription
+    catalogSeo.value?.description || pageMeta.value.seo?.description?.trim() || siteSeo.value.defaultDescription
   )
 
   const globalRobots = computed(() => requestContext.value?.robotsDirective)
-  const pageNoindex = computed(() => pageMeta.value.seo?.noindex === true || isPrivatePath(logicalPath.value))
+  const pageNoindex = computed(() => catalogSeo.value?.noindex === true || pageMeta.value.seo?.noindex === true || isPrivatePath(logicalPath.value))
   const resolvedRobots = computed(() => globalRobots.value || (pageNoindex.value ? 'noindex, nofollow' : undefined))
 
   const canOutputCanonical = computed(() => {
@@ -70,11 +83,11 @@ export const useSiteSeo = () => {
     htmlAttrs: {
       lang: computed(() => siteSeo.value.htmlLang)
     },
-    link: computed(() => canOutputCanonical.value && requestContext.value?.canonicalUrl
-      ? [{ key: 'canonical', rel: 'canonical', href: requestContext.value.canonicalUrl }]
+    link: computed(() => canOutputCanonical.value && canonical.value
+      ? [{ key: 'canonical', rel: 'canonical', href: canonical.value }]
       : []),
     meta: computed(() => {
-      const keywords = pageMeta.value.seo?.keywords?.trim()
+      const keywords = catalogSeo.value?.keywords || pageMeta.value.seo?.keywords?.trim()
       return keywords ? [{ key: 'keywords', name: 'keywords', content: keywords }] : []
     })
   })
@@ -85,7 +98,7 @@ export const useSiteSeo = () => {
     robots: resolvedRobots,
     ogTitle: resolvedTitle,
     ogDescription: resolvedDescription,
-    ogUrl: computed(() => canOutputCanonical.value ? requestContext.value?.canonicalUrl : undefined),
+    ogUrl: computed(() => canOutputCanonical.value ? canonical.value : undefined),
     ogType: computed(() => pageMeta.value.seo?.ogType || 'website'),
     ogSiteName: computed(() => siteSeo.value.ogSiteName),
     ogLocale: computed(() => siteSeo.value.ogLocale),

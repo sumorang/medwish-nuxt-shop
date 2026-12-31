@@ -1,3 +1,5 @@
+import { catalogPaths, isLegacyImageSearch } from './catalog-routing.mjs'
+
 // HYBRID-02: exact public document ownership. This does not change Nuxt SPA
 // navigation. Main and /mx use the same explicitly approved page whitelist.
 // Independent MX host is test-only, and its CSR deployment base is not approved.
@@ -50,8 +52,19 @@ export const HYBRID_RULES = Object.freeze(rules)
 export const DEFAULT_OWNER = 'legacy-main-page'
 export const PRESERVED_OWNERS = Object.freeze(['dev-api', 'prod-api-existing', 'admin-existing', 'supplier-existing'])
 const compiled = rules.map(({ pattern, owner, ignoreCase }) => [new RegExp(pattern, ignoreCase ? 'i' : ''), owner])
-export function rawRouteOwner(target) {
-  return compiled.find(([re]) => re.test(target))?.[1] ?? DEFAULT_OWNER
+export function hybridPaths(options = {}) { return [...SSR_LOGICAL_PATHS, ...catalogPaths(options)] }
+export function hybridRules(options = {}) {
+  const extra = catalogPaths(options).flatMap(p => ['', '/mx'].map(prefix => ({ pattern: '^' + literal(prefix + p) + end, owner: 'nuxt-page', ignoreCase: false })))
+  // All extras are validated against the fixed/reserved roots. Insert before
+  // the final generic MX catch-all, after the original ownership rules.
+  return [...HYBRID_RULES.slice(0, -1), ...extra, HYBRID_RULES.at(-1)]
+}
+export function rawRouteOwner(target, options = {}) {
+  const owner = compiled.find(([re]) => re.test(target))?.[1] ?? DEFAULT_OWNER
+  if (!owner.startsWith('legacy-') || !owner.endsWith('-page')) return owner
+  const path = target.split('?', 1)[0]
+  const logical = path.startsWith('/mx/') ? path.slice(3) : path
+  return catalogPaths(options).includes(logical) ? 'nuxt-page' : owner
 }
 
 // Raw URI routing must not cause percent-encoded spellings or normalized paths
@@ -71,7 +84,7 @@ export function hostSite(host, testMxHost = false) {
   return null
 }
 
-export function classifyHybridRequest({ host, target, method = 'GET', ssrEnabled = true, testMxHost = false }) {
+export function classifyHybridRequest({ host, target, method = 'GET', ssrEnabled = true, testMxHost = false, ...catalog }) {
   const siteByHost = hostSite(host, testMxHost)
   if (!siteByHost) return local(421, 'unknown host')
   if (typeof target !== 'string' || !target.startsWith('/') || target.includes('#')) return local(400, 'invalid target')
@@ -81,13 +94,14 @@ export function classifyHybridRequest({ host, target, method = 'GET', ssrEnabled
   let decoded
   try { decoded = decodeURIComponent(path) } catch { return local(400, 'malformed encoding') }
   if (unsafePatterns.some(re => re.test(target)) || /[\\\u0000-\u001f\u007f]/.test(decoded) || decoded.split('/').some(p => p === '.' || p === '..')) return local(400, 'ambiguous path')
-  let owner = rawRouteOwner(target)
-  if (owner !== rawRouteOwner(decoded)) return local(400, 'encoded ownership boundary')
+  let owner = rawRouteOwner(target, catalog)
+  if (owner !== rawRouteOwner(decoded, catalog)) return local(400, 'encoded ownership boundary')
   const site = siteByHost === 'mx' || path === '/mx' || path.startsWith('/mx/') ? 'mx' : 'main'
   if (!PRESERVED_OWNERS.includes(owner) && method !== 'GET' && method !== 'HEAD') return local(405, 'document/resource method not allowed')
   if (owner === 'missing') return local(404, 'unowned or private resource')
   if (owner === 'reserved') return local(503, 'existing contract not yet configured')
   if (owner === 'redirect-mx') return siteByHost === 'mx' ? local(503, 'independent MX CSR base not confirmed') : local(308, 'MX root', { location: `/mx/${query}` })
+  if (owner === 'nuxt-page' && isLegacyImageSearch((target.startsWith('/mx/') ? target.slice(3) : target))) owner = `legacy-${site}-page`
   if (owner === 'nuxt-page' && !ssrEnabled) owner = `legacy-${site}-page`
   if (siteByHost === 'mx' && owner.startsWith('legacy-')) return local(503, 'independent MX CSR base not confirmed')
   const upstreamTarget = owner === 'dev-api' ? target.slice('/dev-api'.length) : target

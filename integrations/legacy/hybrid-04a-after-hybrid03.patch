@@ -1,0 +1,27 @@
+diff --git a/src/utils/hybrid-handoff.mjs b/src/utils/hybrid-handoff.mjs
+index 880bf64..f019f97 100644
+--- a/src/utils/hybrid-handoff.mjs
++++ b/src/utils/hybrid-handoff.mjs
+@@ -33,9 +33,12 @@ export async function loadHandoffManifest(fetcher = fetch) {
+   } catch { return null } finally { clearTimeout(timer) }
+ }
+ 
++// The image file lives in the old SPA; its result document must stay there.
++const imageSearch = input => /^\/product[?](?:[^#]*&)?picSearchVal=picSearch(?:&|#|$)/.test(input)
++
+ export function legacyTarget(input, manifest, allowDynamic = false) {
+   const target = splitLogical(input)
+-  if (!target || !manifest?.enabled || manifest.paths.includes(target.path)) return null
++  if (!target || !manifest?.enabled || (manifest.paths.includes(target.path) && !imageSearch(input))) return null
+   const root = target.path.split('/')[1]
+   if (!root || restrictedRoots.has(root.toLowerCase())) return null
+   if (exact.has(target.path)) return { ...target, input, guest: guest.has(target.path) }
+@@ -60,7 +63,7 @@ export function makeLegacyDocument(input, { base, manifest, allowDynamic = false
+ 
+ export function ssrDocumentFor(input, base, manifest, initial = false) {
+   const target = splitLogical(input)
+-  if (initial || !target || !manifest?.enabled || !manifest.paths.includes(target.path) || (base !== '' && base !== '/mx')) return null
++  if (initial || !target || !manifest?.enabled || !manifest.paths.includes(target.path) || imageSearch(input) || (base !== '' && base !== '/mx')) return null
+   return `${base}${input}`
+ }
+ 

@@ -68,6 +68,8 @@ export default defineNuxtConfig({
       // 客户端请求默认超时时间（毫秒）
       apiTimeout: DEFAULT_API_TIMEOUT_MS,
       hybridHandoffEnabled: process.env.NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED === 'true',
+      catalogEnabled: process.env.NUXT_PUBLIC_CATALOG_ENABLED === 'true',
+      catalogCategoryPaths: '[]',
       // 站点正式域名（Canonical 唯一 Origin 来源，不信任请求 Host）
       siteOrigin,
       // Host 白名单环境（prod / staging / dev，SSR 与客户端 SPA 路由切换共用同一来源）

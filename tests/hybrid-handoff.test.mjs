@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import http from 'node:http'
 import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
+import { readFile, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
 import vm from 'node:vm'
 import { createHandoffManifest, loadHandoffManifest, legacyTarget, makeLegacyDocument, ssrDocumentFor, safeReturnTarget, readLegacyToken, splitLogical, MANIFEST_PATH } from '../config/hybrid-handoff.mjs'
 import { SSR_LOGICAL_PATHS } from '../config/hybrid-routing.mjs'
@@ -80,7 +84,13 @@ async function patchNewFile(name) {
 }
 
 test('HYBRID-03 legacy patch contract and worker: navigation network-only, offline 503, only allowed static assets cached', async () => {
-  assert.equal(await patchNewFile('src/utils/hybrid-handoff.mjs'), (await readFile(new URL('../config/hybrid-handoff.mjs', import.meta.url), 'utf8')).replace(/\r\n/g, '\n'))
+  const dir = await mkdtemp(join(tmpdir(), 'hybrid-04a-patch-'))
+  try {
+    await mkdir(join(dir, 'src/utils'), {recursive:true})
+    await writeFile(join(dir, 'src/utils/hybrid-handoff.mjs'), await patchNewFile('src/utils/hybrid-handoff.mjs'))
+    execFileSync('git', ['apply', fileURLToPath(new URL('../integrations/legacy/hybrid-04a-after-hybrid03.patch', import.meta.url))], {cwd:dir})
+    assert.equal((await readFile(join(dir,'src/utils/hybrid-handoff.mjs'),'utf8')).replace(/\r\n/g,'\n'), (await readFile(new URL('../config/hybrid-handoff.mjs', import.meta.url), 'utf8')).replace(/\r\n/g, '\n'))
+  } finally { await rm(dir,{recursive:true,force:true}) }
   const events = {}, calls = [], cache = new Map()
   let offline = false, cacheControl = 'public', type = 'image/png'
   const self = { location: { origin: 'https://www.medwish.com' }, addEventListener: (name, cb) => { events[name] = cb }, skipWaiting: async () => {}, clients: { claim: async () => {} } }

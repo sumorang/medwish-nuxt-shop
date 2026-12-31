@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import { realpath, stat, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { classifyHybridRequest, SSR_LOGICAL_PATHS } from '../config/hybrid-routing.mjs'
+import { classifyHybridRequest, hybridPaths } from '../config/hybrid-routing.mjs'
 import { createHandoffManifest } from '../config/hybrid-handoff.mjs'
 
 const types = {
@@ -118,11 +118,14 @@ export async function createHybridGateway(config = {}) {
   // This is an explicit operator switch, not error-driven fallback. Restart the
   // process with ssrEnabled:false to roll back documents; Nuxt assets stay owned.
   const enabled = config.ssrEnabled !== false
+  const catalog = { catalogEnabled: config.catalogEnabled === true, catalogCategoryPaths: config.catalogCategoryPaths ?? [] }
+  if (catalog.catalogEnabled && config.handoffEnabled !== true) throw new Error('Catalog requires handoffEnabled')
+  const paths = hybridPaths(catalog) // validate once at startup
   return http.createServer(async (req, res) => {
     res.setHeader('x-robots-tag', 'noindex, nofollow')
     res.setHeader('cache-control', 'no-store')
     try {
-      const d = classifyHybridRequest({ host: req.headers.host, target: req.url, method: req.method, ssrEnabled: enabled, testMxHost: config.testMxHost === true })
+      const d = classifyHybridRequest({ host: req.headers.host, target: req.url, method: req.method, ssrEnabled: enabled, testMxHost: config.testMxHost === true, ...catalog })
       res.setHeader('x-hybrid-owner', d.owner)
       if (d.owner === 'local') {
         if (d.location) res.setHeader('location', d.location)
@@ -130,7 +133,7 @@ export async function createHybridGateway(config = {}) {
       }
       if (d.owner === 'hybrid-manifest') {
         res.setHeader('content-type', 'application/json; charset=utf-8')
-        return res.end(JSON.stringify(createHandoffManifest(SSR_LOGICAL_PATHS, enabled && config.handoffEnabled === true && d.site !== 'mx')))
+        return res.end(JSON.stringify(createHandoffManifest(paths, enabled && config.handoffEnabled === true && d.site !== 'mx')))
       }
       if (d.owner.startsWith('legacy-')) return await serveLegacy(req, res, d, roots[d.site])
       const origin = d.owner.startsWith('nuxt-') || d.owner === 'nitro-health' ? origins.nuxt : origins[d.owner]
