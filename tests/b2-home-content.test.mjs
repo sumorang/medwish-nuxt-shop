@@ -266,11 +266,18 @@ test('B2-02 production Chrome: six entries, legacy order, counts, prices and def
         const visual=await browser.waitOrThrow(()=>browser.evalInPage(`(() => {
           const activity=document.querySelector('.activity-section:not(.compact-activity)');
           const brand=document.querySelector('.brands .section-heading');
+          const brandCard=document.querySelector('.brand-grid button');
+          const brandImage=brandCard?.querySelector('img');
           const partners=document.querySelector('.partners');
           const supplier=document.querySelector('.supplier');
-          if(!activity||!brand||!partners?.querySelector('.certificates button')||!supplier)return null;
+          if(!activity||!brand||!brandCard||!brandImage||!partners?.querySelector('.certificates button')||!supplier)return null;
           const activityPrice=getComputedStyle(activity.querySelector('.activity-price'));
           const partnerCards=[...partners.querySelectorAll('.partner-block')].map(x=>x.getBoundingClientRect());
+          const compact=document.querySelector('.compact-activity .section-heading');
+          const pagination=document.querySelector('.recommendation-pagination');
+          const pageButton=pagination?.querySelector('[aria-current="page"]');
+          const supplierButton=supplier.querySelector('button');
+          const rect=el=>{const r=el.getBoundingClientRect();return {width:r.width,height:r.height,left:r.left}};
           return {activityPrice:activityPrice.color,activityWeight:activityPrice.fontWeight,
             activitySize:activityPrice.fontSize,activityAlignment:activityPrice.textAlign,
             activityWidth:activity.querySelector('.activity-card').getBoundingClientRect().width,
@@ -279,10 +286,20 @@ test('B2-02 production Chrome: six entries, legacy order, counts, prices and def
             brandDesc:getComputedStyle(brand.querySelector('.section-description')).color,
             brandStripe:getComputedStyle(brand,'::before').width,brandStripeDisplay:getComputedStyle(brand,'::before').display,
             brandBackground:getComputedStyle(document.querySelector('.brands')).backgroundImage,
+            brandCard:rect(brandCard),brandImage:rect(brandImage),brandPadding:getComputedStyle(brandCard).padding,
+            brandGap:getComputedStyle(brandCard).marginTop,
+            compact:compact&&{heading:rect(compact),titleSize:getComputedStyle(compact.querySelector('.section-title')).fontSize,
+              titleLine:getComputedStyle(compact.querySelector('.section-title')).lineHeight,title:rect(compact.querySelector('.section-title')),
+              moreLabel:getComputedStyle(compact.querySelector('.section-more-label')).display,more:rect(compact.querySelector('.section-more'))},
+            pagination:pageButton&&{page:rect(pageButton),radius:getComputedStyle(pageButton).borderRadius,
+              activeColor:getComputedStyle(pageButton).color,activeBg:getComputedStyle(pageButton).backgroundColor,
+              prevBg:getComputedStyle(pagination.querySelector('[aria-label="Previous page"]')).backgroundColor,
+              jump:rect(pagination.querySelector('input')),size:rect(pagination.querySelector('select'))},
             activityIcon:!!activity.querySelector('.activity-heading-icon'),certArrows:partners.querySelectorAll('.partner-arrow').length,
             partnersOnSameRow:Math.abs(partnerCards[0].top-partnerCards[1].top)<1,
             supplierBg:getComputedStyle(supplier).backgroundColor,supplierDirection:getComputedStyle(supplier).flexDirection,
-            supplierRadius:getComputedStyle(supplier.querySelector('button')).borderRadius};
+            supplierRadius:getComputedStyle(supplierButton).borderRadius,supplierBox:rect(supplier),supplierButton:rect(supplierButton),
+            supplierMarginBottom:getComputedStyle(supplier).marginBottom};
         })()`),'legacy visual details')
         assert.equal(visual.activityPrice,'rgb(248, 99, 57)')
         assert.equal(visual.activityWeight,'700')
@@ -292,6 +309,10 @@ test('B2-02 production Chrome: six entries, legacy order, counts, prices and def
         assert.equal(visual.brandDesc,'rgb(0, 128, 22)')
         assert.equal(visual.brandBackground,'none')
         assert.equal(visual.brandStripeDisplay,mobile?'none':'block')
+        assert.equal(visual.brandPadding,'0px 0px 3px')
+        assert.equal(visual.brandGap,'10px')
+        assert.ok(Math.abs(visual.brandCard.width-visual.brandImage.width)<1)
+        assert.ok(Math.abs(visual.brandCard.height-visual.brandImage.height-3)<1)
         if(!mobile) assert.equal(visual.brandStripe,'5px')
         assert.equal(visual.activityIcon,true)
         assert.equal(visual.activityArrows,2)
@@ -300,7 +321,33 @@ test('B2-02 production Chrome: six entries, legacy order, counts, prices and def
         assert.equal(visual.supplierBg,'rgb(232, 245, 233)')
         assert.equal(visual.supplierDirection,mobile?'column':'row')
         assert.equal(visual.supplierRadius,'20px')
-        if(mobile) assert.ok(Math.abs(visual.activityWidth-80)<1)
+        if(mobile) {
+          assert.ok(Math.abs(visual.activityWidth-80)<1)
+          assert.ok(Math.abs(visual.supplierBox.width-s.width)<1)
+          assert.ok(Math.abs(visual.supplierBox.left)<1)
+          assert.ok(Math.abs(visual.supplierButton.left-20)<1)
+          assert.ok(visual.supplierButton.width>145 && visual.supplierButton.width<170)
+          assert.equal(visual.supplierMarginBottom,'0px')
+          if(!mx) {
+            assert.equal(visual.compact.titleSize,'13px')
+            assert.equal(visual.compact.titleLine,'18px')
+            assert.equal(visual.compact.title.height,18)
+            assert.equal(visual.compact.heading.height,54)
+            assert.equal(visual.compact.moreLabel,'none')
+            assert.equal(visual.compact.more.width,14)
+          }
+        } else {
+          assert.equal(visual.pagination.page.height,40)
+          assert.equal(visual.pagination.page.width,40)
+          assert.equal(visual.pagination.radius,'8px')
+          assert.equal(visual.pagination.activeColor,'rgb(0, 0, 0)')
+          assert.equal(visual.pagination.activeBg,'rgb(221, 221, 221)')
+          assert.equal(visual.pagination.prevBg,'rgb(245, 247, 250)')
+          assert.equal(visual.pagination.jump.width,84)
+          assert.equal(visual.pagination.jump.height,40)
+          assert.equal(visual.pagination.size.width,128)
+          assert.equal(visual.pagination.size.height,42)
+        }
         evidence.push({label,device,...s,price,visual})
         if(screenshotDir){
           await browser.evalInPage("document.querySelector('[data-testid=home-solutions]').scrollIntoView({block:'start'});true")

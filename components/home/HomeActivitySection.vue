@@ -1,6 +1,6 @@
 <template>
   <section v-if="activity?.products.length" class="activity-section" :class="{ 'compact-activity': compact }" :data-testid="'home-activity-' + activity.id">
-    <HomeSectionHeading :title="activity.title" :description="activity.description" :variant="compact ? undefined : 'activity'" compact @open="$emit('open-section', activity)" />
+    <HomeSectionHeading :title="activity.title" :description="activity.description" :variant="compact ? undefined : 'activity'" :compact-activity="compact" compact @open="$emit('open-section', activity)" />
     <div class="activity-carousel" @mouseenter="paused = true" @mouseleave="paused = false" @focusin="paused = true" @focusout="paused = false">
       <div ref="strip" class="activity-strip">
         <article v-for="product in visibleProducts" :key="product.id" class="activity-card">
@@ -86,6 +86,8 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
   .previous { left: .12rem; } .next { right: .12rem; }
   .quotation { font-size: .24rem; padding: .1rem .06rem; margin-top: .07rem; }
   .compact-activity .activity-card { flex-basis: calc((100% - .12rem)/2); }
-  .compact-activity .activity-image { height: 2.2rem; }
+  .compact-activity { padding-bottom: .07rem; margin-bottom: .21rem; }
+  .compact-activity .activity-card { padding-bottom: .06rem; }
+  .compact-activity .activity-image { height: 2.16rem; }
 }
 </style>
