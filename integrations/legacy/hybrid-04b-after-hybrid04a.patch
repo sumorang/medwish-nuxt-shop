@@ -1,0 +1,266 @@
+diff --git a/src/utils/hybrid-product-action.ts b/src/utils/hybrid-product-action.ts
+new file mode 100644
+index 0000000..dba81af
+--- /dev/null
++++ b/src/utils/hybrid-product-action.ts
+@@ -0,0 +1,88 @@
++export type LegacyProductAction = 'login' | 'quote' | 'collect' | 'config' | 'cart' | 'buy' | 'view';
++
++export const LEGACY_PRODUCT_ACTIONS = Object.freeze<readonly LegacyProductAction[]>([
++  'login',
++  'quote',
++  'collect',
++  'config',
++  'cart',
++  'buy',
++  'view'
++]);
++
++const ALLOWED_LEGACY_ACTIONS = new Set<string>(LEGACY_PRODUCT_ACTIONS);
++const AUTH_REQUIRED_ACTIONS = new Set<LegacyProductAction>(['login', 'collect', 'cart', 'buy']);
++const VALID_PRODUCT_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
++
++function firstQueryValue(value: unknown): string {
++  if (Array.isArray(value)) {
++    const first = value.find((item) => typeof item === 'string' && item.trim() !== '');
++    return typeof first === 'string' ? first.trim() : '';
++  }
++  return typeof value === 'string' ? value.trim() : '';
++}
++
++function queryHasValue(value: unknown, expected: string): boolean {
++  if (Array.isArray(value)) {
++    return value.some((item) => typeof item === 'string' && item.trim() === expected);
++  }
++  return typeof value === 'string' && value.trim() === expected;
++}
++
++/**
++ * Resolve supported HYBRID-04B / HYBRID-04A handoff actions from route.query:
++ * - legacyAction=login|quote|collect|config|cart|buy|view
++ * - action=quotation (compat alias from HYBRID-04A / Home -> quote)
++ */
++export function resolveLegacyProductAction(
++  query: Record<string, unknown> | null | undefined
++): LegacyProductAction | null {
++  if (!query || typeof query !== 'object') return null;
++  const legacyAction = firstQueryValue(query.legacyAction);
++  if (ALLOWED_LEGACY_ACTIONS.has(legacyAction)) {
++    return legacyAction as LegacyProductAction;
++  }
++  if (queryHasValue(query.action, 'quotation')) {
++    return 'quote';
++  }
++  return null;
++}
++
++export function actionRequiresAuth(action: LegacyProductAction | null): boolean {
++  return Boolean(action && AUTH_REQUIRED_ACTIONS.has(action));
++}
++
++export function buildPostLoginProductReturn(
++  productId: unknown,
++  action: LegacyProductAction
++): { path: string; query: Record<string, string>; fullPath: string } | null {
++  const id = typeof productId === 'string' || typeof productId === 'number' ? String(productId).trim() : '';
++  if (!VALID_PRODUCT_ID_RE.test(id)) return null;
++  const nextAction: LegacyProductAction = action === 'login' ? 'view' : action;
++  const query = { id, legacyAction: nextAction };
++  return {
++    path: '/product-detail',
++    query,
++    fullPath: `/product-detail?id=${encodeURIComponent(id)}&legacyAction=${encodeURIComponent(nextAction)}`
++  };
++}
++
++/**
++ * Target DOM selectors in src/views/shop/adapt/product/detail.vue for
++ * non-destructive scroll/focus cues. Never auto-executes write mutations
++ * (add-to-cart, checkout, payment, favorite toggle).
++ */
++export function actionFocusSelectors(action: LegacyProductAction | null): string[] {
++  switch (action) {
++    case 'config':
++      return ['.space-between-two-box'];
++    case 'cart':
++      return ['.cta-row .btn-cart', '.cta-row'];
++    case 'buy':
++      return ['.payment-box', '.cta-row'];
++    case 'collect':
++      return ['.collect-info-box .share-info-item', '.collect-info-box'];
++    default:
++      return [];
++  }
++}
+diff --git a/src/views/shop/adapt/product/detail.vue b/src/views/shop/adapt/product/detail.vue
+index 223510e..4868ec0 100644
+--- a/src/views/shop/adapt/product/detail.vue
++++ b/src/views/shop/adapt/product/detail.vue
+@@ -655,6 +655,17 @@ deliveryWayList.value = fnGetDeliveryWay();
+ import useAppStore from '@/store/modules/app';
+ import useUserStore from '@/store/modules/user';
+ import useDialogStore from '@/store/modules/dialog';
++import { nextTick } from 'vue';
++import { getToken } from '@/utils/auth';
++import { comWinW } from '@/utils/rem';
++import { saveHybridReturn } from '@/utils/hybrid-return';
++import {
++  actionFocusSelectors,
++  actionRequiresAuth,
++  buildPostLoginProductReturn,
++  resolveLegacyProductAction,
++  type LegacyProductAction
++} from '@/utils/hybrid-product-action';
+ const appStore = useAppStore();
+ const userStore = useUserStore();
+ const dialogStore = useDialogStore();
+@@ -716,6 +727,7 @@ const fnGetProductDetail = async (id) => {
+         time: moment(getRandomTime()).format("YYYY-MM-DD HH:mm:ss")
+       });
+       scoreArr.value = scoreArrStart.sort(dateData('time', false));
++      void nextTick(() => fnHandleLegacyAction('detail'));
+       //
+     } else {
+       productShowFlag.value = 'outage';
+@@ -897,6 +909,7 @@ const fnSettlement = (flag?: any) => {
+ watch(route, async (val: any) => {
+   if(val?.name?.split('-')[0] == 'productDetail') {
+     scoreActive.value = 0;
++    void nextTick(() => fnHandleLegacyAction('mount'));
+     await fnGetSeoData(routeQueryId.value);
+     fnGetProductDetail(routeQueryId.value);
+     if(userStore?.token) {
+@@ -915,6 +928,94 @@ const fnQuotation = (item: any) => {
+     pares: item || {}
+   });
+ };
++// HYBRID-04B: handle legacyAction / action=quotation handoff without auto-executing writes
++const handledLegacyActionKey = ref('');
++const handledLegacyAuthKey = ref('');
++const pendingLegacyAuthAction = ref<LegacyProductAction | null>(null);
++let legacyHighlightTimer: ReturnType<typeof setTimeout> | null = null;
++let legacyHighlightedEl: HTMLElement | null = null;
++const fnClearLegacyHighlight = () => {
++  if (legacyHighlightTimer) {
++    clearTimeout(legacyHighlightTimer);
++    legacyHighlightTimer = null;
++  }
++  if (legacyHighlightedEl) {
++    legacyHighlightedEl.classList.remove('hybrid-action-focus');
++    legacyHighlightedEl = null;
++  }
++};
++const fnFocusLegacyTarget = (selectors: string[]) => {
++  if (!seoAliveFlag || !selectors.length) return false;
++  let target: HTMLElement | null = null;
++  for (const selector of selectors) {
++    target = document.querySelector<HTMLElement>(selector);
++    if (target) break;
++  }
++  if (!target) return false;
++  fnClearLegacyHighlight();
++  target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
++  target.classList.add('hybrid-action-focus');
++  legacyHighlightedEl = target;
++  if (typeof target.focus === 'function' && (target.tagName === 'BUTTON' || target.tabIndex >= 0)) {
++    target.focus({ preventScroll: true });
++  }
++  legacyHighlightTimer = setTimeout(() => {
++    fnClearLegacyHighlight();
++  }, 3500);
++  return true;
++};
++const fnHandleLegacyAction = (stage: 'mount' | 'detail') => {
++  if (!seoAliveFlag) return;
++  const action = resolveLegacyProductAction(route?.query as Record<string, unknown>);
++  if (!action || action === 'view') {
++    pendingLegacyAuthAction.value = null;
++    return;
++  }
++  const currentId = String(routeQueryId.value || productDetailObj.value?.id || '').trim();
++  const hasAuth = Boolean(getToken() || userStore?.token);
++  if (actionRequiresAuth(action) && !hasAuth) {
++    const authKey = `${route.fullPath}|${action}|${currentId}`;
++    if (handledLegacyAuthKey.value === authKey) return;
++    handledLegacyAuthKey.value = authKey;
++    pendingLegacyAuthAction.value = action;
++    const returnTarget = buildPostLoginProductReturn(currentId, action);
++    if (returnTarget) {
++      saveHybridReturn(returnTarget.fullPath);
++      appStore.changeFirstUrl(returnTarget.path, returnTarget.query);
++    } else {
++      appStore.changeFirstUrl('/index');
++    }
++    const viewportW = document.documentElement?.clientWidth || document.body?.getBoundingClientRect?.().width || appStore.winW;
++    if (viewportW > comWinW) {
++      dialogStore.fnDialogLogin({ hybridHandoff: true });
++    } else {
++      void router.replace('/login');
++    }
++    return;
++  }
++  if (action === 'login' && hasAuth) {
++    if (pendingLegacyAuthAction.value === 'login') return;
++    const doneKey = `${route.fullPath}|login-authed`;
++    if (handledLegacyActionKey.value === doneKey) return;
++    handledLegacyActionKey.value = doneKey;
++    void router.replace({ path: route.path, query: { ...(route.query || {}), legacyAction: 'view' } });
++    return;
++  }
++  if (stage !== 'detail' || productShowFlag.value !== 'true' || !productDetailObj.value?.id) return;
++  const actionKey = `${route.fullPath}|${action}|${productDetailObj.value.id}`;
++  if (handledLegacyActionKey.value === actionKey) return;
++  handledLegacyActionKey.value = actionKey;
++  pendingLegacyAuthAction.value = null;
++  if (action === 'quote') {
++    if (productDetailObj.value?.isForeignBrand != 1) {
++      fnQuotation(productDetailObj.value);
++    } else {
++      fnFocusLegacyTarget(['.consult-box']);
++    }
++    return;
++  }
++  fnFocusLegacyTarget(actionFocusSelectors(action));
++};
+ // 评分
+ const scoreActive = ref(0);
+ const rateAll = ref(5);
+@@ -1250,6 +1351,7 @@ function calcTime() {
+ }
+ //
+ onMounted(async () => {
++  void nextTick(() => fnHandleLegacyAction('mount'));
+   // 秒杀
+   calcTime();
+   timer = setInterval(calcTime, 1000);
+@@ -1266,6 +1368,7 @@ onMounted(async () => {
+ });
+ onUnmounted(() => {
+   seoAliveFlag = false;
++  fnClearLegacyHighlight();
+   clearInterval(timer);
+   keywordsMeta?.remove();
+   descriptionMeta?.remove();
+@@ -1277,6 +1380,11 @@ onUnmounted(() => {
+ // token - 刷新
+ watch(() => userStore.token, (val) => {
+   if(val) {
++    if (pendingLegacyAuthAction.value) {
++      userStore.getInfo();
++      userStore.fnCartCount();
++      userStore.fnCollectCount();
++    }
+     fnGetProductDetail(routeQueryId.value);
+     fnGetCollectProductInfo(routeQueryId.value);
+     fnGetProductPrice(stepNum.value);
+@@ -2209,4 +2317,10 @@ watch(() => userStore.token, (val) => {
+     padding:0 10px;
+   }
+ }
++.hybrid-action-focus {
++  outline: 2px solid #008016;
++  outline-offset: 4px;
++  border-radius: 6px;
++  transition: outline-color 0.2s ease;
++}
+ </style>

@@ -3,8 +3,10 @@ import type { MaybeRefOrGetter } from 'vue'
 import { useHead } from '#app'
 import { SITE_DEFINITIONS } from '~/config/sites'
 import { STATIC_PAGE_ORGANIZATION_SCHEMA } from '~/composables/useStaticPageJsonLd'
+import { convertPrice } from '~/utils/price'
+import type { CurrencyRateState } from '~/stores/app'
 import type { ProductDetailData } from '~/types/product-detail'
-import type { SiteCode } from '~/types'
+import type { CurrencyCode, SiteCode } from '~/types'
 
 export interface ProductBreadcrumbNode {
   name: string
@@ -16,18 +18,70 @@ export interface BuildProductDetailJsonLdInput {
   canonicalUrl: string
   siteCode: SiteCode
   breadcrumbs: readonly ProductBreadcrumbNode[]
+  currency: CurrencyCode
+  currencyRates?: Partial<CurrencyRateState>
+  exchangeRateLoaded?: boolean
+}
+
+const round2 = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100
+
+/**
+ * Resolve Product Offer strictly aligned with SSR/page display currency.
+ * - USD is base currency (exact rate = 1) -> always reliable when real price > 0.
+ * - MXN requires a real loaded exchange rate (exchangeRateLoaded === true and
+ *   finite positive rate); never emit USD on an MXN page or compute Offer from
+ *   the hardcoded fallback rate (20).
+ */
+export function buildReliableProductOffer(
+  realPriceCents: number | null,
+  canonicalUrl: string,
+  currency: CurrencyCode,
+  currencyRates?: Partial<CurrencyRateState>,
+  exchangeRateLoaded = false
+): Record<string, unknown> | null {
+  if (realPriceCents === null || !Number.isFinite(realPriceCents) || realPriceCents <= 0) {
+    return null
+  }
+  const usdAmount = realPriceCents / 100
+  if (currency === 'USD') {
+    const rounded = round2(usdAmount)
+    if (!Number.isFinite(rounded) || rounded <= 0) return null
+    return {
+      '@type': 'Offer',
+      url: canonicalUrl,
+      priceCurrency: 'USD',
+      price: rounded.toFixed(2)
+    }
+  }
+  if (currency === 'MXN') {
+    if (exchangeRateLoaded !== true) return null
+    const rawRate = currencyRates?.MXN
+    const rate = typeof rawRate === 'number' ? rawRate : Number(rawRate)
+    if (!Number.isFinite(rate) || rate <= 0) return null
+    const converted = convertPrice(usdAmount, 'MXN', { USD: 1, MXN: rate })
+    const rounded = round2(converted)
+    if (!Number.isFinite(rounded) || rounded <= 0) return null
+    return {
+      '@type': 'Offer',
+      url: canonicalUrl,
+      priceCurrency: 'MXN',
+      price: rounded.toFixed(2)
+    }
+  }
+  return null
 }
 
 /**
  * Build real-data-only Product Detail JSON-LD (@graph):
  * - BreadcrumbList
- * - Product (+ Offer ONLY when a real positive price exists; NEVER fabricates
- *   aggregateRating, reviewCount, or stock availability)
+ * - Product (+ Offer ONLY when a real positive price AND reliable display
+ *   currency rate exist; NEVER fabricates aggregateRating, reviewCount, or
+ *   stock availability)
  * - FAQPage (ONLY when FAQ entries exist)
  * - Organization
  */
 export function buildProductDetailJsonLd(input: BuildProductDetailJsonLdInput) {
-  const { product, canonicalUrl, siteCode, breadcrumbs } = input
+  const { product, canonicalUrl, siteCode, breadcrumbs, currency, currencyRates, exchangeRateLoaded } = input
   const origin = SITE_DEFINITIONS[siteCode].canonicalOrigin.replace(/\/+$/, '')
   const basePrefix = siteCode === 'mx' ? '/mx' : ''
   const toAbs = (path: string) => {
@@ -45,6 +99,7 @@ export function buildProductDetailJsonLd(input: BuildProductDetailJsonLdInput) {
   const displayName = [product.name, product.model].filter(Boolean).join(' ')
   const description = product.seoDescription || product.descriptionExcerpt || SITE_DEFINITIONS[siteCode].seo.defaultDescription
   const realPrice = product.activityPrice ?? product.productPrice
+  const reliableOffer = buildReliableProductOffer(realPrice, canonicalUrl, currency, currencyRates, exchangeRateLoaded)
 
   const productNode: Record<string, unknown> = {
     '@type': 'Product',
@@ -56,16 +111,7 @@ export function buildProductDetailJsonLd(input: BuildProductDetailJsonLdInput) {
     ...(product.brand && !product.isForeignBrand
       ? { brand: { '@type': 'Brand', name: product.brand } }
       : {}),
-    ...(realPrice !== null
-      ? {
-          offers: {
-            '@type': 'Offer',
-            url: canonicalUrl,
-            priceCurrency: 'USD',
-            price: (realPrice / 100).toFixed(2)
-          }
-        }
-      : {})
+    ...(reliableOffer ? { offers: reliableOffer } : {})
   }
 
   const graph: Record<string, unknown>[] = []
@@ -114,6 +160,9 @@ export function useProductDetailJsonLd(
     canonicalUrl: string | null
     siteCode: SiteCode
     breadcrumbs: readonly ProductBreadcrumbNode[]
+    currency: CurrencyCode
+    currencyRates?: Partial<CurrencyRateState>
+    exchangeRateLoaded?: boolean
   }>
 ) {
   const scripts = computed(() => {
@@ -123,7 +172,10 @@ export function useProductDetailJsonLd(
       product: val.product,
       canonicalUrl: val.canonicalUrl,
       siteCode: val.siteCode,
-      breadcrumbs: val.breadcrumbs
+      breadcrumbs: val.breadcrumbs,
+      currency: val.currency,
+      currencyRates: val.currencyRates,
+      exchangeRateLoaded: val.exchangeRateLoaded
     })
     return [
       {

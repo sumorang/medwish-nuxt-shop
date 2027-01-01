@@ -7,8 +7,8 @@ import { catalogOwns } from '~/config/catalog-routing.mjs'
 import { readLegacyToken } from '~/config/hybrid-handoff.mjs'
 import {
   buildLegacyProductActionPath,
+  extractRawProductId,
   isLegacyProductDetailRequest,
-  isValidProductId,
   isValidProductSlugPath,
   PRODUCT_DETAIL_FIXED_PATH
 } from '~/config/product-detail-routing.mjs'
@@ -37,10 +37,16 @@ definePageMeta({
   middleware: async (to) => {
     const logicalFull = to.fullPath.startsWith('/mx/') ? to.fullPath.slice(3) : to.fullPath
     const logicalPath = to.path.startsWith('/mx/') ? to.path.slice(3) : to.path
+    const rawRequestUrl = import.meta.server
+      ? (useRequestEvent()?.node?.req?.url || to.fullPath)
+      : (typeof window !== 'undefined' && window.location.pathname === to.path
+          ? `${window.location.pathname}${window.location.search}`
+          : to.fullPath)
+    const rawLogicalFull = rawRequestUrl.startsWith('/mx/') ? rawRequestUrl.slice(3) : rawRequestUrl
 
-    // Transaction actions, points redemption, or malformed/duplicate fixed IDs
+    // Transaction actions, points redemption, or malformed/encoded/duplicate fixed IDs
     // belong to legacy CSR (or 404 on direct Nitro access).
-    if (isLegacyProductDetailRequest(logicalFull)) {
+    if (isLegacyProductDetailRequest(rawLogicalFull) || isLegacyProductDetailRequest(logicalFull)) {
       return createError({ statusCode: 404, statusMessage: 'Not Found', fatal: true })
     }
 
@@ -96,11 +102,7 @@ const mx = computed(() => route.path.startsWith('/mx/') || requestContext.value?
 const siteCode = computed<SiteCode>(() => (mx.value ? 'mx' : 'main'))
 const siteId = computed<0 | 1>(() => (mx.value ? 1 : 0))
 
-const rawQueryId = computed(() => {
-  const q = route.fullPath.split('#', 1)[0]?.split('?').slice(1).join('?') || ''
-  const ids = new URLSearchParams(q).getAll('id')
-  return ids.length === 1 && isValidProductId(ids[0]) ? ids[0] : ''
-})
+const rawQueryId = computed(() => extractRawProductId(route.fullPath))
 
 const modelSlug = computed(() => {
   if (!isSlugRoute.value) return ''
@@ -309,7 +311,10 @@ useProductDetailJsonLd(() => ({
   product: publicResult.value?.status === 'ok' ? publicResult.value.product : null,
   canonicalUrl: canonicalForJsonLd.value,
   siteCode: siteCode.value,
-  breadcrumbs: jsonLdBreadcrumbs.value
+  breadcrumbs: jsonLdBreadcrumbs.value,
+  currency: store.currency,
+  currencyRates: store.currencyRateObj,
+  exchangeRateLoaded: store.exchangeRateLoaded
 }))
 
 // UI state: tabs, FAQ accordion, documents dialog
@@ -359,18 +364,27 @@ function hrefFor(target: ShopRouteTarget): string | undefined {
   return (requestContext.value?.requestBasePath === '/mx' ? '/mx' : '') + logical
 }
 
+const actionProductId = computed(() => product.value?.id || rawQueryId.value || idHint.value)
+
 function legacyActionTarget(action: string): ShopRouteTarget {
-  const id = product.value?.id || rawQueryId.value
-  if (!id) return { path: '/contact-us' }
-  return { path: PRODUCT_DETAIL_FIXED_PATH, query: { id, legacyAction: action } }
+  const id = actionProductId.value
+  if (id) return { path: PRODUCT_DETAIL_FIXED_PATH, query: { id, legacyAction: action } }
+  if (isSlugRoute.value && isValidProductSlugPath(logicalPath.value)) {
+    return { path: logicalPath.value, query: { legacyAction: action } }
+  }
+  return { path: '/contact-us' }
 }
 
 function legacyActionHref(action: string): string | undefined {
   if (requestContext.value?.matchedBy === 'mx-host') return undefined
-  const id = product.value?.id || rawQueryId.value
-  if (!id) return hrefFor({ path: '/contact-us' })
   const base = requestContext.value?.requestBasePath === '/mx' ? '/mx' : ''
-  return buildLegacyProductActionPath(id, action, base)
+  const id = actionProductId.value
+  if (id) return buildLegacyProductActionPath(id, action, base)
+  if (isSlugRoute.value && isValidProductSlugPath(logicalPath.value)) {
+    const cleanAction = /^[a-zA-Z0-9_-]{1,32}$/.test(action) ? action : 'quote'
+    return `${base}${logicalPath.value}?legacyAction=${encodeURIComponent(cleanAction)}`
+  }
+  return hrefFor({ path: '/contact-us' })
 }
 
 function openTarget(ev: MouseEvent, target: ShopRouteTarget, feature: 'category' | 'cart' | 'auth' | 'financing' = 'category') {
@@ -383,7 +397,7 @@ function openLegacyAction(ev: MouseEvent, action: string, feature: 'cart' | 'aut
   const target = legacyActionTarget(action)
   if (legacyActionHref(action) && (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey || ev.button !== 0)) return
   ev.preventDefault()
-  void navigation.navigateOrDefer(target, feature, false)
+  void navigation.navigateOrDefer(target, feature, !actionProductId.value && isSlugRoute.value)
 }
 
 function recommendationTarget(item: ProductRecommendationItem, quotation = false): ShopRouteTarget {

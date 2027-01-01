@@ -18,9 +18,26 @@ const RESERVED_ROOTS = new Set(
 const VALID_PRODUCT_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/
 const VALID_PRODUCT_SLUG_RE = /^\/(?:[a-z0-9]+(?:-[a-z0-9]+)*)(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){0,7}$/
 
-/** Raw regex patterns shared with Nginx & legacy checks for query-level handoff. */
+/**
+ * Shared raw $args patterns used verbatim by BOTH Node gateway and Nginx maps.
+ * Kept strictly within the PCRE / JS-RegExp intersection so both gateways make
+ * identical routing decisions on raw undecoded query strings.
+ */
+export const PRODUCT_DETAIL_VALID_ID_ARG_PATTERN = '(?:^|&)id=[a-zA-Z0-9_-]{1,80}(?:&|$)'
+export const PRODUCT_DETAIL_LEGACY_ARG_PATTERNS = Object.freeze([
+  '(?:^|&)legacyAction=[^&]+',
+  '(?:^|&)action=(?:quotation(?:&|$)|[^&]*%)',
+  '(?:^|&)pointexchangeFlag=[^&]+',
+  '(?:^|&)[^&=]*%[^&=]*(?:=|&|$)',
+  '(?:^|&)id(?:=[^&]*)?&(?:.*&)?id(?:=|&|$)'
+])
+/** Backwards-compatible summary pattern for explicit legacy markers. */
 export const PRODUCT_DETAIL_LEGACY_QUERY_PATTERN =
-  '(?:^|[?&])(?:legacyAction=[^&#]+|action=quotation(?:&|#|$)|pointexchangeFlag=[^&#]+)'
+  '(?:^|&)(?:legacyAction=[^&]+|action=(?:quotation(?:&|$)|[^&]*%)|pointexchangeFlag=[^&]+)'
+
+const PRODUCT_DETAIL_VALID_ID_ARG_REGEX = new RegExp(PRODUCT_DETAIL_VALID_ID_ARG_PATTERN)
+const PRODUCT_DETAIL_VALID_ID_CAPTURE_REGEX = /(?:^|&)id=([a-zA-Z0-9_-]{1,80})(?:&|$)/
+const PRODUCT_DETAIL_LEGACY_ARG_REGEXES = PRODUCT_DETAIL_LEGACY_ARG_PATTERNS.map(p => new RegExp(p))
 
 export function isValidProductId(value) {
   return typeof value === 'string' && VALID_PRODUCT_ID_RE.test(value)
@@ -42,24 +59,34 @@ export function parseProductDetailQuery(input) {
   return { path, rawQuery, params }
 }
 
+export function isLegacyProductDetailQuery(rawQuery) {
+  const q = typeof rawQuery === 'string' ? rawQuery : ''
+  return PRODUCT_DETAIL_LEGACY_ARG_REGEXES.some(re => re.test(q))
+}
+
+export function extractRawProductId(input) {
+  const { rawQuery } = parseProductDetailQuery(input)
+  if (isLegacyProductDetailQuery(rawQuery)) return ''
+  const match = rawQuery.match(PRODUCT_DETAIL_VALID_ID_CAPTURE_REGEX)
+  return match ? match[1] : ''
+}
+
 /**
- * Determine whether a product detail URL belongs to legacy CSR rather than SSR:
- * - explicit legacyAction=<any> handoff marker (quote/cart/buy/config/login/collect)
- * - legacy HYBRID-04A quotation marker action=quotation
+ * Determine whether a product detail URL belongs to legacy CSR rather than SSR
+ * using raw undecoded query semantics identical to Nginx `map $args`:
+ * - explicit legacyAction=<any> handoff marker (quote/cart/buy/config/login/collect/view)
+ * - HYBRID-04A/Home quotation marker action=quotation or percent-encoded action=
  * - points redemption pointexchangeFlag=<any>
- * - on /product-detail: missing, duplicate (?id=1&id=2), or invalid id
+ * - any percent-encoded query key (e.g. %69d=71, %61ction=quotation, legacy%41ction=quote)
+ * - duplicate id= parameter (adjacent id=71&id=72 or separated id=71&a=1&id=72)
+ * - on /product-detail: missing, percent-encoded (id=%37%31), or invalid raw id
  */
 export function isLegacyProductDetailRequest(input) {
-  const { path, params } = parseProductDetailQuery(input)
+  const { path, rawQuery } = parseProductDetailQuery(input)
   const logical = path.startsWith('/mx/') ? path.slice(3) : path
-  const legacyAction = params.get(LEGACY_ACTION_PARAM)
-  if (legacyAction !== null && legacyAction.trim() !== '') return true
-  if (params.getAll('action').some(v => v === 'quotation')) return true
-  const pointFlag = params.get('pointexchangeFlag')
-  if (pointFlag !== null && pointFlag.trim() !== '') return true
+  if (isLegacyProductDetailQuery(rawQuery)) return true
   if (logical === PRODUCT_DETAIL_FIXED_PATH) {
-    const ids = params.getAll('id')
-    if (ids.length !== 1 || !isValidProductId(ids[0])) return true
+    return !PRODUCT_DETAIL_VALID_ID_ARG_REGEX.test(rawQuery)
   }
   return false
 }

@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { classifyHybridRequest } from '../config/hybrid-routing.mjs'
+import { classifyHybridRequest, SSR_LOGICAL_PATHS } from '../config/hybrid-routing.mjs'
+import { createHandoffManifest, safeReturnTarget } from '../config/hybrid-handoff.mjs'
 import {
   buildLegacyProductActionPath,
+  extractRawProductId,
   isLegacyProductDetailRequest,
   parseProductDetailSlugInventory,
   productDetailOwns
@@ -151,6 +153,254 @@ test('HYBRID-04B scalable slug inventory, exact ownership, legacy action handoff
   assert.match(nginxConf, /"\/mx\/medical-imaging\/ultrasound-system\/probe-71" nuxt-page;/)
   assert.match(nginxConf, /location = \/__hybrid\/product-slug/)
   assert.match(nginxConf, /legacyAction=/)
+})
+
+function parseNginxMaps(conf) {
+  const maps = new Map()
+  const blockRe = /map\s+([^\s{]+)\s+\$(\w+)\s*\{([\s\S]*?)\n\s*\}/g
+  for (const m of conf.matchAll(blockRe)) {
+    const [, inputExpr, varName, body] = m
+    let defaultVal = ''
+    const exact = new Map()
+    const regexes = []
+    for (const rawLine of body.split('\n')) {
+      const line = rawLine.trim()
+      if (!line || line.startsWith('#')) continue
+      if (line.startsWith('default ')) {
+        defaultVal = line.slice('default '.length, -1).trim()
+        continue
+      }
+      const quoted = line.match(/^"((?:\\.|[^"\\])*)"\s+([^;]+);$/)
+      if (quoted) {
+        const key = quoted[1].replace(/\\(.)/g, '$1')
+        const val = quoted[2].trim()
+        if (key.startsWith('~*')) regexes.push({ re: new RegExp(key.slice(2), 'i'), val })
+        else if (key.startsWith('~')) regexes.push({ re: new RegExp(key.slice(1)), val })
+        else exact.set(key, val)
+        continue
+      }
+      const bare = line.match(/^(\S+)\s+([^;]+);$/)
+      if (bare) exact.set(bare[1], bare[2].trim())
+    }
+    maps.set(varName, { inputExpr, defaultVal, exact, regexes })
+  }
+  return maps
+}
+
+function evalNginxMap(maps, varName, vars) {
+  const def = maps.get(varName)
+  if (!def) throw new Error('Missing Nginx map: ' + varName)
+  const expand = expr => expr.replace(/^"|"$/g, '').replace(/\$(\w+)/g, (_, k) => vars[k] ?? '')
+  const input = expand(def.inputExpr)
+  if (def.exact.has(input)) return expand(def.exact.get(input))
+  for (const { re, val } of def.regexes) {
+    if (re.test(input)) return expand(val)
+  }
+  return expand(def.defaultVal)
+}
+
+function evaluateRenderedNginxRequest(maps, target) {
+  const qIndex = target.indexOf('?')
+  const rawPath = qIndex < 0 ? target : target.slice(0, qIndex)
+  const args = qIndex < 0 ? '' : target.slice(qIndex + 1)
+  let uri
+  try { uri = decodeURIComponent(rawPath) } catch { return { status: 400 } }
+  const vars = { request_uri: target, uri, args }
+  vars.hybrid_raw_owner = evalNginxMap(maps, 'hybrid_raw_owner', vars)
+  vars.hybrid_normal_owner = evalNginxMap(maps, 'hybrid_normal_owner', vars)
+  vars.hybrid_unsafe = evalNginxMap(maps, 'hybrid_unsafe', vars)
+  vars.hybrid_rollback_owner = evalNginxMap(maps, 'hybrid_rollback_owner', vars)
+  if (maps.has('hybrid_catalog_owner')) {
+    vars.hybrid_catalog_owner = evalNginxMap(maps, 'hybrid_catalog_owner', vars)
+  }
+  if (maps.has('hybrid_product_slug_owner')) {
+    vars.hybrid_product_slug_owner = evalNginxMap(maps, 'hybrid_product_slug_owner', vars)
+    vars.hybrid_product_encoded_path = evalNginxMap(maps, 'hybrid_product_encoded_path', vars)
+    vars.hybrid_product_legacy_query = evalNginxMap(maps, 'hybrid_product_legacy_query', vars)
+    vars.hybrid_product_valid_id = evalNginxMap(maps, 'hybrid_product_valid_id', vars)
+    vars.hybrid_product_owner = evalNginxMap(maps, 'hybrid_product_owner', vars)
+  }
+  vars.hybrid_owner = evalNginxMap(maps, 'hybrid_owner', vars)
+  if (vars.hybrid_unsafe === '1') return { status: 400 }
+  if (vars.hybrid_raw_owner !== vars.hybrid_normal_owner) return { status: 400 }
+  if (vars.hybrid_product_encoded_path === '1') return { status: 400 }
+  if (vars.hybrid_owner === 'missing') return { status: 404 }
+  if (vars.hybrid_owner === 'reserved') return { status: 503 }
+  return { owner: vars.hybrid_owner }
+}
+
+test('HYBRID-04B-R1 Node gateway and rendered Nginx maps enforce identical query and path ownership', () => {
+  const slugMap = parseProductDetailSlugInventory(productSlugs, { catalogCategoryPaths: categoryPaths })
+  const opts = {
+    handoffEnabled: true,
+    catalogEnabled: true,
+    catalogCategoryPaths: categoryPaths,
+    productDetailEnabled: true,
+    productDetailSlugPaths: productSlugs,
+    productDetailSlugMap: slugMap
+  }
+  const normalMaps = parseNginxMaps(renderHybridNginx(opts))
+  const rollbackMaps = parseNginxMaps(renderHybridNginx({ ...opts, ssrEnabled: false }))
+
+  const cases = [
+    // Normal params -> nuxt-page
+    ['/product-detail?id=71', 'nuxt-page'],
+    ['/product-detail?id=SKU_71-A', 'nuxt-page'],
+    ['/product-detail?id=71&utm_source=google&utm_campaign=spring%20sale', 'nuxt-page'],
+    ['/product-detail?foo=1&id=71&subid=72&ideal=1', 'nuxt-page'],
+    ['/product-detail?id=71&action=other', 'nuxt-page'],
+    ['/product-detail?id=71&action=quotation2', 'nuxt-page'],
+    ['/product-detail?id=71&legacyAction=', 'nuxt-page'],
+    ['/medical-imaging/ultrasound-system/probe-71', 'nuxt-page'],
+    ['/medical-imaging/ultrasound-system/probe-71?utm_campaign=spring%20sale', 'nuxt-page'],
+
+    // Duplicate IDs (adjacent, separated, empty, valueless) -> legacy
+    ['/product-detail?id=71&id=72', 'legacy'],
+    ['/product-detail?id=71&foo=1&id=72', 'legacy'],
+    ['/product-detail?id=71&id=', 'legacy'],
+    ['/product-detail?id=&id=71', 'legacy'],
+    ['/product-detail?id=71&id', 'legacy'],
+    ['/product-detail?id&id=71', 'legacy'],
+    ['/medical-imaging/ultrasound-system/probe-71?id=71&id=72', 'legacy'],
+
+    // Encoded query params & keys -> legacy (zero divergence between Node and Nginx raw $args)
+    ['/product-detail?id=71&action=%71uotation', 'legacy'],
+    ['/product-detail?id=71&action=quot%61tion', 'legacy'],
+    ['/product-detail?id=%37%31', 'legacy'],
+    ['/product-detail?%69d=71', 'legacy'],
+    ['/product-detail?id=71&%61ction=quotation', 'legacy'],
+    ['/product-detail?id=71&legacy%41ction=quote', 'legacy'],
+    ['/product-detail?id=71&pointexchange%46lag=1', 'legacy'],
+    ['/medical-imaging/ultrasound-system/probe-71?%61ction=quotation', 'legacy'],
+
+    // Encoded path crossing ownership boundary -> 400 in BOTH
+    ['/%70roduct-detail?id=71', '400'],
+    ['/medical-imaging/ultrasound-system/%70robe-71', '400'],
+
+    // Missing / invalid IDs -> legacy
+    ['/product-detail', 'legacy'],
+    ['/product-detail?id=', 'legacy'],
+    ['/product-detail?id=71%20', 'legacy'],
+    ['/product-detail?id=71/2', 'legacy'],
+    [`/product-detail?id=${'a'.repeat(81)}`, 'legacy'],
+    ['/product-detail?id=71?extra=1', 'legacy'],
+
+    // Transaction markers & points redemption -> legacy
+    ['/product-detail?id=71&legacyAction=login', 'legacy'],
+    ['/product-detail?id=71&legacyAction=quote', 'legacy'],
+    ['/product-detail?id=71&legacyAction=collect', 'legacy'],
+    ['/product-detail?id=71&legacyAction=config', 'legacy'],
+    ['/product-detail?id=71&legacyAction=cart', 'legacy'],
+    ['/product-detail?id=71&legacyAction=buy', 'legacy'],
+    ['/product-detail?id=71&legacyAction=view', 'legacy'],
+    ['/product-detail?id=71&legacyAction=%20', 'legacy'],
+    ['/product-detail?id=71&action=quotation', 'legacy'],
+    ['/product-detail?id=71&action=other&action=quotation', 'legacy'],
+    ['/product-detail?id=71&pointexchangeFlag=1', 'legacy'],
+    ['/medical-imaging/ultrasound-system/probe-71?legacyAction=config', 'legacy'],
+    ['/medical-imaging/ultrasound-system/probe-71?pointexchangeFlag=1', 'legacy'],
+    ['/medical-imaging/ultrasound-system/unlisted-999', 'legacy']
+  ]
+
+  for (const prefix of ['', '/mx']) {
+    const legacyOwner = prefix ? 'legacy-mx-page' : 'legacy-main-page'
+    for (const [path, kind] of cases) {
+      const target = prefix + path
+      const expected = kind === '400' ? '400' : (kind === 'legacy' ? legacyOwner : 'nuxt-page')
+      const nodeRes = classifyHybridRequest({ host, target, ...opts })
+      const nginxRes = evaluateRenderedNginxRequest(normalMaps, target)
+      const nodeActual = nodeRes.status ? String(nodeRes.status) : nodeRes.owner
+      const nginxActual = nginxRes.status ? String(nginxRes.status) : nginxRes.owner
+      assert.equal(nodeActual, expected, `Node mismatch for ${target}`)
+      assert.equal(nginxActual, expected, `Nginx mismatch for ${target}`)
+      assert.equal(nginxActual, nodeActual, `Node vs Nginx parity failure for ${target}`)
+
+      // Rollback parity: every nuxt-page rolls back to its site legacy owner
+      if (kind === 'nuxt-page') {
+        const rbNode = classifyHybridRequest({ host, target, ...opts, ssrEnabled: false })
+        const rbNginx = evaluateRenderedNginxRequest(rollbackMaps, target)
+        assert.equal(rbNode.owner, legacyOwner, `Rollback Node mismatch for ${target}`)
+        assert.equal(rbNginx.owner, legacyOwner, `Rollback Nginx mismatch for ${target}`)
+      }
+    }
+  }
+
+  assert.equal(extractRawProductId('/product-detail?id=71&utm_campaign=spring%20sale'), '71')
+  assert.equal(extractRawProductId('/product-detail?id=%37%31'), '')
+  assert.equal(extractRawProductId('/product-detail?id=71&id=72'), '')
+  assert.equal(extractRawProductId('/product-detail?id=71&action=%71uotation'), '')
+})
+
+test('HYBRID-04B-R1 additive legacy patch contract: login/quote/collect/config/cart/buy handoff with zero auto-writes', async () => {
+  const gitattributes = await readFile(new URL('../integrations/legacy/.gitattributes', import.meta.url), 'utf8')
+  assert.match(gitattributes, /hybrid-04b-after-hybrid04a\.patch -text -diff/)
+
+  const rawPatch = await readFile(new URL('../integrations/legacy/hybrid-04b-after-hybrid04a.patch', import.meta.url), 'utf8')
+  assert.equal(rawPatch.includes('\r\n'), false, 'hybrid-04b patch must remain pure LF')
+  assert.match(rawPatch, /diff --git a\/src\/utils\/hybrid-product-action\.ts b\/src\/utils\/hybrid-product-action\.ts/)
+  assert.match(rawPatch, /diff --git a\/src\/views\/shop\/adapt\/product\/detail\.vue b\/src\/views\/shop\/adapt\/product\/detail\.vue/)
+
+  // Verify the detail.vue patch hunk calls login/quotation and NEVER auto-invokes write mutations
+  const detailDiff = rawPatch.split('diff --git a/src/views/shop/adapt/product/detail.vue')[1] || ''
+  const addedLines = detailDiff.split('\n').filter(l => l.startsWith('+') && !l.startsWith('+++')).join('\n')
+  assert.match(addedLines, /saveHybridReturn\(/)
+  assert.match(addedLines, /dialogStore\.fnDialogLogin\(\{ hybridHandoff: true \}\)/)
+  assert.match(addedLines, /router\.replace\('\/login'\)/)
+  assert.match(addedLines, /fnQuotation\(productDetailObj\.value\)/)
+  assert.doesNotMatch(addedLines, /fnAddShopCart\s*\(|fnSettlement\s*\(|fnCollectFlagChange\s*\(/, 'legacy patch must NEVER auto-execute write mutations')
+
+  // Extract and compile src/utils/hybrid-product-action.ts verbatim from the patch
+  const helperSection = rawPatch
+    .split('diff --git a/src/utils/hybrid-product-action.ts b/src/utils/hybrid-product-action.ts\n')[1]
+    ?.split('\ndiff --git ')[0]
+  assert.ok(helperSection)
+  const helperLines = helperSection.split('\n')
+  const hunkStart = helperLines.findIndex(l => l.startsWith('@@ '))
+  const helperSource = helperLines
+    .slice(hunkStart + 1)
+    .filter(l => l.startsWith('+'))
+    .map(l => l.slice(1))
+    .join('\n')
+
+  const { build } = await import('esbuild')
+  const built = await build({
+    stdin: { contents: helperSource, loader: 'ts', resolveDir: process.cwd() },
+    bundle: false,
+    write: false,
+    format: 'esm',
+    platform: 'node'
+  })
+  const mod = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64'))
+
+  for (const a of ['login', 'quote', 'collect', 'config', 'cart', 'buy', 'view']) {
+    assert.equal(mod.resolveLegacyProductAction({ legacyAction: a }), a)
+  }
+  assert.equal(mod.resolveLegacyProductAction({ action: 'quotation' }), 'quote')
+  assert.equal(mod.resolveLegacyProductAction({ action: ['other', 'quotation'] }), 'quote')
+  assert.equal(mod.resolveLegacyProductAction({ legacyAction: 'unknown' }), null)
+  assert.equal(mod.resolveLegacyProductAction({}), null)
+
+  for (const a of ['login', 'collect', 'cart', 'buy']) assert.equal(mod.actionRequiresAuth(a), true, a)
+  for (const a of ['quote', 'config', 'view', null]) assert.equal(mod.actionRequiresAuth(a), false, String(a))
+
+  const manifest = createHandoffManifest(SSR_LOGICAL_PATHS, true)
+  const loginRet = mod.buildPostLoginProductReturn('71', 'login')
+  assert.equal(loginRet.fullPath, '/product-detail?id=71&legacyAction=view')
+  assert.equal(safeReturnTarget(loginRet.fullPath, manifest), loginRet.fullPath)
+  assert.equal(isLegacyProductDetailRequest(loginRet.fullPath), true, 'post-login return must stay on legacy CSR without SSR redirect loop')
+
+  for (const a of ['collect', 'cart', 'buy']) {
+    const ret = mod.buildPostLoginProductReturn('71', a)
+    assert.equal(ret.fullPath, `/product-detail?id=71&legacyAction=${a}`)
+    assert.equal(safeReturnTarget(ret.fullPath, manifest), ret.fullPath)
+    assert.equal(isLegacyProductDetailRequest(ret.fullPath), true)
+    assert.ok(mod.actionFocusSelectors(a).length > 0)
+  }
+  assert.deepEqual(mod.actionFocusSelectors('config'), ['.space-between-two-box'])
+  assert.deepEqual(mod.actionFocusSelectors('login'), [])
+  assert.deepEqual(mod.actionFocusSelectors('quote'), [])
+  assert.equal(mod.buildPostLoginProductReturn('', 'login'), null)
+  assert.equal(mod.buildPostLoginProductReturn('../evil', 'login'), null)
 })
 
 test('HYBRID-04B HTML sanitizer strips XSS, event handlers, iframes, svgs, and unsafe schemes (real compiled TS)', async () => {
@@ -307,7 +557,10 @@ test('HYBRID-04B product detail API contract, SEO fallback, private block, and r
     product: withHint.product,
     canonicalUrl: 'https://www.medwish.com/medical-imaging/ultrasound-system/probe-71',
     siteCode: 'main',
-    breadcrumbs: [{ name: 'Home', path: '/' }, { name: 'P-71', path: '' }]
+    breadcrumbs: [{ name: 'Home', path: '/' }, { name: 'P-71', path: '' }],
+    currency: 'USD',
+    currencyRates: { USD: 1, MXN: 20 },
+    exchangeRateLoaded: false
   })
   const prodNode = schemaWithPrice['@graph'].find(n => n['@type'] === 'Product')
   assert.equal(prodNode.offers.price, '1200.00')
@@ -315,11 +568,53 @@ test('HYBRID-04B product detail API contract, SEO fallback, private block, and r
   assert.equal('aggregateRating' in prodNode, false, 'must never fabricate aggregateRating')
   assert.equal('availability' in prodNode.offers, false, 'must never fabricate availability')
 
+  // MXN without reliable loaded exchange rate MUST omit Offer (never emit USD or fallback rate 20)
+  const schemaMxnUnloaded = jsonLdLib.buildProductDetailJsonLd({
+    product: withHint.product,
+    canonicalUrl: 'https://www.medwish.com/mx/medical-imaging/ultrasound-system/probe-71',
+    siteCode: 'mx',
+    breadcrumbs: [{ name: 'Home', path: '/' }, { name: 'P-71', path: '' }],
+    currency: 'MXN',
+    currencyRates: { USD: 1, MXN: 20 },
+    exchangeRateLoaded: false
+  })
+  const mxnUnloadedNode = schemaMxnUnloaded['@graph'].find(n => n['@type'] === 'Product')
+  assert.equal('offers' in mxnUnloadedNode, false, 'unloaded MXN exchange rate must omit Offer')
+
+  // MXN with reliable loaded exchange rate (18.5) emits matching MXN Offer (1200 * 18.5 = 22200.00)
+  const schemaMxnLoaded = jsonLdLib.buildProductDetailJsonLd({
+    product: withHint.product,
+    canonicalUrl: 'https://www.medwish.com/mx/medical-imaging/ultrasound-system/probe-71',
+    siteCode: 'mx',
+    breadcrumbs: [{ name: 'Home', path: '/' }, { name: 'P-71', path: '' }],
+    currency: 'MXN',
+    currencyRates: { USD: 1, MXN: 18.5 },
+    exchangeRateLoaded: true
+  })
+  const mxnLoadedNode = schemaMxnLoaded['@graph'].find(n => n['@type'] === 'Product')
+  assert.equal(mxnLoadedNode.offers.priceCurrency, 'MXN')
+  assert.equal(mxnLoadedNode.offers.price, '22200.00')
+
+  // Invalid / zero MXN rate even when exchangeRateLoaded=true must still omit Offer
+  const schemaMxnBadRate = jsonLdLib.buildProductDetailJsonLd({
+    product: withHint.product,
+    canonicalUrl: 'https://www.medwish.com/mx/product-detail?id=71',
+    siteCode: 'mx',
+    breadcrumbs: [{ name: 'Home', path: '/' }, { name: 'P-71', path: '' }],
+    currency: 'MXN',
+    currencyRates: { USD: 1, MXN: 0 },
+    exchangeRateLoaded: true
+  })
+  assert.equal('offers' in schemaMxnBadRate['@graph'].find(n => n['@type'] === 'Product'), false)
+
   const schemaQuoteOnly = jsonLdLib.buildProductDetailJsonLd({
     product: quoteOnly.product,
     canonicalUrl: 'https://www.medwish.com/mx/product-detail?id=74',
     siteCode: 'mx',
-    breadcrumbs: [{ name: 'Home', path: '/' }, { name: 'V-74', path: '' }]
+    breadcrumbs: [{ name: 'Home', path: '/' }, { name: 'V-74', path: '' }],
+    currency: 'USD',
+    currencyRates: { USD: 1, MXN: 18.5 },
+    exchangeRateLoaded: true
   })
   const quoteNode = schemaQuoteOnly['@graph'].find(n => n['@type'] === 'Product')
   assert.equal('offers' in quoteNode, false, 'missing price must omit Offer')
@@ -515,13 +810,26 @@ test('HYBRID-04B production Nitro six-cell SSR, file-based slug inventory, XSS, 
     NUXT_PRODUCT_DETAIL_SLUG_FILE: slugFile
   })
 
-  const get = (p, hostname = host, ua = pc, cred = 'A') =>
+  const get = (p, hostname = host, ua = pc, cred = 'A', extraCookie = '') =>
     httpRequest(server.port, p, {
       Host: hostname,
       'User-Agent': ua,
-      Cookie: `shop_Admin-Token=secret-cookie-${cred}`,
+      Cookie: [`shop_Admin-Token=secret-cookie-${cred}`, extraCookie].filter(Boolean).join('; '),
       Authorization: `secret-auth-${cred}`
     })
+
+  const parseProductJsonLd = (html) => {
+    const matches = [...html.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)]
+    for (const m of matches) {
+      try {
+        const parsed = JSON.parse(m[1])
+        const graph = Array.isArray(parsed?.['@graph']) ? parsed['@graph'] : []
+        const prod = graph.find(n => n?.['@type'] === 'Product')
+        if (prod) return prod
+      } catch { /* ignore non-product scripts */ }
+    }
+    return null
+  }
 
   // Six cells (Main, /mx, mx.medwish.test x PC/H5) for both fixed ID and file-backed slug URLs
   for (const [hostname, prefix, site] of [[host, '', 'main'], [host, '/mx', 'mx'], ['mx.medwish.test', '', 'mx']]) {
@@ -546,6 +854,14 @@ test('HYBRID-04B production Nitro six-cell SSR, file-based slug inventory, XSS, 
         assert.match(res.body, /"@type":"Product"/)
         assert.match(res.body, /"@type":"BreadcrumbList"/)
         assert.match(res.body, /"@type":"FAQPage"/)
+        const prodSchema = parseProductJsonLd(res.body)
+        assert.ok(prodSchema, 'Product JSON-LD node must exist')
+        if (site === 'main') {
+          assert.equal(prodSchema.offers?.priceCurrency, 'USD')
+          assert.equal(prodSchema.offers?.price, '1250.00')
+        } else {
+          assert.equal('offers' in prodSchema, false, 'MX SSR without loaded exchange rate must omit inaccurate Offer')
+        }
         const expectedCanonical = mode === 'fixed'
           ? `https://www.medwish.com${site === 'mx' ? '/mx' : ''}/product-detail?id=71`
           : `https://www.medwish.com${site === 'mx' ? '/mx' : ''}/medical-imaging/ultrasound-system/probe-71`
@@ -559,6 +875,16 @@ test('HYBRID-04B production Nitro six-cell SSR, file-based slug inventory, XSS, 
       }
     }
   }
+
+  // Currency cookie overrides: Main+MXN omits Offer during SSR; MX+USD emits USD Offer matching display
+  const mainMxnCookieRes = await get('/product-detail?id=71', host, pc, 'C1', 'mw_currency_main=MXN')
+  assert.equal(mainMxnCookieRes.status, 200)
+  assert.equal('offers' in parseProductJsonLd(mainMxnCookieRes.body), false, 'Main SSR with MXN cookie must omit Offer when rate is not loaded')
+
+  const mxUsdCookieRes = await get('/mx/product-detail?id=71', host, pc, 'C2', 'mw_currency_mx=USD')
+  assert.equal(mxUsdCookieRes.status, 200)
+  assert.equal(parseProductJsonLd(mxUsdCookieRes.body)?.offers?.priceCurrency, 'USD')
+  assert.equal(parseProductJsonLd(mxUsdCookieRes.body)?.offers?.price, '1250.00')
 
   // Slug without idHint resolves via getDetailByModel and survives SEO 500
   const slugNoHint = await get('/medical-imaging/ultrasound-system/monitor-73')
@@ -577,11 +903,16 @@ test('HYBRID-04B production Nitro six-cell SSR, file-based slug inventory, XSS, 
     assert.doesNotMatch(concurrent[i].body, /secret-cookie|secret-auth|PRIVATE-SECRET-DEVICE/)
   }
 
-  // Private product blocked on anonymous SSR (404 + noindex + zero leakage)
+  // Private product blocked on anonymous SSR (404 + noindex + zero leakage + login handoff link)
   const privRes = await get('/product-detail?id=72')
   assert.equal(privRes.status, 404)
   assert.match(privRes.body, /noindex, nofollow/)
   assert.doesNotMatch(privRes.body, /PRIVATE-SECRET-DEVICE|PRIV-72|88888/)
+  assert.ok(privRes.body.includes('href="/product-detail?id=72&amp;legacyAction=login"'), 'restricted page must link to legacyAction=login')
+
+  const mxPrivRes = await get('/mx/product-detail?id=72')
+  assert.equal(mxPrivRes.status, 404)
+  assert.ok(mxPrivRes.body.includes('href="/mx/product-detail?id=72&amp;legacyAction=login"'), 'MX restricted page must keep /mx prefix')
 
   // Missing product (404 + noindex)
   const missingRes = await get('/product-detail?id=404')
@@ -603,6 +934,8 @@ test('HYBRID-04B production Nitro six-cell SSR, file-based slug inventory, XSS, 
     '/medical-imaging/ultrasound-system/not-approved-99',
     '/product-detail',
     '/product-detail?id=71&id=72',
+    '/product-detail?id=71&action=%71uotation',
+    '/product-detail?id=%37%31',
     '/product-detail?id=71&legacyAction=quote',
     '/product-detail?id=71&action=quotation',
     '/product-detail?id=71&pointexchangeFlag=1'
@@ -689,21 +1022,33 @@ test('HYBRID-04B live gateway handoff (zero loop) + real Chrome hydration, tabs,
   assert.equal(ssrDoc.headers['x-hybrid-owner'], 'nuxt-page')
   assert.match(visible(ssrDoc.body), /Public Ultrasound Probe 71/)
 
-  for (const legacyUrl of [
-    '/product-detail?id=71&legacyAction=quote',
-    '/product-detail?id=71&legacyAction=cart',
-    '/product-detail?id=71&action=quotation',
-    '/product-detail?id=71&pointexchangeFlag=1',
-    '/medical-imaging/ultrasound-system/unlisted-sku'
-  ]) {
-    const r = await httpRequest(gwPort, legacyUrl, { Host: host })
-    assert.equal(r.status, 200, legacyUrl)
-    assert.equal(r.headers['x-hybrid-owner'], 'legacy-main-page', legacyUrl)
-    assert.match(r.body, /LEGACY_CSR_MAIN/)
+  for (const prefix of ['', '/mx']) {
+    const expectedOwner = prefix ? 'legacy-mx-page' : 'legacy-main-page'
+    const expectedMarker = prefix ? /LEGACY_CSR_MX/ : /LEGACY_CSR_MAIN/
+    for (const legacyUrl of [
+      '/product-detail?id=71&id=72',
+      '/product-detail?id=71&action=%71uotation',
+      '/product-detail?id=%37%31',
+      '/product-detail?id=71&legacyAction=login',
+      '/product-detail?id=71&legacyAction=quote',
+      '/product-detail?id=71&legacyAction=collect',
+      '/product-detail?id=71&legacyAction=config',
+      '/product-detail?id=71&legacyAction=cart',
+      '/product-detail?id=71&legacyAction=buy',
+      '/product-detail?id=71&action=quotation',
+      '/product-detail?id=71&pointexchangeFlag=1',
+      '/medical-imaging/ultrasound-system/unlisted-sku'
+    ]) {
+      const r = await httpRequest(gwPort, prefix + legacyUrl, { Host: host })
+      assert.equal(r.status, 200, prefix + legacyUrl)
+      assert.equal(r.headers['x-hybrid-owner'], expectedOwner, prefix + legacyUrl)
+      assert.match(r.body, expectedMarker)
+    }
   }
 
-  // Real Chrome browser checks: hydration, recommendations post-mount, tab switching, SPA 404 Head cleanup
-  await withHostProxy(nitro.port, async (proxy) => {
+  // Real Chrome browser checks through the live hybrid gateway: hydration, recommendations,
+  // tab switching, SPA 404 Head cleanup, and MX client exchange-rate JSON-LD Offer sync
+  await withHostProxy(gwPort, async (proxy) => {
     const browser = await launchBrowserSession(chrome)
     try {
       await browser.navigate(`http://${host}/medical-imaging/ultrasound-system/probe-71`)
@@ -734,6 +1079,21 @@ test('HYBRID-04B live gateway handoff (zero loop) + real Chrome hydration, tabs,
       assertHeadContract(headSnap, buildExpectedHead({ host, path: '/non-exist-page-test', siteCode: 'main', routeKind: '404', statusCode: 404 }), 'product-detail -> 404')
       const hasStaleProductSchema = await browser.evalInPage(`[...document.querySelectorAll('script[type="application/ld+json"]')].some(s => s.textContent.includes('"Product"'))`)
       assert.equal(hasStaleProductSchema, false, '404 must not retain stale Product JSON-LD')
+
+      // MX hydration via gateway: once real exchange rate (18.5) loads client-side,
+      // JSON-LD Offer populates in MXN matching visible Mex$23,125.00
+      await browser.navigate(`http://${host}/mx/product-detail?id=71`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`(() => {
+          const priceText = document.querySelector('[data-testid="pdp-price"]')?.textContent || '';
+          const scripts = [...document.querySelectorAll('script[type="application/ld+json"]')];
+          const prod = scripts.map(s => { try { return JSON.parse(s.textContent) } catch { return null } })
+            .flatMap(d => Array.isArray(d?.['@graph']) ? d['@graph'] : [])
+            .find(n => n?.['@type'] === 'Product');
+          return priceText.includes('23,125.00') && prod?.offers?.priceCurrency === 'MXN' && prod?.offers?.price === '23125.00';
+        })()`),
+        'MX client exchange-rate JSON-LD Offer synchronization'
+      )
     } finally {
       await browser.close()
     }

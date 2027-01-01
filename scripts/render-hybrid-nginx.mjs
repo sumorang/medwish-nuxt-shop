@@ -11,7 +11,8 @@ import { createHandoffManifest } from '../config/hybrid-handoff.mjs'
 import {
   parseProductDetailSlugInventory,
   PRODUCT_DETAIL_FIXED_PATH,
-  PRODUCT_DETAIL_LEGACY_QUERY_PATTERN
+  PRODUCT_DETAIL_LEGACY_ARG_PATTERNS,
+  PRODUCT_DETAIL_VALID_ID_ARG_PATTERN
 } from '../config/product-detail-routing.mjs'
 const ownerUpstreams = {
   'nuxt-page': 'nuxt', 'nuxt-asset': 'nuxt', 'nuxt-robots': 'nuxt', 'nitro-health': 'nuxt',
@@ -72,12 +73,14 @@ export function renderHybridNginx({ ports = DEFAULT_PORTS, ssrEnabled = true, te
     ])] : []),
     ...(productDetailEnabled === true ? [
       mapBlock('$uri', 'hybrid_product_slug_owner', 'none', exactProductMapLines),
-      mapBlock('$args', 'hybrid_product_legacy_query', '0', [
-        regexLine(PRODUCT_DETAIL_LEGACY_QUERY_PATTERN, '1'),
-        regexLine('(?:^|&)id=[^&]*&.*(?:^|&)id=', '1'),
+      mapBlock('"$hybrid_product_slug_owner:$request_uri"', 'hybrid_product_encoded_path', '0', [
+        regexLine('^nuxt-page:[^?]*%', '1'),
       ]),
+      mapBlock('$args', 'hybrid_product_legacy_query', '0',
+        PRODUCT_DETAIL_LEGACY_ARG_PATTERNS.map(pattern => regexLine(pattern, '1'))
+      ),
       mapBlock('$args', 'hybrid_product_valid_id', '0', [
-        regexLine('(?:^|&)id=[a-zA-Z0-9_-]{1,80}(?:&|$)', '1'),
+        regexLine(PRODUCT_DETAIL_VALID_ID_ARG_PATTERN, '1'),
       ]),
       mapBlock(
         `"${catalog.catalogEnabled === true ? '$hybrid_catalog_owner' : '$hybrid_raw_owner'}:$hybrid_product_slug_owner:$hybrid_product_legacy_query:$hybrid_product_valid_id:$uri"`,
@@ -111,6 +114,7 @@ export function renderHybridNginx({ ports = DEFAULT_PORTS, ssrEnabled = true, te
     '        if ($hybrid_host_site = reject) { return 421; }',
     '        if ($hybrid_unsafe = 1) { return 400; }',
     '        if ($hybrid_raw_owner != $hybrid_normal_owner) { return 400; }',
+    ...(productDetailEnabled === true ? ['        if ($hybrid_product_encoded_path = 1) { return 400; }'] : []),
     '        if ($hybrid_forbidden_method = 1) { return 405; }',
     '        if ($hybrid_mx_unsupported = 1) { return 503; }',
     '        if ($hybrid_owner = missing) { return 404; }',

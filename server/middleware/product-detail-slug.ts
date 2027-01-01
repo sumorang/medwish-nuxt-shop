@@ -34,10 +34,16 @@ export default defineEventHandler((event) => {
   const method = event.method.toUpperCase()
   if (method !== 'GET' && method !== 'HEAD') return
 
-  const url = getRequestURL(event)
-  const rawPathname = url.pathname
-  const logicalPath = rawPathname.startsWith('/mx/') ? rawPathname.slice(3) : rawPathname
-  const logicalWithQuery = logicalPath + url.search
+  const rawReqUrl = String(event.node.req.url || '')
+  const rawWithoutHash = rawReqUrl.split('#', 1)[0] || ''
+  const qIndex = rawWithoutHash.indexOf('?')
+  const rawPathname = qIndex < 0 ? rawWithoutHash : rawWithoutHash.slice(0, qIndex)
+  const rawSearch = qIndex < 0 ? '' : rawWithoutHash.slice(qIndex)
+  const url = rawPathname ? null : getRequestURL(event)
+  const pathname = rawPathname || url?.pathname || ''
+  const search = rawPathname ? rawSearch : (url?.search || '')
+  const logicalPath = pathname.startsWith('/mx/') ? pathname.slice(3) : pathname
+  const logicalWithQuery = logicalPath + search
 
   if (
     logicalPath === PRODUCT_DETAIL_FIXED_PATH
