@@ -43,13 +43,15 @@ if (!/^https?:\/\//.test(javaApiOrigin)) {
 export default defineNuxtConfig({
   compatibilityDate: '2025-01-01',
 
-  // `nuxt dev` is a local preview of the migrated catalogue. Keep the base
-  // production defaults opt-in; explicit environment overrides still win.
+  // `nuxt dev` is a local preview of the migrated catalogue & product detail.
+  // Keep the base production defaults opt-in; explicit environment overrides still win.
   $development: {
     runtimeConfig: {
+      productDetailAllowDynamicLookup: (process.env.NUXT_PRODUCT_DETAIL_ALLOW_DYNAMIC_LOOKUP ?? 'true') === 'true',
       public: {
         hybridHandoffEnabled: (process.env.NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED ?? 'true') === 'true',
         catalogEnabled: (process.env.NUXT_PUBLIC_CATALOG_ENABLED ?? 'true') === 'true',
+        productDetailEnabled: (process.env.NUXT_PUBLIC_PRODUCT_DETAIL_ENABLED ?? 'true') === 'true',
       }
     }
   },
@@ -73,6 +75,10 @@ export default defineNuxtConfig({
     apiInternalBase: javaApiOrigin,
     // 服务端私有：可控 SSR 500 测试路由开关（默认关闭，仅测试启动 Nitro 时通过 NUXT_SEO_TEST_ROUTES_ENABLED=true 开启）
     seoTestRoutesEnabled: process.env.NUXT_SEO_TEST_ROUTES_ENABLED === 'true',
+    // 服务端私有：HYBRID-04B 商品详情 slug 清单 JSON 文件路径（不放入 public/HTML payload）
+    productDetailSlugFile: process.env.NUXT_PRODUCT_DETAIL_SLUG_FILE || '',
+    // 服务端私有：仅本地开发默认允许在未配清单文件时按 model 动态预览商品 slug；生产默认关闭
+    productDetailAllowDynamicLookup: process.env.NUXT_PRODUCT_DETAIL_ALLOW_DYNAMIC_LOOKUP === 'true',
     public: {
       // 客户端公开：API 代理前缀（固定 /dev-api，开发由 devProxy、测试/生产由 Nginx 转发并剥离前缀）
       apiBase: publicApiBase,
@@ -81,6 +87,7 @@ export default defineNuxtConfig({
       hybridHandoffEnabled: process.env.NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED === 'true',
       catalogEnabled: process.env.NUXT_PUBLIC_CATALOG_ENABLED === 'true',
       catalogCategoryPaths: '[]',
+      productDetailEnabled: process.env.NUXT_PUBLIC_PRODUCT_DETAIL_ENABLED === 'true',
       // 站点正式域名（Canonical 唯一 Origin 来源，不信任请求 Host）
       siteOrigin,
       // Host 白名单环境（prod / staging / dev，SSR 与客户端 SPA 路由切换共用同一来源）

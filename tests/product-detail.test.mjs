@@ -1,0 +1,741 @@
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import { once } from 'node:events'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import test from 'node:test'
+import { classifyHybridRequest } from '../config/hybrid-routing.mjs'
+import {
+  buildLegacyProductActionPath,
+  isLegacyProductDetailRequest,
+  parseProductDetailSlugInventory,
+  productDetailOwns
+} from '../config/product-detail-routing.mjs'
+import { createHybridGateway } from '../scripts/hybrid-local-gateway.mjs'
+import { renderHybridNginx } from '../scripts/render-hybrid-nginx.mjs'
+import { httpRequest, startNitroServer } from './helpers/http.mjs'
+import {
+  assertSameDocumentSpa,
+  captureSpaBaseline,
+  findChrome,
+  getSettledHeadSnapshot,
+  launchBrowserSession,
+  withHostProxy
+} from './helpers/cdp-browser.mjs'
+import { assertHeadContract, normalizeBrowserSnapshot } from './helpers/head-contract.mjs'
+import { buildExpectedHead } from './helpers/head-fixtures.mjs'
+
+const host = 'www.medwish.com'
+const pc = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36'
+const h5 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+const categoryPaths = ['/medical-imaging', '/medical-imaging/ultrasound-system']
+const productSlugs = {
+  '/medical-imaging/ultrasound-system/probe-71': '71',
+  '/medical-imaging/ultrasound-system/monitor-73': ''
+}
+
+test('HYBRID-04B local nuxt dev enables product detail while production remains opt-in and server-private', async () => {
+  const require = createRequire(import.meta.url)
+  const nuxtRequire = createRequire(require.resolve('nuxt/package.json'))
+  const { loadNuxtConfig } = await import(pathToFileURL(nuxtRequire.resolve('@nuxt/kit')).href)
+  const keys = [
+    'NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED',
+    'NUXT_PUBLIC_PRODUCT_DETAIL_ENABLED',
+    'NUXT_PRODUCT_DETAIL_ALLOW_DYNAMIC_LOOKUP',
+    'NUXT_PRODUCT_DETAIL_SLUG_FILE'
+  ]
+  const previous = keys.map(k => process.env[k])
+  const setFlags = (vals) => {
+    for (const [i, k] of keys.entries()) {
+      if (vals[i] === undefined) delete process.env[k]
+      else process.env[k] = vals[i]
+    }
+  }
+  try {
+    setFlags([undefined, undefined, undefined, undefined])
+    const devCfg = await loadNuxtConfig({ cwd: process.cwd(), envName: 'development', dotenv: false, globalRc: false, overrides: { dev: true } })
+    assert.equal(devCfg.runtimeConfig.public.productDetailEnabled, true)
+    assert.equal(devCfg.runtimeConfig.productDetailAllowDynamicLookup, true)
+    assert.equal(devCfg.runtimeConfig.productDetailSlugFile, '')
+    assert.equal('productDetailSlugFile' in devCfg.runtimeConfig.public, false, 'slug inventory must stay server-private')
+
+    const prodCfg = await loadNuxtConfig({ cwd: process.cwd(), envName: 'production', dotenv: false, globalRc: false, overrides: { dev: false } })
+    assert.equal(prodCfg.runtimeConfig.public.productDetailEnabled, false)
+    assert.equal(prodCfg.runtimeConfig.productDetailAllowDynamicLookup, false)
+
+    setFlags(['true', 'true', 'false', '/tmp/product-slugs.json'])
+    const enabledProd = await loadNuxtConfig({ cwd: process.cwd(), envName: 'production', dotenv: false, globalRc: false, overrides: { dev: false } })
+    assert.equal(enabledProd.runtimeConfig.public.productDetailEnabled, true)
+    assert.equal(enabledProd.runtimeConfig.productDetailSlugFile, '/tmp/product-slugs.json')
+    assert.equal(enabledProd.runtimeConfig.productDetailAllowDynamicLookup, false)
+  } finally {
+    setFlags(previous)
+  }
+})
+
+test('HYBRID-04B scalable slug inventory, exact ownership, legacy action handoff, rollback and Nginx exact hash map', () => {
+  // Stress-test scalable O(1) parsing with 2,500 entries (exceeds Windows 32KB env limit if serialized).
+  const bulk = Object.fromEntries(Array.from({ length: 2500 }, (_, i) => [`/medical-imaging/item-${i}`, String(1000 + i)]))
+  const bulkMap = parseProductDetailSlugInventory(bulk, { catalogCategoryPaths: categoryPaths })
+  assert.equal(bulkMap.size, 2500)
+  assert.equal(bulkMap.get('/medical-imaging/item-2499'), '3499')
+
+  const slugMap = parseProductDetailSlugInventory(productSlugs, { catalogCategoryPaths: categoryPaths })
+  const opts = {
+    catalogEnabled: true,
+    catalogCategoryPaths: categoryPaths,
+    productDetailEnabled: true,
+    productDetailSlugMap: slugMap
+  }
+  const classify = (target, extra = {}) => classifyHybridRequest({ host, target, ...opts, ...extra })
+
+  for (const prefix of ['', '/mx']) {
+    for (const p of [
+      '/product-detail?id=71',
+      '/product-detail?id=71&utm_source=google',
+      '/medical-imaging/ultrasound-system/probe-71',
+      '/medical-imaging/ultrasound-system/probe-71?utm_campaign=q1'
+    ]) {
+      assert.equal(classify(prefix + p).owner, 'nuxt-page', prefix + p)
+      assert.equal(classify(prefix + p, { productDetailEnabled: false }).owner, prefix ? 'legacy-mx-page' : 'legacy-main-page')
+      assert.equal(classify(prefix + p, { ssrEnabled: false }).owner, prefix ? 'legacy-mx-page' : 'legacy-main-page')
+    }
+    // Transaction / points / malformed / duplicate ID / unapproved slug stay on legacy CSR (zero loop).
+    for (const p of [
+      '/product-detail',
+      '/product-detail?id=71&id=72',
+      '/product-detail?id=71&legacyAction=quote',
+      '/product-detail?id=71&legacyAction=cart',
+      '/product-detail?id=71&action=quotation',
+      '/product-detail?id=71&pointexchangeFlag=1',
+      '/medical-imaging/ultrasound-system/probe-71?legacyAction=config',
+      '/medical-imaging/ultrasound-system/unlisted-999'
+    ]) {
+      assert.equal(classify(prefix + p).owner, prefix ? 'legacy-mx-page' : 'legacy-main-page', prefix + p)
+    }
+  }
+
+  assert.equal(classify('/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71').owner, 'nuxt-hybrid-check')
+  assert.equal(productDetailOwns('/product-detail?id=71', { productDetailEnabled: true, slugMap }), true)
+  assert.equal(productDetailOwns('/product-detail?id=71&legacyAction=quote', { productDetailEnabled: true, slugMap }), false)
+  assert.equal(isLegacyProductDetailRequest('/product-detail?id=71&action=quotation'), true)
+  assert.equal(buildLegacyProductActionPath('71', 'quote', '/mx'), '/mx/product-detail?id=71&legacyAction=quote')
+
+  for (const bad of [
+    ['/medical-imaging/ultrasound-system'], // collides with catalog category
+    ['/cart'],
+    ['/product-detail'],
+    ['/mx/probe-71'],
+    ['/Probe-71'],
+    ['/a/../b'],
+    ['/a.js'],
+    ['/probe-71', '/probe-71']
+  ]) {
+    assert.throws(() => parseProductDetailSlugInventory(bad, { catalogCategoryPaths: categoryPaths }), String(bad))
+  }
+
+  assert.throws(() => renderHybridNginx({ productDetailEnabled: true }), /requires handoff/)
+  const nginxConf = renderHybridNginx({
+    handoffEnabled: true,
+    catalogEnabled: true,
+    catalogCategoryPaths: categoryPaths,
+    productDetailEnabled: true,
+    productDetailSlugPaths: productSlugs
+  })
+  assert.match(nginxConf, /map_hash_bucket_size 128;/)
+  assert.match(nginxConf, /map \$uri \$hybrid_product_slug_owner/)
+  assert.match(nginxConf, /"\/medical-imaging\/ultrasound-system\/probe-71" nuxt-page;/)
+  assert.match(nginxConf, /"\/mx\/medical-imaging\/ultrasound-system\/probe-71" nuxt-page;/)
+  assert.match(nginxConf, /location = \/__hybrid\/product-slug/)
+  assert.match(nginxConf, /legacyAction=/)
+})
+
+test('HYBRID-04B HTML sanitizer strips XSS, event handlers, iframes, svgs, and unsafe schemes (real compiled TS)', async () => {
+  const { build } = await import('esbuild')
+  const compiled = await build({
+    entryPoints: ['utils/html-sanitize.ts'],
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'esm'
+  })
+  const { sanitizeProductHtml, extractPlainTextExcerpt } = await import(
+    'data:text/javascript;base64,' + Buffer.from(compiled.outputFiles[0].text).toString('base64')
+  )
+
+  const malicious = [
+    '<h1>Heading</h1>',
+    '<p onclick="alert(1)" style="background:url(javascript:alert(1))">Safe <strong>content</strong></p>',
+    '<script>window.__xss=1</script>',
+    '<img src="https://cdn.medwish.com/a.jpg" onerror="alert(2)" alt="Probe">',
+    '<img src="javascript:alert(3)">',
+    '<img src="data:image/svg+xml,<svg onload=alert(4)>">',
+    '<a href="javascript:alert(5)">bad1</a>',
+    '<a href="&#106;&#97;vascript:alert(6)">bad2</a>',
+    '<a href="java&#x09;script:alert(7)">bad3</a>',
+    '<a href="https://www.medwish.com/docs/a.pdf" onmouseover="alert(8)">Manual</a>',
+    '<iframe src="https://evil.example/frame"></iframe>',
+    '<svg onload="alert(9)"><script>alert(10)</script></svg>',
+    '<object data="data:text/html,<script>alert(11)</script>">drop me</object>',
+    '<table><tr><td colspan="2" onclick="evil()">Spec</td></tr></table>'
+  ].join('')
+
+  const cleaned = sanitizeProductHtml(malicious)
+  assert.match(cleaned, /<h2>Heading<\/h2>/)
+  assert.doesNotMatch(cleaned, /<h1\b/i)
+  assert.match(cleaned, /<p>Safe <strong>content<\/strong><\/p>/)
+  assert.match(cleaned, /<img src="https:\/\/cdn\.medwish\.com\/a\.jpg" alt="Probe" loading="lazy" decoding="async">/)
+  assert.match(cleaned, /<a href="https:\/\/www\.medwish\.com\/docs\/a\.pdf" target="_blank" rel="noopener noreferrer">Manual<\/a>/)
+  assert.match(cleaned, /<td colspan="2">Spec<\/td>/)
+  assert.doesNotMatch(cleaned, /<script|<iframe|<svg|<object|onerror|onclick|onmouseover|javascript:|style=|data:text\/html|data:image\/svg|window\.__xss|drop me/i)
+
+  const plain = sanitizeProductHtml('Temp < 40C & humidity > 10%')
+  assert.equal(plain, 'Temp &lt; 40C &amp; humidity &gt; 10%')
+  assert.equal(extractPlainTextExcerpt('<p>Hello <b>Medwish</b><script>bad()</script></p>', 50), 'Hello Medwish')
+})
+
+test('HYBRID-04B product detail API contract, SEO fallback, private block, and real-only JSON-LD (real compiled TS)', async () => {
+  const { build } = await import('esbuild')
+  const stubPlugin = {
+    name: 'nuxt-stub',
+    setup(b) {
+      b.onResolve({ filter: /^#app$/ }, () => ({ path: 'app', namespace: 'stub' }))
+      b.onResolve({ filter: /^~\// }, async (args) => {
+        const res = await b.resolve(args.path.slice(2), { kind: 'import-statement', resolveDir: process.cwd() })
+        return { path: res.path }
+      })
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+        contents: 'export const useRequestEvent=()=>undefined; export const useState=()=>({value:null}); export const useHead=()=>{};',
+        loader: 'js'
+      }))
+    }
+  }
+  const apiBuilt = await build({
+    entryPoints: ['api/shop/product-detail.ts'],
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'esm',
+    plugins: [stubPlugin]
+  })
+  const jsonLdBuilt = await build({
+    entryPoints: ['composables/useProductDetailJsonLd.ts'],
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'esm',
+    plugins: [stubPlugin]
+  })
+  const apiLib = await import('data:text/javascript;base64,' + Buffer.from(apiBuilt.outputFiles[0].text).toString('base64'))
+  const jsonLdLib = await import('data:text/javascript;base64,' + Buffer.from(jsonLdBuilt.outputFiles[0].text).toString('base64'))
+
+  const calls = []
+  const mockApi = {
+    get: async (url, opts) => {
+      calls.push({ url, opts })
+      if (url === '/shop/pm/product/getDetailByModel') return { code: 200, data: { id: '71' } }
+      if (url === '/shop/pm/product/getDetail') {
+        if (opts.query.id === '72') return { code: 200, data: { id: '72', productName: 'SECRET-MEMBER-ITEM', isPrivate: '1', productPrice: 9900 } }
+        if (opts.query.id === '74') return { code: 200, data: { id: '74', productName: 'Quote Only Ventilator', productModel: 'V-74', isPrivate: '0' } }
+        return {
+          code: 200,
+          data: {
+            id: '71',
+            productName: 'Ultrasound Probe',
+            productModel: 'P-71',
+            brand: 'MedWish Pro',
+            productPrice: 150000,
+            activityPrice: 120000,
+            savePrice: 30000,
+            mainImgUrl: 'https://cdn.medwish.com/p71.jpg',
+            certCe: 'Y',
+            certFda: 'Y',
+            warrantyPeriod: '18',
+            leastNum: 2,
+            productDescribe: '<p>High precision</p><script>evil()</script>',
+            productQuantityPriceVoList: [{ id: 't1', quantity: 5, discountUnitPrice: 110000 }],
+            productAttrTpInfoList: [{ attrKey: 'Frequency', attrValue: '3.5 MHz' }]
+          }
+        }
+      }
+      if (url.startsWith('/shop/pm/product/seo/')) {
+        if (url.endsWith('/74')) throw new Error('seo timeout')
+        return {
+          code: 200,
+          data: {
+            pageTittle: 'Ultrasound Probe P-71 Medical Device',
+            metaDescription: 'Real product SEO description',
+            keyWords: 'ultrasound, probe',
+            faq: JSON.stringify([{ attrKey: 'Warranty?', attrValue: '18 months.' }])
+          }
+        }
+      }
+      throw new Error('unexpected ' + url)
+    },
+    post: async () => ({ code: 200, rows: [] })
+  }
+
+  // Slug with idHint skips getDetailByModel and runs getDetail + seo in parallel
+  const withHint = await apiLib.fetchProductDetail(mockApi, {
+    modelSlug: 'probe-71',
+    idHint: '71',
+    siteId: 0,
+    signal: new AbortController().signal,
+    timeout: 2000
+  })
+  assert.equal(withHint.status, 'ok')
+  assert.equal(calls.some(c => c.url === '/shop/pm/product/getDetailByModel'), false)
+  assert.ok(calls.every(c => c.opts.withToken === false && c.opts.fetchOptions.retry === 0))
+  assert.equal(withHint.product.seoTitle, 'Ultrasound Probe P-71 Medical Device')
+  assert.doesNotMatch(withHint.product.descriptionHtml, /<script|evil/i)
+  assert.deepEqual(withHint.product.faq, [{ name: 'Warranty?', text: '18 months.' }])
+
+  // Private product blocked on anonymous SSR
+  const priv = await apiLib.fetchProductDetail(mockApi, { id: '72', siteId: 0, signal: new AbortController().signal, timeout: 2000 })
+  assert.equal(priv.status, 'restricted')
+  assert.equal(priv.product, null)
+
+  // SEO failure still yields valid HTTP-200 product without fabricated Offer when price is null
+  const quoteOnly = await apiLib.fetchProductDetail(mockApi, { id: '74', siteId: 1, signal: new AbortController().signal, timeout: 2000 })
+  assert.equal(quoteOnly.status, 'ok')
+  assert.deepEqual(quoteOnly.product.deliveryWays, ['DDU'])
+
+  const schemaWithPrice = jsonLdLib.buildProductDetailJsonLd({
+    product: withHint.product,
+    canonicalUrl: 'https://www.medwish.com/medical-imaging/ultrasound-system/probe-71',
+    siteCode: 'main',
+    breadcrumbs: [{ name: 'Home', path: '/' }, { name: 'P-71', path: '' }]
+  })
+  const prodNode = schemaWithPrice['@graph'].find(n => n['@type'] === 'Product')
+  assert.equal(prodNode.offers.price, '1200.00')
+  assert.equal(prodNode.offers.priceCurrency, 'USD')
+  assert.equal('aggregateRating' in prodNode, false, 'must never fabricate aggregateRating')
+  assert.equal('availability' in prodNode.offers, false, 'must never fabricate availability')
+
+  const schemaQuoteOnly = jsonLdLib.buildProductDetailJsonLd({
+    product: quoteOnly.product,
+    canonicalUrl: 'https://www.medwish.com/mx/product-detail?id=74',
+    siteCode: 'mx',
+    breadcrumbs: [{ name: 'Home', path: '/' }, { name: 'V-74', path: '' }]
+  })
+  const quoteNode = schemaQuoteOnly['@graph'].find(n => n['@type'] === 'Product')
+  assert.equal('offers' in quoteNode, false, 'missing price must omit Offer')
+  assert.equal('aggregateRating' in quoteNode, false)
+})
+
+test('HYBRID-04B runtime router registers fixed + guarded slug routes only when enabled', async () => {
+  const { build } = await import('esbuild')
+  const compiled = await build({
+    entryPoints: ['config/product-detail-router.ts'],
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'esm'
+  })
+  const { resolveProductDetailRouteRecords } = await import(
+    'data:text/javascript;base64,' + Buffer.from(compiled.outputFiles[0].text).toString('base64')
+  )
+  const { createRouter, createMemoryHistory } = await import('vue-router')
+  const comp = {}
+  const base = [
+    { path: '/', name: 'index', component: comp },
+    { path: '/mx', name: 'mx-index', component: comp, meta: { site: 'mx' }, alias: '/mx/index' },
+    { path: '/about-medwish', name: 'about-medwish', component: comp },
+    { path: '/product-detail', name: 'product-detail', component: comp },
+    { path: '/mx/product-detail', name: 'mx-product-detail', component: comp, meta: { site: 'mx' } }
+  ]
+
+  const offRoutes = resolveProductDetailRouteRecords(base, { productDetailEnabled: false })
+  const offRouter = createRouter({ history: createMemoryHistory(), routes: offRoutes })
+  assert.equal(offRouter.resolve('/product-detail').matched.length, 0)
+  assert.equal(offRouter.resolve('/mx/product-detail').matched.length, 0)
+  assert.equal(offRouter.resolve('/medical-imaging/ultrasound-system/probe-71').matched.length, 0)
+
+  const onRoutes = resolveProductDetailRouteRecords(base, { productDetailEnabled: true })
+  const onRouter = createRouter({ history: createMemoryHistory(), routes: onRoutes })
+  assert.equal(onRouter.resolve('/product-detail').name, 'product-detail')
+  assert.equal(onRouter.resolve('/mx/product-detail').name, 'mx-product-detail')
+  assert.equal(onRouter.resolve('/about-medwish').name, 'about-medwish', 'static routes keep higher precedence')
+  assert.equal(onRouter.resolve('/medical-imaging/ultrasound-system/probe-71').name, 'product-detail-slug')
+  const mxSlug = onRouter.resolve('/mx/medical-imaging/ultrasound-system/probe-71')
+  assert.equal(mxSlug.name, 'mx-product-detail-slug')
+  assert.equal(mxSlug.meta.site, 'mx')
+  assert.equal(onRouter.resolve('/PRODUCT-UPPERCASE').matched.length, 0)
+  assert.ok(onRouter.getRoutes().every(r => !r.path.includes(':pathMatch') && !r.path.includes('(.*)')))
+  assert.equal(base.length, 5, 'never mutate shared generated route records')
+})
+
+const categoryTree = [
+  { id: 10, label: 'Medical Imaging', langCode: 'medical-imaging', children: [{ id: 11, label: 'Ultrasound System', langCode: 'ultrasound-system' }] }
+]
+const envelope = data => ({ code: 200, data })
+
+async function startDetailMock() {
+  const calls = []
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://127.0.0.1')
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null
+      calls.push({
+        path: url.pathname,
+        query: Object.fromEntries(url.searchParams),
+        method: req.method,
+        body,
+        authorization: req.headers.authorization,
+        cookie: req.headers.cookie
+      })
+
+      let result
+      if (url.pathname.endsWith('/ProductTypeTree')) result = envelope(categoryTree)
+      else if (url.pathname.endsWith('/articleCategory/listTree')) result = envelope([])
+      else if (url.pathname.endsWith('/rates/getLatest')) result = envelope({ exchangeRate: 18.5 })
+      else if (url.pathname === '/shop/pm/product/getDetailByModel') {
+        const model = url.searchParams.get('model')
+        if (model === 'probe-71') result = envelope({ id: '71' })
+        else if (model === 'monitor-73') result = envelope({ id: '73' })
+        else result = envelope(null)
+      } else if (url.pathname === '/shop/pm/product/getDetail') {
+        const id = url.searchParams.get('id')
+        const isMx = url.searchParams.get('exNation') === '1'
+        if (id === '500') { res.writeHead(500).end(); return }
+        if (id === '404') result = envelope(null)
+        else if (id === '72') {
+          result = envelope({
+            id: '72',
+            productName: 'PRIVATE-SECRET-DEVICE',
+            productModel: 'PRIV-72',
+            isPrivate: '1',
+            productPrice: 88888
+          })
+        } else if (id === '71' || id === '73') {
+          result = envelope({
+            id,
+            productName: isMx ? `MX Ultrasound Probe ${id}` : `Public Ultrasound Probe ${id}`,
+            productModel: `P-${id}`,
+            brand: 'MedWish Clinical',
+            langCode: id === '71' ? 'probe-71' : 'monitor-73',
+            productTypes: '11',
+            isPrivate: '0',
+            productPrice: 150000,
+            activityPrice: 125000,
+            savePrice: 25000,
+            mainImgUrl: 'https://cdn.medwish.com/probe-71.jpg',
+            productMediumInfoList: [
+              { id: 'm1', fileUrl: 'https://cdn.medwish.com/probe-71.jpg', fileType: 'image' },
+              { id: 'm2', fileUrl: 'https://cdn.medwish.com/probe-71-side.jpg', fileType: 'image' }
+            ],
+            productQuantityPriceVoList: [
+              { id: 'q1', quantity: 5, discountUnitPrice: 118000 },
+              { id: 'q2', quantity: 10, discountUnitPrice: 110000 }
+            ],
+            warrantyPeriod: '18',
+            certCe: 'Y',
+            certFda: 'Y',
+            leastNum: 2,
+            leadTime: '7-10',
+            productDescribe: '<p>Clinical grade probe.</p><script>window.__xssPwn=1</script><iframe src="https://evil.example"></iframe><img src="x" onerror="alert(1)">',
+            productAttrTpInfoList: [{ attrKey: 'Frequency', attrValue: '3.5 MHz' }],
+            productSelectionKeyVOList: [{ selectionKey: 'Probe Type', productSelectionVoList: [{ id: 's1', selectionValue: 'Convex' }] }],
+            colorPages: JSON.stringify([{ fileName: 'Brochure PDF', fileUrl: 'https://cdn.medwish.com/p71.pdf' }])
+          })
+        } else {
+          result = envelope(null)
+        }
+      } else if (url.pathname.startsWith('/shop/pm/product/seo/')) {
+        if (url.pathname.endsWith('/73')) { res.writeHead(500).end(); return }
+        result = envelope({
+          pageTittle: 'Ultrasound Probe P-71 Specification',
+          metaDescription: 'Public clinical ultrasound probe description.',
+          keyWords: 'ultrasound probe, medical imaging',
+          faq: JSON.stringify([{ attrKey: 'Is CE included?', attrValue: 'Yes, CE & FDA certified.' }])
+        })
+      } else if (url.pathname === '/shop/pm/hospitalSolution/product/recommendations') {
+        result = {
+          code: 200,
+          rows: [
+            {
+              id: '88',
+              productName: 'Hospital Cart',
+              productModel: 'C-88',
+              mainImgUrl: 'https://cdn.medwish.com/cart-88.jpg',
+              productPrice: 45000,
+              solutionId: '6',
+              solutionName: 'Imaging Suite',
+              isPrivate: '0'
+            }
+          ]
+        }
+      } else {
+        res.writeHead(404).end()
+        return
+      }
+
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify(result))
+    } catch {
+      res.writeHead(500).end()
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return {
+    port: server.address().port,
+    calls,
+    stop: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections() })
+  }
+}
+
+const visible = html => html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+
+test('HYBRID-04B production Nitro six-cell SSR, file-based slug inventory, XSS, privacy, 404/503 and concurrency', { timeout: 60000 }, async (t) => {
+  const mock = await startDetailMock()
+  const tempDir = await mkdtemp(join(tmpdir(), 'medwish-pdp-slugs-'))
+  const slugFile = join(tempDir, 'product-slugs.json')
+  await writeFile(slugFile, JSON.stringify(productSlugs), 'utf8')
+
+  let server
+  t.after(async () => {
+    await server?.stop()
+    await mock.stop()
+    await rm(tempDir, { recursive: true, force: true })
+  })
+
+  server = await startNitroServer({
+    NUXT_MX_HOSTS: 'mx.medwish.test',
+    NUXT_API_INTERNAL_BASE: `http://127.0.0.1:${mock.port}`,
+    NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED: 'true',
+    NUXT_PUBLIC_CATALOG_ENABLED: 'true',
+    NUXT_PUBLIC_CATALOG_CATEGORY_PATHS: JSON.stringify(categoryPaths),
+    NUXT_PUBLIC_PRODUCT_DETAIL_ENABLED: 'true',
+    NUXT_PRODUCT_DETAIL_SLUG_FILE: slugFile
+  })
+
+  const get = (p, hostname = host, ua = pc, cred = 'A') =>
+    httpRequest(server.port, p, {
+      Host: hostname,
+      'User-Agent': ua,
+      Cookie: `shop_Admin-Token=secret-cookie-${cred}`,
+      Authorization: `secret-auth-${cred}`
+    })
+
+  // Six cells (Main, /mx, mx.medwish.test x PC/H5) for both fixed ID and file-backed slug URLs
+  for (const [hostname, prefix, site] of [[host, '', 'main'], [host, '/mx', 'mx'], ['mx.medwish.test', '', 'mx']]) {
+    for (const ua of [pc, h5]) {
+      for (const mode of ['fixed', 'slug']) {
+        const path = mode === 'fixed'
+          ? `${prefix}/product-detail?id=71&utm_source=google`
+          : `${prefix}/medical-imaging/ultrasound-system/probe-71?utm_source=google`
+        const start = mock.calls.length
+        const res = await get(path, hostname, ua)
+        assert.equal(res.status, 200, `${hostname}${path}: ${res.body.slice(0, 400)}`)
+        assert.equal(res.headers['cache-control'], 'private, no-store')
+        const body = visible(res.body)
+        assert.match(body, /data-testid="product-detail"/)
+        assert.match(body, new RegExp(`data-site-code="${site}"`))
+        assert.match(body, new RegExp(site === 'mx' ? 'MX Ultrasound Probe 71' : 'Public Ultrasound Probe 71'))
+        assert.match(body, /Clinical grade probe\./)
+        assert.match(body, /3\.5 MHz/)
+        assert.match(body, /Is CE included\?/)
+        assert.doesNotMatch(body, /window\.__xssPwn|<iframe|onerror=/i)
+        assert.doesNotMatch(res.body, /aggregateRating|Verified Purchase|secret-cookie|secret-auth|monitor-73/)
+        assert.match(res.body, /"@type":"Product"/)
+        assert.match(res.body, /"@type":"BreadcrumbList"/)
+        assert.match(res.body, /"@type":"FAQPage"/)
+        const expectedCanonical = mode === 'fixed'
+          ? `https://www.medwish.com${site === 'mx' ? '/mx' : ''}/product-detail?id=71`
+          : `https://www.medwish.com${site === 'mx' ? '/mx' : ''}/medical-imaging/ultrasound-system/probe-71`
+        assert.ok(res.body.includes(`rel="canonical" href="${expectedCanonical}"`), expectedCanonical)
+
+        const slice = mock.calls.slice(start)
+        assert.ok(slice.every(c => !c.authorization && !c.cookie))
+        assert.equal(slice.filter(c => c.path === '/shop/pm/product/getDetail').length, 1)
+        assert.equal(slice.filter(c => c.path === '/shop/pm/product/getDetail')[0].query.exNation, site === 'mx' ? '1' : '0')
+        assert.equal(slice.filter(c => c.path === '/shop/pm/hospitalSolution/product/recommendations').length, 0, 'recommendations must not block SSR')
+      }
+    }
+  }
+
+  // Slug without idHint resolves via getDetailByModel and survives SEO 500
+  const slugNoHint = await get('/medical-imaging/ultrasound-system/monitor-73')
+  assert.equal(slugNoHint.status, 200)
+  assert.match(visible(slugNoHint.body), /Public Ultrasound Probe 73/)
+
+  // 8 concurrent interleaved Main/MX requests with unique credentials
+  const concurrent = await Promise.all(
+    Array.from({ length: 8 }, (_, i) =>
+      get(i % 2 ? '/mx/medical-imaging/ultrasound-system/probe-71' : '/medical-imaging/ultrasound-system/probe-71', host, pc, String(i))
+    )
+  )
+  for (let i = 0; i < concurrent.length; i += 1) {
+    assert.equal(concurrent[i].status, 200)
+    assert.match(visible(concurrent[i].body), i % 2 ? /MX Ultrasound Probe 71/ : /Public Ultrasound Probe 71/)
+    assert.doesNotMatch(concurrent[i].body, /secret-cookie|secret-auth|PRIVATE-SECRET-DEVICE/)
+  }
+
+  // Private product blocked on anonymous SSR (404 + noindex + zero leakage)
+  const privRes = await get('/product-detail?id=72')
+  assert.equal(privRes.status, 404)
+  assert.match(privRes.body, /noindex, nofollow/)
+  assert.doesNotMatch(privRes.body, /PRIVATE-SECRET-DEVICE|PRIV-72|88888/)
+
+  // Missing product (404 + noindex)
+  const missingRes = await get('/product-detail?id=404')
+  assert.equal(missingRes.status, 404)
+  assert.match(missingRes.body, /noindex, nofollow/)
+  assert.doesNotMatch(missingRes.body, /rel="canonical"/)
+
+  // Backend 500 (503 + Retry-After + noindex + no canonical)
+  const errRes = await get('/product-detail?id=500')
+  assert.equal(errRes.status, 503)
+  assert.equal(errRes.headers['retry-after'], '30')
+  assert.match(errRes.body, /noindex, nofollow/)
+  assert.doesNotMatch(errRes.body, /rel="canonical"/)
+
+  // Unlisted slug, legacyAction, pointexchangeFlag, duplicate/missing IDs => 404 with ZERO detail API calls
+  const beforeUnmatched = mock.calls.filter(c => c.path.includes('/product/getDetail')).length
+  for (const p of [
+    '/unlisted-slug-path',
+    '/medical-imaging/ultrasound-system/not-approved-99',
+    '/product-detail',
+    '/product-detail?id=71&id=72',
+    '/product-detail?id=71&legacyAction=quote',
+    '/product-detail?id=71&action=quotation',
+    '/product-detail?id=71&pointexchangeFlag=1'
+  ]) {
+    const r = await get(p)
+    assert.equal(r.status, 404, p)
+  }
+  assert.equal(mock.calls.filter(c => c.path.includes('/product/getDetail')).length, beforeUnmatched, 'unmatched/legacy URLs must not query product detail API')
+
+  // O(1) client slug check endpoint
+  const slugOk = await get('/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71')
+  assert.deepEqual(JSON.parse(slugOk.body), { approved: true, idHint: '71' })
+  const slugNo = await get('/__hybrid/product-slug?path=/unlisted-slug')
+  assert.deepEqual(JSON.parse(slugNo.body), { approved: false })
+  const slugLegacy = await get('/__hybrid/product-slug?path=/product-detail?id=71%26legacyAction=quote')
+  assert.deepEqual(JSON.parse(slugLegacy.body), { approved: false })
+
+  // Home page after detail has zero leaked product Head/JSON-LD
+  const homeRes = await get('/')
+  assert.equal(homeRes.status, 200)
+  assert.doesNotMatch(homeRes.body, /Ultrasound Probe P-71 Specification|"@type":"Product"/)
+  assert.ok(mock.calls.every(c => !c.authorization && !c.cookie))
+})
+
+test('HYBRID-04B production defaults keep /product-detail and product slugs returning 404 on direct Nitro', async (t) => {
+  const server = await startNitroServer()
+  t.after(() => server.stop())
+  for (const p of ['/product-detail?id=71', '/mx/product-detail?id=71', '/medical-imaging/ultrasound-system/probe-71']) {
+    const r = await httpRequest(server.port, p, { Host: host })
+    assert.equal(r.status, 404, p)
+  }
+})
+
+test('HYBRID-04B live gateway handoff (zero loop) + real Chrome hydration, tabs, recommendations & SPA 404 Head cleanup', { timeout: 90000 }, async (t) => {
+  const chrome = findChrome()
+  assert.ok(chrome, 'real Chrome/Edge required')
+  const mock = await startDetailMock()
+  const baseDir = await mkdtemp(join(tmpdir(), 'medwish-pdp-gw-'))
+  const slugFile = join(baseDir, 'product-slugs.json')
+  await writeFile(slugFile, JSON.stringify(productSlugs), 'utf8')
+  const distDirs = {}
+  for (const site of ['main', 'mx']) {
+    const d = join(baseDir, site)
+    await mkdir(join(d, 'assets'), { recursive: true })
+    await writeFile(join(d, 'index.html'), `<html><body>LEGACY_CSR_${site.toUpperCase()}</body></html>`)
+    distDirs[`${site}Dist`] = d
+  }
+
+  let nitro
+  let gateway
+  t.after(async () => {
+    if (gateway?.listening) await new Promise(r => { gateway.close(r); gateway.closeAllConnections() })
+    await nitro?.stop()
+    await mock.stop()
+    await rm(baseDir, { recursive: true, force: true })
+  })
+
+  nitro = await startNitroServer({
+    NUXT_MX_HOSTS: 'mx.medwish.test',
+    NUXT_API_INTERNAL_BASE: `http://127.0.0.1:${mock.port}`,
+    NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED: 'true',
+    NUXT_PUBLIC_CATALOG_ENABLED: 'true',
+    NUXT_PUBLIC_CATALOG_CATEGORY_PATHS: JSON.stringify(categoryPaths),
+    NUXT_PUBLIC_PRODUCT_DETAIL_ENABLED: 'true',
+    NUXT_PRODUCT_DETAIL_SLUG_FILE: slugFile
+  })
+  gateway = await createHybridGateway({
+    ...distDirs,
+    nuxtOrigin: `http://127.0.0.1:${nitro.port}`,
+    devApiOrigin: `http://127.0.0.1:${mock.port}`,
+    handoffEnabled: true,
+    catalogEnabled: true,
+    catalogCategoryPaths: categoryPaths,
+    productDetailEnabled: true,
+    productDetailSlugFile: slugFile
+  })
+  gateway.listen(0, '127.0.0.1')
+  await once(gateway, 'listening')
+  const gwPort = gateway.address().port
+
+  // Gateway routes public product detail to Nuxt and transaction markers straight to legacy CSR
+  const ssrDoc = await httpRequest(gwPort, '/medical-imaging/ultrasound-system/probe-71', { Host: host, 'User-Agent': pc })
+  assert.equal(ssrDoc.status, 200)
+  assert.equal(ssrDoc.headers['x-hybrid-owner'], 'nuxt-page')
+  assert.match(visible(ssrDoc.body), /Public Ultrasound Probe 71/)
+
+  for (const legacyUrl of [
+    '/product-detail?id=71&legacyAction=quote',
+    '/product-detail?id=71&legacyAction=cart',
+    '/product-detail?id=71&action=quotation',
+    '/product-detail?id=71&pointexchangeFlag=1',
+    '/medical-imaging/ultrasound-system/unlisted-sku'
+  ]) {
+    const r = await httpRequest(gwPort, legacyUrl, { Host: host })
+    assert.equal(r.status, 200, legacyUrl)
+    assert.equal(r.headers['x-hybrid-owner'], 'legacy-main-page', legacyUrl)
+    assert.match(r.body, /LEGACY_CSR_MAIN/)
+  }
+
+  // Real Chrome browser checks: hydration, recommendations post-mount, tab switching, SPA 404 Head cleanup
+  await withHostProxy(nitro.port, async (proxy) => {
+    const browser = await launchBrowserSession(chrome)
+    try {
+      await browser.navigate(`http://${host}/medical-imaging/ultrasound-system/probe-71`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`document.querySelector('#__nuxt')?.__vue_app__?.$nuxt?.isHydrating === false && !!document.querySelector('[data-testid="product-detail"]')`),
+        'product detail hydration'
+      )
+      // Verify quote CTA points to legacyAction=quote (zero loop)
+      const quoteHref = await browser.evalInPage(`document.querySelector('[data-testid="pdp-cta-quote"]')?.getAttribute('href')`)
+      assert.equal(quoteHref, '/product-detail?id=71&legacyAction=quote')
+
+      // Switch to Specifications tab
+      await browser.evalInPage(`(() => { const btn = [...document.querySelectorAll('.tab-btn')].find(b => b.textContent.includes('Specifications')); btn?.click(); return Boolean(btn) })()`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`document.querySelector('[data-testid="pdp-specs"]')?.classList.contains('active')`),
+        'specifications tab activation'
+      )
+
+      // SPA transition to unmatched 404 must restore exact original 404 Head contract with zero stale Product JSON-LD
+      const baseline = await captureSpaBaseline(browser, proxy)
+      await browser.evalInPage(`(() => { void document.querySelector('#__nuxt').__vue_app__.$nuxt.$router.push('/non-exist-page-test'); return true })()`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`location.pathname === '/non-exist-page-test' && document.title.startsWith('404 - Page Not Found')`),
+        'SPA 404 transition from product detail'
+      )
+      await assertSameDocumentSpa(browser, proxy, baseline, '/non-exist-page-test')
+      const headSnap = normalizeBrowserSnapshot(await getSettledHeadSnapshot(browser))
+      assertHeadContract(headSnap, buildExpectedHead({ host, path: '/non-exist-page-test', siteCode: 'main', routeKind: '404', statusCode: 404 }), 'product-detail -> 404')
+      const hasStaleProductSchema = await browser.evalInPage(`[...document.querySelectorAll('script[type="application/ld+json"]')].some(s => s.textContent.includes('"Product"'))`)
+      assert.equal(hasStaleProductSchema, false, '404 must not retain stale Product JSON-LD')
+    } finally {
+      await browser.close()
+    }
+  })
+})

@@ -1,4 +1,9 @@
 import { catalogPaths, isLegacyImageSearch } from './catalog-routing.mjs'
+import {
+  isLegacyProductDetailRequest,
+  parseProductDetailSlugInventory,
+  PRODUCT_DETAIL_FIXED_PATH
+} from './product-detail-routing.mjs'
 
 // HYBRID-02: exact public document ownership. This does not change Nuxt SPA
 // navigation. Main and /mx use the same explicitly approved page whitelist.
@@ -59,12 +64,32 @@ export function hybridRules(options = {}) {
   // the final generic MX catch-all, after the original ownership rules.
   return [...HYBRID_RULES.slice(0, -1), ...extra, HYBRID_RULES.at(-1)]
 }
+function resolveProductDetailSlugMap(options = {}) {
+  if (options.productDetailEnabled !== true) return null
+  if (options.productDetailSlugMap instanceof Map) return options.productDetailSlugMap
+  if (options.productDetailSlugPaths) {
+    return parseProductDetailSlugInventory(options.productDetailSlugPaths, {
+      catalogCategoryPaths: options.catalogCategoryPaths ?? []
+    })
+  }
+  return new Map()
+}
+
 export function rawRouteOwner(target, options = {}) {
+  if (options.productDetailEnabled === true && /^\/__hybrid\/product-slug(?:[?]|$)/.test(target)) {
+    return 'nuxt-hybrid-check'
+  }
   const owner = compiled.find(([re]) => re.test(target))?.[1] ?? DEFAULT_OWNER
   if (!owner.startsWith('legacy-') || !owner.endsWith('-page')) return owner
   const path = target.split('?', 1)[0]
   const logical = path.startsWith('/mx/') ? path.slice(3) : path
-  return catalogPaths(options).includes(logical) ? 'nuxt-page' : owner
+  if (catalogPaths(options).includes(logical)) return 'nuxt-page'
+  if (options.productDetailEnabled === true) {
+    if (logical === PRODUCT_DETAIL_FIXED_PATH) return 'nuxt-page'
+    const slugMap = resolveProductDetailSlugMap(options)
+    if (slugMap?.has(logical)) return 'nuxt-page'
+  }
+  return owner
 }
 
 // Raw URI routing must not cause percent-encoded spellings or normalized paths
@@ -102,6 +127,14 @@ export function classifyHybridRequest({ host, target, method = 'GET', ssrEnabled
   if (owner === 'reserved') return local(503, 'existing contract not yet configured')
   if (owner === 'redirect-mx') return siteByHost === 'mx' ? local(503, 'independent MX CSR base not confirmed') : local(308, 'MX root', { location: `/mx/${query}` })
   if (owner === 'nuxt-page' && isLegacyImageSearch((target.startsWith('/mx/') ? target.slice(3) : target))) owner = `legacy-${site}-page`
+  if (owner === 'nuxt-page' && catalog.productDetailEnabled === true) {
+    const logicalTarget = target.startsWith('/mx/') ? target.slice(3) : target
+    const logicalPath = path.startsWith('/mx/') ? path.slice(3) : path
+    const slugMap = resolveProductDetailSlugMap(catalog)
+    if ((logicalPath === PRODUCT_DETAIL_FIXED_PATH || slugMap?.has(logicalPath)) && isLegacyProductDetailRequest(logicalTarget)) {
+      owner = `legacy-${site}-page`
+    }
+  }
   if (owner === 'nuxt-page' && !ssrEnabled) owner = `legacy-${site}-page`
   if (siteByHost === 'mx' && owner.startsWith('legacy-')) return local(503, 'independent MX CSR base not confirmed')
   const upstreamTarget = owner === 'dev-api' ? target.slice('/dev-api'.length) : target

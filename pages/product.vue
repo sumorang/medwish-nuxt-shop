@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { setResponseStatus, setHeader } from 'h3'
-import { isLegacyImageSearch } from '~/config/catalog-routing.mjs'
+import { catalogOwns, isLegacyImageSearch } from '~/config/catalog-routing.mjs'
 import { readLegacyToken } from '~/config/hybrid-handoff.mjs'
 import { DEFAULT_API_TIMEOUT_MS } from '~/config/api'
 import { catalogSpec, fetchCatalog, catalogFailure, catalogUserId, CATALOG_SSR_TIMEOUT_MS, CATALOG_PC_SIZES, CATALOG_SORTS, type CatalogNav, type CatalogResult } from '~/api/shop/catalog'
@@ -168,7 +168,7 @@ function detailTarget(p:HomeProduct, quotation=false):ShopRouteTarget {
     const chain=store.navTreeObjId[p.productTypes]?.crumbsArr ?? []
     const parts=[...chain.map(i=>store.navTreeObjId[String(i)]?.langCode || ''),p.langCode].map(slugifyCategoryLabel).filter(Boolean)
     const path='/'+parts.join('/')
-    if(parts.length && !navigation.isMigratedPath((mx.value?'/mx':'')+path)) return {path}
+    if(parts.length && !catalogOwns(path, navigation.catalogRouting.value)) return {path}
   }
   return {path:'/product-detail',query:{id:p.id,...(quotation?{action:'quotation'}:{})}}
 }

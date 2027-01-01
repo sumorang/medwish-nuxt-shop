@@ -7,6 +7,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { classifyHybridRequest, hybridPaths } from '../config/hybrid-routing.mjs'
 import { createHandoffManifest } from '../config/hybrid-handoff.mjs'
+import { parseProductDetailSlugInventory } from '../config/product-detail-routing.mjs'
 
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
@@ -119,13 +120,25 @@ export async function createHybridGateway(config = {}) {
   // process with ssrEnabled:false to roll back documents; Nuxt assets stay owned.
   const enabled = config.ssrEnabled !== false
   const catalog = { catalogEnabled: config.catalogEnabled === true, catalogCategoryPaths: config.catalogCategoryPaths ?? [] }
+  const productDetailEnabled = config.productDetailEnabled === true
   if (catalog.catalogEnabled && config.handoffEnabled !== true) throw new Error('Catalog requires handoffEnabled')
+  if (productDetailEnabled && config.handoffEnabled !== true) throw new Error('Product detail requires handoffEnabled')
   const paths = hybridPaths(catalog) // validate once at startup
+  let productDetailSlugMap = new Map()
+  if (productDetailEnabled) {
+    const rawInventory = config.productDetailSlugFile
+      ? await readFile(config.productDetailSlugFile, 'utf8')
+      : (config.productDetailSlugPaths ?? [])
+    productDetailSlugMap = parseProductDetailSlugInventory(rawInventory, {
+      catalogCategoryPaths: catalog.catalogCategoryPaths
+    })
+  }
+  const routingOptions = { ...catalog, productDetailEnabled, productDetailSlugMap }
   return http.createServer(async (req, res) => {
     res.setHeader('x-robots-tag', 'noindex, nofollow')
     res.setHeader('cache-control', 'no-store')
     try {
-      const d = classifyHybridRequest({ host: req.headers.host, target: req.url, method: req.method, ssrEnabled: enabled, testMxHost: config.testMxHost === true, ...catalog })
+      const d = classifyHybridRequest({ host: req.headers.host, target: req.url, method: req.method, ssrEnabled: enabled, testMxHost: config.testMxHost === true, ...routingOptions })
       res.setHeader('x-hybrid-owner', d.owner)
       if (d.owner === 'local') {
         if (d.location) res.setHeader('location', d.location)

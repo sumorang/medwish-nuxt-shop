@@ -128,6 +128,7 @@ declare module 'h3' {
     siteEnv?: SiteEnvironment
     mxAllowedHosts?: string[]
     device?: DeviceInfo
+    productDetailSlug?: import('./product-detail').ProductSlugContextMatch
   }
 }
 
@@ -137,5 +138,6 @@ declare module 'vue-router' {
     site?: 'mx'
     seo?: PageSeoMeta
     shopLayout?: import('./shop').ShopPageMeta
+    productSlugRoute?: boolean
   }
 }

@@ -1,4 +1,5 @@
 import { catalogOwns, type CatalogRoutingOptions } from '~/config/catalog-routing.mjs'
+import { isLegacyProductDetailRequest, PRODUCT_DETAIL_FIXED_PATH } from '~/config/product-detail-routing.mjs'
 import { normalizeLogicalPath } from '~/utils/site'
 import { resolveSitePath } from '~/composables/useSitePath'
 import { SITE_DEFINITIONS } from '~/config/sites'
@@ -132,7 +133,12 @@ export function isMigratedShopLogicalPath(logicalPath: string): boolean {
   return MIGRATED_SHOP_LOGICAL_PATHS.some((item) => normalizeLogicalPath(item) === normalized)
 }
 
-export function createMigratedRouteMatcher(basePath: string, siteCode?: SiteCode, catalog: CatalogRoutingOptions = {}) {
+export function createMigratedRouteMatcher(
+  basePath: string,
+  siteCode?: SiteCode,
+  catalog: CatalogRoutingOptions = {},
+  productDetailEnabled = false
+) {
   const isMx = siteCode === 'mx' || basePath === '/mx'
   return (fullPath: string): boolean => {
     const rawPath = fullPath.split(/[?#]/)[0] || '/'
@@ -148,6 +154,14 @@ export function createMigratedRouteMatcher(basePath: string, siteCode?: SiteCode
         return false
       }
     }
-    return isMigratedShopLogicalPath(logical) || catalogOwns(logical + fullPath.slice(rawPath.length), catalog)
+    const logicalWithSuffix = logical + fullPath.slice(rawPath.length)
+    if (
+      productDetailEnabled === true
+      && logical === PRODUCT_DETAIL_FIXED_PATH
+      && !isLegacyProductDetailRequest(logicalWithSuffix)
+    ) {
+      return true
+    }
+    return isMigratedShopLogicalPath(logical) || catalogOwns(logicalWithSuffix, catalog)
   }
 }

@@ -1,15 +1,20 @@
 import type { RouterConfig } from 'nuxt/schema'
 import { useRuntimeConfig } from '#app'
 import { resolveCatalogRouteRecords } from '~/config/catalog-router'
+import { resolveProductDetailRouteRecords } from '~/config/product-detail-router'
 
 // Nuxt invokes routes() before creating each SSR or browser router. Use the
-// runtime inventory from this app, not a build-time list or a wildcard page.
+// runtime config from this app, keeping production opt-in routes removed when disabled.
 export default {
   routes: (routes) => {
     const { public: config } = useRuntimeConfig()
-    return resolveCatalogRouteRecords(routes, {
-      catalogEnabled: config.catalogEnabled === true && config.hybridHandoffEnabled === true,
+    const hybrid = config.hybridHandoffEnabled === true
+    const withCatalog = resolveCatalogRouteRecords(routes, {
+      catalogEnabled: config.catalogEnabled === true && hybrid,
       catalogCategoryPaths: config.catalogCategoryPaths
+    })
+    return resolveProductDetailRouteRecords(withCatalog, {
+      productDetailEnabled: config.productDetailEnabled === true && hybrid
     })
   }
 } satisfies RouterConfig

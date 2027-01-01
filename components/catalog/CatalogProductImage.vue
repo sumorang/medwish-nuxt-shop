@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import fallback from '~/assets/images/layout/productImg.jpg'
-const props=defineProps<{src:string;alt:string}>()
+const props=defineProps<{src:string;alt:string;eager?:boolean}>()
 const failed=ref('')
 const image=ref<HTMLImageElement|null>(null)
 
@@ -22,7 +22,7 @@ onMounted(checkCompletedImage)
 watch(()=>props.src,checkCompletedImage,{flush:'post'})
 </script>
 <template>
-  <img ref="image" :key="src" :src="src && failed!==src ? src : fallback" :data-source="src" :alt="alt" width="300" height="300" loading="lazy" decoding="async" @error="onError">
+  <img ref="image" :key="src" :src="src && failed!==src ? src : fallback" :data-source="src" :alt="alt" width="300" height="300" :loading="eager ? 'eager' : 'lazy'" :fetchpriority="eager ? 'high' : undefined" decoding="async" @error="onError">
 </template>
 <style scoped>
 img{display:block;width:100%;height:100%;object-fit:contain}

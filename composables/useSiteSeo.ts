@@ -1,7 +1,9 @@
 import { computed } from 'vue'
 import { useHead, useRoute, useRuntimeConfig, useSeoMeta, useState } from '#app'
 import type { CatalogPageSeo } from '~/types/catalog'
+import type { ProductDetailPageSeo } from '~/types/product-detail'
 import { catalogOwns } from '~/config/catalog-routing.mjs'
+import { PRODUCT_DETAIL_FIXED_PATH } from '~/config/product-detail-routing.mjs'
 import type { RouteMeta } from 'vue-router'
 import { SITE_DEFINITIONS } from '~/config/sites'
 import { isPrivatePath, resolvePageSeoTitle, resolveSiteLogicalPath } from '~/utils/site'
@@ -44,26 +46,37 @@ export const useSiteSeo = () => {
     if (config.public.catalogEnabled !== true || config.public.hybridHandoffEnabled !== true || !catalogOwns(logical + route.fullPath.slice(route.path.length), { catalogEnabled: true, catalogCategoryPaths: config.public.catalogCategoryPaths })) return null
     return catalogState.value?.scope === currentSiteCode.value + ':' + route.fullPath.split('#', 1)[0] ? catalogState.value : null
   })
+  const productDetailState = useState<ProductDetailPageSeo | null>('product-detail-page-seo', () => null)
+  const productDetailSeo = computed(() => {
+    const logical = route.path.startsWith('/mx/') ? route.path.slice(3) : route.path
+    if (config.public.productDetailEnabled !== true || config.public.hybridHandoffEnabled !== true) return null
+    if (logical !== PRODUCT_DETAIL_FIXED_PATH && pageMeta.value.productSlugRoute !== true) return null
+    return productDetailState.value?.scope === currentSiteCode.value + ':' + route.fullPath.split('#', 1)[0]
+      ? productDetailState.value
+      : null
+  })
+  const activeDynamicSeo = computed(() => productDetailSeo.value ?? catalogSeo.value)
   const canonical = computed(() => {
     const value = requestContext.value?.canonicalUrl
-    return value && catalogSeo.value ? value.split('?')[0] + catalogSeo.value.search : value
+    return value && activeDynamicSeo.value ? value.split('?')[0] + activeDynamicSeo.value.search : value
   })
 
   const resolvedTitle = computed(() => {
     return resolvePageSeoTitle({
       siteCode: currentSiteCode.value,
       logicalPath: logicalPath.value,
-      rawTitle: catalogSeo.value?.title || pageMeta.value.seo?.title
+      rawTitle: activeDynamicSeo.value?.title || pageMeta.value.seo?.title
     })
   })
 
   const resolvedDescription = computed(() =>
-    catalogSeo.value?.description || pageMeta.value.seo?.description?.trim() || siteSeo.value.defaultDescription
+    activeDynamicSeo.value?.description || pageMeta.value.seo?.description?.trim() || siteSeo.value.defaultDescription
   )
 
   const globalRobots = computed(() => requestContext.value?.robotsDirective)
-  const pageNoindex = computed(() => catalogSeo.value?.noindex === true || pageMeta.value.seo?.noindex === true || isPrivatePath(logicalPath.value))
+  const pageNoindex = computed(() => activeDynamicSeo.value?.noindex === true || pageMeta.value.seo?.noindex === true || isPrivatePath(logicalPath.value))
   const resolvedRobots = computed(() => globalRobots.value || (pageNoindex.value ? 'noindex, nofollow' : undefined))
+  const resolvedOgImage = computed(() => productDetailSeo.value?.ogImage || pageMeta.value.seo?.ogImage || undefined)
 
   const canOutputCanonical = computed(() => {
     const ctx = requestContext.value
@@ -87,7 +100,7 @@ export const useSiteSeo = () => {
       ? [{ key: 'canonical', rel: 'canonical', href: canonical.value }]
       : []),
     meta: computed(() => {
-      const keywords = catalogSeo.value?.keywords || pageMeta.value.seo?.keywords?.trim()
+      const keywords = activeDynamicSeo.value?.keywords || pageMeta.value.seo?.keywords?.trim()
       return keywords ? [{ key: 'keywords', name: 'keywords', content: keywords }] : []
     })
   })
@@ -102,8 +115,8 @@ export const useSiteSeo = () => {
     ogType: computed(() => pageMeta.value.seo?.ogType || 'website'),
     ogSiteName: computed(() => siteSeo.value.ogSiteName),
     ogLocale: computed(() => siteSeo.value.ogLocale),
-    ogImage: computed(() => pageMeta.value.seo?.ogImage || undefined),
-    twitterCard: computed(() => pageMeta.value.seo?.ogImage ? 'summary_large_image' : 'summary'),
+    ogImage: resolvedOgImage,
+    twitterCard: computed(() => resolvedOgImage.value ? 'summary_large_image' : 'summary'),
     twitterTitle: resolvedTitle,
     twitterDescription: resolvedDescription
   })
