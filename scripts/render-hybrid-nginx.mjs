@@ -180,12 +180,20 @@ export function renderHybridNginx({ ports = DEFAULT_PORTS, ssrEnabled = true, te
     '        }',
     ...(productDetailEnabled === true ? [
       '        location = /__hybrid/product-slug {',
-      '            proxy_pass http://nuxt$request_uri;',
+      '            default_type application/json;',
+      '            if ($hybrid_host_site = mx) { return 200 \'{"approved":false}\'; }',
+      ...(ssrEnabled && handoffEnabled
+        ? ['            proxy_pass http://nuxt$request_uri;']
+        : ['            return 200 \'{"approved":false}\';']),
       '        }',
     ] : []),
     ...(blogEnabled === true ? [
       '        location = /__hybrid/blog-slug {',
-      '            proxy_pass http://nuxt$request_uri;',
+      '            default_type application/json;',
+      '            if ($hybrid_host_site = mx) { return 200 \'{"approved":false}\'; }',
+      ...(ssrEnabled && handoffEnabled
+        ? ['            proxy_pass http://nuxt$request_uri;']
+        : ['            return 200 \'{"approved":false}\';']),
       '        }',
     ] : []),
     '        location / { proxy_pass http://$hybrid_upstream$hybrid_target; }',

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { formatBlogDateParts } from '~/api/shop/blog'
 import { slugifyCategoryLabel } from '~/utils/shop-navigation'
 import type { BlogCategoryNode, BlogListItem } from '~/types/blog'
@@ -20,6 +20,11 @@ const props = defineProps<{
   pageSize: number
   searchTitle: string
   bannerImg: string
+  h5LoadingMore?: boolean
+  h5LoadMoreError?: boolean
+  h5Refreshing?: boolean
+  h5RefreshError?: boolean
+  h5Finished?: boolean
   hrefFor: (target: ShopRouteTarget) => string | undefined
 }>()
 
@@ -27,16 +32,88 @@ const emit = defineEmits<{
   (e: 'navigate', ev: MouseEvent, target: ShopRouteTarget, allowDynamic?: boolean): void
   (e: 'search', value: string): void
   (e: 'pageChange', nextPage: number): void
+  (e: 'loadMore'): void
+  (e: 'refresh'): void
   (e: 'retry'): void
 }>()
 
 const searchInput = ref(props.searchTitle)
 const mobileCatOpen = ref(false)
+const sentinelRef = ref<HTMLElement | null>(null)
+const pullStartY = ref<number | null>(null)
+const pullDistance = ref(0)
+let observer: IntersectionObserver | null = null
 
 watch(
   () => props.searchTitle,
   (val) => { searchInput.value = val }
 )
+
+function triggerLoadMoreIfEligible() {
+  if (props.isPc || props.pending || props.status !== 'ok') return
+  if (props.h5LoadingMore || props.h5Refreshing || props.h5Finished || props.h5LoadMoreError) return
+  emit('loadMore')
+}
+
+function setupObserver() {
+  observer?.disconnect()
+  observer = null
+  if (import.meta.server || props.isPc || typeof IntersectionObserver === 'undefined') return
+  if (!sentinelRef.value) return
+  observer = new IntersectionObserver(
+    (entries) => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        triggerLoadMoreIfEligible()
+      }
+    },
+    { rootMargin: '120px' }
+  )
+  observer.observe(sentinelRef.value)
+}
+
+watch(
+  [() => props.isPc, sentinelRef],
+  () => { setupObserver() }
+)
+
+onMounted(() => {
+  setupObserver()
+})
+
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  observer = null
+})
+
+function onTouchStart(ev: TouchEvent) {
+  if (props.isPc || props.h5Refreshing || window.scrollY > 0) return
+  const touch = ev.touches[0]
+  if (!touch) return
+  pullStartY.value = touch.clientY
+  pullDistance.value = 0
+}
+
+function onTouchMove(ev: TouchEvent) {
+  if (pullStartY.value === null || props.isPc || props.h5Refreshing) return
+  const touch = ev.touches[0]
+  if (!touch) return
+  const delta = touch.clientY - pullStartY.value
+  if (delta > 0 && window.scrollY <= 0) {
+    pullDistance.value = Math.min(96, Math.round(delta * 0.55))
+  } else {
+    pullDistance.value = 0
+  }
+}
+
+function onTouchEnd() {
+  if (pullStartY.value === null) return
+  const shouldRefresh = pullDistance.value >= 60 && !props.h5Refreshing
+  pullStartY.value = null
+  pullDistance.value = 0
+  if (shouldRefresh) {
+    emit('refresh')
+  }
+}
 
 const totalPages = computed(() => Math.max(1, Math.ceil(props.total / Math.max(1, props.pageSize))))
 
@@ -82,7 +159,20 @@ function submitSearch() {
     data-testid="blog-list"
     :data-site-code="siteCode"
     :data-status="pending ? 'pending' : status"
+    :data-page-size="pageSize"
+    @touchstart.passive="onTouchStart"
+    @touchmove.passive="onTouchMove"
+    @touchend="onTouchEnd"
+    @touchcancel="onTouchEnd"
   >
+    <div
+      v-if="!isPc && (pullDistance > 0 || h5Refreshing)"
+      class="h5-pull-indicator"
+      data-testid="blog-h5-pull-status"
+      :style="pullDistance > 0 && !h5Refreshing ? { height: `${Math.max(28, pullDistance)}px` } : undefined"
+    >
+      {{ h5Refreshing ? 'Refreshing articles…' : (pullDistance >= 60 ? 'Release to refresh' : 'Pull down to refresh') }}
+    </div>
     <div v-if="bannerImg" class="blog-banner">
       <CatalogProductImage :src="bannerImg" :alt="headingTitle" />
     </div>
@@ -107,48 +197,64 @@ function submitSearch() {
 
       <h1 class="blog-heading">{{ headingTitle }}</h1>
 
-      <!-- H5 Category Dropdown -->
-      <div v-if="!isPc && categories.length" class="h5-cat-bar">
-        <button
-          type="button"
-          class="h5-cat-toggle"
-          :aria-expanded="mobileCatOpen"
-          @click="mobileCatOpen = !mobileCatOpen"
-        >
-          <span>{{ activeCategory?.label || 'All Categories' }}</span>
-          <span aria-hidden="true">{{ mobileCatOpen ? '▲' : '▼' }}</span>
-        </button>
-        <ul v-if="mobileCatOpen" class="h5-cat-list">
-          <li>
-            <a
-              :class="{ active: !activeCategory }"
-              :href="hrefFor({ path: '/blog' })"
-              @click="mobileCatOpen = false; emit('navigate', $event, { path: '/blog' }, false)"
-            >
-              All Articles
-            </a>
-          </li>
-          <template v-for="cat in categories" :key="cat.id">
+      <!-- H5 Category Dropdown + Pull/Button Refresh -->
+      <div v-if="!isPc" class="h5-toolbar">
+        <div v-if="categories.length" class="h5-cat-bar">
+          <button
+            type="button"
+            class="h5-cat-toggle"
+            :aria-expanded="mobileCatOpen"
+            @click="mobileCatOpen = !mobileCatOpen"
+          >
+            <span>{{ activeCategory?.label || 'All Categories' }}</span>
+            <span aria-hidden="true">{{ mobileCatOpen ? '▲' : '▼' }}</span>
+          </button>
+          <ul v-if="mobileCatOpen" class="h5-cat-list">
             <li>
               <a
-                :class="{ active: activeCategory?.id === cat.id }"
-                :href="hrefFor(categoryTarget(cat))"
-                @click="handleCategoryClick($event, cat)"
+                :class="{ active: !activeCategory }"
+                :href="hrefFor({ path: '/blog' })"
+                @click="mobileCatOpen = false; emit('navigate', $event, { path: '/blog' }, false)"
               >
-                {{ cat.label }}
+                All Articles
               </a>
             </li>
-            <li v-for="child in cat.children" :key="child.id" class="sub-item">
-              <a
-                :class="{ active: activeCategory?.id === child.id }"
-                :href="hrefFor(categoryTarget(child))"
-                @click="handleCategoryClick($event, child)"
-              >
-                {{ child.label }}
-              </a>
-            </li>
-          </template>
-        </ul>
+            <template v-for="cat in categories" :key="cat.id">
+              <li>
+                <a
+                  :class="{ active: activeCategory?.id === cat.id }"
+                  :href="hrefFor(categoryTarget(cat))"
+                  @click="handleCategoryClick($event, cat)"
+                >
+                  {{ cat.label }}
+                </a>
+              </li>
+              <li v-for="child in cat.children" :key="child.id" class="sub-item">
+                <a
+                  :class="{ active: activeCategory?.id === child.id }"
+                  :href="hrefFor(categoryTarget(child))"
+                  @click="handleCategoryClick($event, child)"
+                >
+                  {{ child.label }}
+                </a>
+              </li>
+            </template>
+          </ul>
+        </div>
+        <div class="h5-refresh-row">
+          <button
+            type="button"
+            class="h5-refresh-btn"
+            data-testid="blog-h5-refresh"
+            :disabled="h5Refreshing"
+            @click="emit('refresh')"
+          >
+            {{ h5Refreshing ? 'Refreshing…' : '↻ Refresh' }}
+          </button>
+          <span v-if="h5RefreshError" class="h5-inline-error" data-testid="blog-h5-refresh-error">
+            Refresh failed.
+          </span>
+        </div>
       </div>
 
       <div class="blog-layout">
@@ -261,7 +367,8 @@ function submitSearch() {
               </article>
             </div>
 
-            <nav v-if="totalPages > 1" class="blog-pagination" aria-label="Pagination" data-testid="blog-pagination">
+            <!-- PC Pagination (10 per page) -->
+            <nav v-if="isPc && totalPages > 1" class="blog-pagination" aria-label="Pagination" data-testid="blog-pagination">
               <button
                 type="button"
                 class="page-btn"
@@ -280,6 +387,36 @@ function submitSearch() {
                 Next
               </button>
             </nav>
+
+            <!-- H5 Infinite Scroll Append + Failure Recovery (20 per batch) -->
+            <div v-else-if="!isPc" ref="sentinelRef" class="h5-feed-footer" data-testid="blog-h5-sentinel">
+              <div v-if="h5LoadingMore" class="h5-feed-status" data-testid="blog-h5-loading-more">
+                Loading more articles…
+              </div>
+              <div v-else-if="h5LoadMoreError" class="h5-feed-error" data-testid="blog-h5-load-error">
+                <span>Failed to load more articles.</span>
+                <button
+                  type="button"
+                  class="btn-retry-inline"
+                  data-testid="blog-h5-retry-more"
+                  @click="emit('loadMore')"
+                >
+                  Retry Load More
+                </button>
+              </div>
+              <div v-else-if="h5Finished" class="h5-feed-status" data-testid="blog-h5-finished">
+                No more articles
+              </div>
+              <button
+                v-else
+                type="button"
+                class="h5-load-more-btn"
+                data-testid="blog-h5-load-more"
+                @click="emit('loadMore')"
+              >
+                Load More ({{ items.length }} / {{ total }})
+              </button>
+            </div>
           </template>
         </div>
       </div>
@@ -594,5 +731,91 @@ function submitSearch() {
 .h5-cat-list li a.active {
   color: #008016;
   font-weight: 600;
+}
+
+.h5-pull-indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  font-size: 13px;
+  color: #008016;
+  background: #f3faf4;
+  border-bottom: 1px solid #d9f0dd;
+}
+
+.h5-toolbar {
+  margin-bottom: 14px;
+}
+
+.h5-toolbar .h5-cat-bar {
+  margin-bottom: 8px;
+}
+
+.h5-refresh-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.h5-refresh-btn {
+  padding: 6px 12px;
+  border: 1px solid #d9d9d9;
+  border-radius: 6px;
+  background: #fff;
+  color: #333;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.h5-refresh-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.h5-inline-error {
+  font-size: 12px;
+  color: #c62828;
+}
+
+.h5-feed-footer {
+  margin-top: 20px;
+  padding: 14px 10px;
+  text-align: center;
+}
+
+.h5-feed-status {
+  font-size: 13px;
+  color: #777;
+}
+
+.h5-feed-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #c62828;
+}
+
+.btn-retry-inline,
+.h5-load-more-btn {
+  padding: 8px 18px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.btn-retry-inline {
+  background: #008016;
+  color: #fff;
+  border: 0;
+}
+
+.h5-load-more-btn {
+  background: #fff;
+  color: #008016;
+  border: 1px solid #008016;
 }
 </style>

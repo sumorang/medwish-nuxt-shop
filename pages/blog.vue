@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { setHeader, setResponseStatus } from 'h3'
-import { computed, onBeforeUnmount, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 import { DEFAULT_API_TIMEOUT_MS } from '~/config/api'
 import {
   extractRawBlogId,
@@ -9,7 +9,8 @@ import {
   isValidBlogSlugPath
 } from '~/config/blog-routing.mjs'
 import {
-  BLOG_PAGE_SIZE,
+  BLOG_H5_PAGE_SIZE,
+  BLOG_PC_PAGE_SIZE,
   BLOG_SSR_TIMEOUT_MS,
   fetchBlogCategoryTree,
   fetchBlogDetail,
@@ -152,10 +153,14 @@ const slugHint = computed<BlogSlugHintEntry>(() => {
   return slugHintMap.value[logicalPath.value] ?? { kind: 'auto', idHint: '' }
 })
 
+const effectivePageSize = computed(() => (isPc.value ? BLOG_PC_PAGE_SIZE : BLOG_H5_PAGE_SIZE))
+const effectiveInitialPage = computed(() => (isPc.value ? currentPage.value : 1))
+const deviceBucket = computed(() => (isPc.value ? 'pc' : 'h5'))
+
 const scope = computed(() =>
   isSlugRoute.value
-    ? `${siteCode.value}:slug:${logicalPath.value}:p${currentPage.value}:q${searchTitle.value}`
-    : `${siteCode.value}:list:${logicalPath.value}:id${rawQueryId.value}:p${currentPage.value}:q${searchTitle.value}`
+    ? `${siteCode.value}:${deviceBucket.value}:slug:${logicalPath.value}:p${effectiveInitialPage.value}:q${searchTitle.value}`
+    : `${siteCode.value}:${deviceBucket.value}:list:${logicalPath.value}:id${rawQueryId.value}:p${effectiveInitialPage.value}:q${searchTitle.value}`
 )
 const dataKey = computed(() => `blog-page:${scope.value}`)
 
@@ -168,6 +173,8 @@ const request = useAsyncData<{ key: string; payload: BlogPagePayload }>(
     const controller = new AbortController()
     activeController = controller
     const key = scope.value
+    const pageSize = effectivePageSize.value
+    const initialPage = effectiveInitialPage.value
     const deadline = Date.now() + budget
     const remaining = () => Math.max(250, deadline - Date.now())
 
@@ -177,8 +184,8 @@ const request = useAsyncData<{ key: string; payload: BlogPagePayload }>(
         fetchBlogList(api, {
           categoryId: rawQueryId.value,
           title: searchTitle.value,
-          page: currentPage.value,
-          pageSize: BLOG_PAGE_SIZE,
+          page: initialPage,
+          pageSize,
           signal: controller.signal,
           timeout: remaining()
         })
@@ -229,7 +236,7 @@ const request = useAsyncData<{ key: string; payload: BlogPagePayload }>(
           items: [],
           total: 0,
           page: 1,
-          pageSize: BLOG_PAGE_SIZE,
+          pageSize,
           searchTitle: '',
           article: detailRes.article
         }
@@ -242,8 +249,8 @@ const request = useAsyncData<{ key: string; payload: BlogPagePayload }>(
         fetchBlogList(api, {
           categoryId: hint.idHint,
           title: searchTitle.value,
-          page: currentPage.value,
-          pageSize: BLOG_PAGE_SIZE,
+          page: initialPage,
+          pageSize,
           signal: controller.signal,
           timeout: remaining()
         })
@@ -275,8 +282,8 @@ const request = useAsyncData<{ key: string; payload: BlogPagePayload }>(
       const listRes = await fetchBlogList(api, {
         categoryId: matchedCat.id,
         title: searchTitle.value,
-        page: currentPage.value,
-        pageSize: BLOG_PAGE_SIZE,
+        page: initialPage,
+        pageSize,
         signal: controller.signal,
         timeout: remaining()
       })
@@ -308,7 +315,7 @@ const request = useAsyncData<{ key: string; payload: BlogPagePayload }>(
           items: [],
           total: 0,
           page: 1,
-          pageSize: BLOG_PAGE_SIZE,
+          pageSize,
           searchTitle: searchTitle.value,
           article: null
         }
@@ -335,7 +342,7 @@ const request = useAsyncData<{ key: string; payload: BlogPagePayload }>(
         items: [],
         total: 0,
         page: 1,
-        pageSize: BLOG_PAGE_SIZE,
+        pageSize,
         searchTitle: '',
         article: detailRes.article
       }
@@ -358,12 +365,147 @@ const payload = computed<BlogPagePayload>(() =>
         activeCategory: null,
         items: [],
         total: 0,
-        page: currentPage.value,
-        pageSize: BLOG_PAGE_SIZE,
+        page: effectiveInitialPage.value,
+        pageSize: effectivePageSize.value,
         searchTitle: searchTitle.value,
         article: null
       }
 )
+
+// H5 incremental scroll-append & pull-to-refresh state (20 items/batch, isolated per scope)
+const h5FeedScope = computed(() =>
+  `${siteCode.value}:${logicalPath.value}:id${rawQueryId.value}:q${searchTitle.value}`
+)
+const h5BaseOverride = ref<BlogListItem[] | null>(null)
+const h5BaseTotalOverride = ref<number | null>(null)
+const h5ExtraItems = ref<BlogListItem[]>([])
+const h5BatchPage = ref(1)
+const h5LoadingMore = ref(false)
+const h5LoadMoreError = ref(false)
+const h5Refreshing = ref(false)
+const h5RefreshError = ref(false)
+const h5BatchExhausted = ref(false)
+let h5Controller: AbortController | undefined
+
+function resetH5Feed() {
+  h5Controller?.abort()
+  h5Controller = undefined
+  h5BaseOverride.value = null
+  h5BaseTotalOverride.value = null
+  h5ExtraItems.value = []
+  h5BatchPage.value = 1
+  h5LoadingMore.value = false
+  h5LoadMoreError.value = false
+  h5Refreshing.value = false
+  h5RefreshError.value = false
+  h5BatchExhausted.value = false
+}
+
+watch(h5FeedScope, () => {
+  resetH5Feed()
+})
+
+const displayedItems = computed<BlogListItem[]>(() => {
+  if (isPc.value) return payload.value.items
+  const base = h5BaseOverride.value ?? payload.value.items
+  if (!h5ExtraItems.value.length) return base
+  const seen = new Set(base.map(item => item.id).filter(Boolean))
+  const merged = [...base]
+  for (const item of h5ExtraItems.value) {
+    if (item.id && seen.has(item.id)) continue
+    if (item.id) seen.add(item.id)
+    merged.push(item)
+  }
+  return merged
+})
+
+const displayedTotal = computed(() =>
+  !isPc.value && h5BaseTotalOverride.value !== null ? h5BaseTotalOverride.value : payload.value.total
+)
+
+const h5Finished = computed(() => {
+  if (isPc.value) return true
+  if (h5BatchExhausted.value) return true
+  if (payload.value.status !== 'ok') return false
+  if (displayedTotal.value === 0) return true
+  return displayedItems.value.length >= displayedTotal.value
+})
+
+async function onH5LoadMore() {
+  if (import.meta.server || isPc.value || payload.value.mode !== 'list') return
+  if (h5LoadingMore.value || h5Refreshing.value || h5Finished.value) return
+  const expectedScope = h5FeedScope.value
+  const nextPage = h5BatchPage.value + 1
+  const categoryId = payload.value.activeCategory?.id || rawQueryId.value
+  const controller = new AbortController()
+  h5Controller = controller
+  h5LoadingMore.value = true
+  h5LoadMoreError.value = false
+  try {
+    const res = await fetchBlogList(api, {
+      categoryId,
+      title: searchTitle.value,
+      page: nextPage,
+      pageSize: BLOG_H5_PAGE_SIZE,
+      signal: controller.signal,
+      timeout: DEFAULT_API_TIMEOUT_MS
+    })
+    if (controller.signal.aborted || h5FeedScope.value !== expectedScope) return
+    if (res.status === 'ok') {
+      h5BatchPage.value = nextPage
+      h5BaseTotalOverride.value = res.total
+      if (res.items.length > 0) {
+        h5ExtraItems.value = [...h5ExtraItems.value, ...res.items]
+      }
+      if (res.items.length === 0 || res.items.length < BLOG_H5_PAGE_SIZE || displayedItems.value.length >= res.total) {
+        h5BatchExhausted.value = true
+      }
+    } else {
+      h5LoadMoreError.value = true
+    }
+  } finally {
+    if (h5Controller === controller) {
+      h5LoadingMore.value = false
+    }
+  }
+}
+
+async function onH5Refresh() {
+  if (import.meta.server || isPc.value || payload.value.mode !== 'list' || h5Refreshing.value) return
+  h5Controller?.abort()
+  h5LoadingMore.value = false
+  const expectedScope = h5FeedScope.value
+  const categoryId = payload.value.activeCategory?.id || rawQueryId.value
+  const controller = new AbortController()
+  h5Controller = controller
+  h5Refreshing.value = true
+  h5RefreshError.value = false
+  try {
+    const res = await fetchBlogList(api, {
+      categoryId,
+      title: searchTitle.value,
+      page: 1,
+      pageSize: BLOG_H5_PAGE_SIZE,
+      signal: controller.signal,
+      timeout: DEFAULT_API_TIMEOUT_MS
+    })
+    if (controller.signal.aborted || h5FeedScope.value !== expectedScope) return
+    if (res.status === 'ok') {
+      h5BaseOverride.value = res.items
+      h5BaseTotalOverride.value = res.total
+      h5ExtraItems.value = []
+      h5BatchPage.value = 1
+      h5LoadMoreError.value = false
+      h5BatchExhausted.value = res.items.length < BLOG_H5_PAGE_SIZE || res.items.length >= res.total
+    } else {
+      h5RefreshError.value = true
+    }
+  } finally {
+    if (h5Controller === controller) {
+      h5Refreshing.value = false
+    }
+  }
+}
 
 const pending = computed(() => request.pending.value && request.data.value?.key !== scope.value)
 
@@ -521,6 +663,7 @@ const bannerImg = computed(() => queryBannerImg.value || payload.value.activeCat
 
 onBeforeUnmount(() => {
   activeController?.abort()
+  h5Controller?.abort()
 })
 </script>
 
@@ -545,16 +688,23 @@ onBeforeUnmount(() => {
     :pending="pending"
     :categories="payload.categories"
     :active-category="payload.activeCategory"
-    :items="payload.items"
-    :total="payload.total"
-    :page="payload.page"
-    :page-size="payload.pageSize"
+    :items="displayedItems"
+    :total="displayedTotal"
+    :page="isPc ? payload.page : h5BatchPage"
+    :page-size="effectivePageSize"
     :search-title="payload.searchTitle"
     :banner-img="bannerImg"
+    :h5-loading-more="h5LoadingMore"
+    :h5-load-more-error="h5LoadMoreError"
+    :h5-refreshing="h5Refreshing"
+    :h5-refresh-error="h5RefreshError"
+    :h5-finished="h5Finished"
     :href-for="hrefFor"
     @navigate="onNavigate"
     @search="onSearch"
     @page-change="onPageChange"
+    @load-more="onH5LoadMore"
+    @refresh="onH5Refresh"
     @retry="request.refresh()"
   />
 </template>

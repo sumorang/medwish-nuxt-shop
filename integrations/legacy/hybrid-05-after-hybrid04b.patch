@@ -1,0 +1,115 @@
+diff --git a/src/permission.ts b/src/permission.ts
+index 764163e..c9ff530 100644
+--- a/src/permission.ts
++++ b/src/permission.ts
+@@ -10,6 +10,7 @@ import useSettingsStore from '@/store/modules/settings';
+ import { comWinW } from '@/utils/rem';
+ import { HANDOFF_PATH, loadHandoffManifest, ssrDocumentFor, legacyTarget } from '@/utils/hybrid-handoff.mjs';
+ import { clearHybridReturn } from '@/utils/hybrid-return';
++import { blogSsrDocumentFor, isBlogHandoffCandidate } from '@/utils/hybrid-blog-handoff';
+ //首屏加载动画
+ NProgress.configure({ showSpinner: false });
+ const whiteList = [
+@@ -83,6 +84,9 @@ router.beforeEach(async (to: any, from: any, next: any) => {
+     if (!initial && ['/','/index','/privacy-policy','/terms-and-conditions','/shipping-policy','/return-and-refund-policy','/transaction-rules','/pntellectual-property-policy','/logistics-terms','/certifications','/level-rules','/about-medwish','/contact-us'].includes(to.path)) {
+       const doc = ssrDocumentFor(to.fullPath, base, await loadHandoffManifest());
+       if (doc) { clearHybridReturn(); window.location.assign(doc); next(false); return; }
++    } else if (!initial && isBlogHandoffCandidate(to.fullPath)) {
++      const blogDoc = await blogSsrDocumentFor(to.fullPath, base, await loadHandoffManifest());
++      if (blogDoc) { clearHybridReturn(); window.location.assign(blogDoc); next(false); return; }
+     }
+     if (initial || from.path !== HANDOFF_PATH) clearHybridReturn();
+   }
+diff --git a/src/utils/hybrid-blog-handoff.ts b/src/utils/hybrid-blog-handoff.ts
+new file mode 100644
+index 0000000..f359101
+--- /dev/null
++++ b/src/utils/hybrid-blog-handoff.ts
+@@ -0,0 +1,87 @@
++import { splitLogical, type HandoffManifest } from './hybrid-handoff.mjs';
++
++export const BLOG_CHECK_PATH = '/__hybrid/blog-slug';
++
++const BLOG_LIST_PATHS = new Set(['/blog', '/news']);
++const BLOG_DETAIL_PATHS = new Set(['/blog-detail', '/news-detail']);
++const RESERVED_BLOG_SLUGS = new Set(['hospital-projects-register', 'hospital-projects-register-form']);
++const VALID_BLOG_SLUG_RE = /^\/blog\/(?:[a-z0-9]+(?:-[a-z0-9]+)*)(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){0,3}$/;
++const VALID_BLOG_ID_ARG_RE = /(?:^|&)id=[a-zA-Z0-9_-]{1,80}(?:&|$)/;
++const LIST_LEGACY_ARG_REGEXES = [
++  /(?:^|&)[^&=]*%[^&=]*(?:=|&|$)/,
++  /(?:^|&)id(?:=[^&]*)?&(?:.*&)?id(?:=|&|$)/,
++  /(?:^|&)id=[^&]*[^a-zA-Z0-9_&-][^&]*(?:&|$)/,
++  /(?:^|&)id=[a-zA-Z0-9_-]{81,}(?:&|$)/
++];
++const DETAIL_LEGACY_ARG_REGEXES = [
++  /(?:^|&)[^&=]*%[^&=]*(?:=|&|$)/,
++  /(?:^|&)id(?:=[^&]*)?&(?:.*&)?id(?:=|&|$)/
++];
++
++function rawQueryOf(input: string): string {
++  const withoutHash = input.split('#', 1)[0] || '';
++  const qIndex = withoutHash.indexOf('?');
++  return qIndex < 0 ? "" : withoutHash.slice(qIndex + 1);
++}
++
++/**
++ * Fast client-side pre-filter for legacy CSR -> blog SSR handoff.
++ * Rejects non-blog routes, reserved hospital-projects-register* routes,
++ * duplicate/encoded/invalid IDs, credential query keys, and unsafe paths
++ * before issuing any same-origin ownership check.
++ */
++export function isBlogHandoffCandidate(input: unknown): boolean {
++  const target = splitLogical(input);
++  if (!target) return false;
++  const { path } = target;
++  const rawQuery = rawQueryOf(String(input));
++
++  if (BLOG_DETAIL_PATHS.has(path)) {
++    if (DETAIL_LEGACY_ARG_REGEXES.some((re) => re.test(rawQuery))) return false;
++    return VALID_BLOG_ID_ARG_RE.test(rawQuery);
++  }
++  if (BLOG_LIST_PATHS.has(path)) {
++    return !LIST_LEGACY_ARG_REGEXES.some((re) => re.test(rawQuery));
++  }
++  if (!VALID_BLOG_SLUG_RE.test(path)) return false;
++  const firstSub = path.slice('/blog/'.length).split('/')[0] || '';
++  if (!firstSub || RESERVED_BLOG_SLUGS.has(firstSub)) return false;
++  return !LIST_LEGACY_ARG_REGEXES.some((re) => re.test(rawQuery));
++}
++
++/**
++ * Query the same-origin O(1) ownership endpoint (/ __hybrid/blog-slug) without
++ * embedding the full blog slug inventory into /__hybrid/manifest.
++ * Returns null on initial document load, disabled/rolled-back manifest, invalid
++ * base, unapproved slug, or network/timeout errors (never causing redirect loops).
++ */
++export async function blogSsrDocumentFor(
++  input: string,
++  base: string,
++  manifest: HandoffManifest | null,
++  initial = false,
++  fetcher: typeof fetch = fetch
++): Promise<string | null> {
++  if (initial || !manifest?.enabled || (base !== '' && base !== '/mx')) return null;
++  if (!isBlogHandoffCandidate(input)) return null;
++
++  const withoutHash = input.split('#', 1)[0] || '';
++  const controller = new AbortController();
++  const timer = setTimeout(() => controller.abort(), 1500);
++  try {
++    const res = await fetcher(`${BLOG_CHECK_PATH}?path=${encodeURIComponent(withoutHash)}`, {
++      cache: 'no-store',
++      credentials: 'same-origin',
++      redirect: 'error',
++      signal: controller.signal
++    });
++    if (!res.ok) return null;
++    const data = await res.json();
++    if (data?.approved !== true) return null;
++    return `${base}${input}`;
++  } catch {
++    return null;
++  } finally {
++    clearTimeout(timer);
++  }
++}

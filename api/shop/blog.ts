@@ -1,4 +1,6 @@
 import type { ApiClient } from '~/types/api'
+import { ApiError } from '~/types/api'
+import { createApiDeadline } from '~/config/api'
 import { isValidBlogId } from '~/config/blog-routing.mjs'
 import { extractPlainTextExcerpt, sanitizeRichHtml, sanitizeRichUrl } from '~/utils/html-sanitize'
 import { slugifyCategoryLabel } from '~/utils/shop-navigation'
@@ -12,7 +14,22 @@ import type {
 } from '~/types/blog'
 
 export const BLOG_SSR_TIMEOUT_MS = 8_000
-export const BLOG_PAGE_SIZE = 10
+export const BLOG_PC_PAGE_SIZE = 10
+export const BLOG_H5_PAGE_SIZE = 20
+export const BLOG_PAGE_SIZE = BLOG_PC_PAGE_SIZE
+
+function isHttpNotFound(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return err.kind === 'http' && err.status === 404
+  }
+  if (typeof err === 'object' && err !== null) {
+    const candidate = err as { kind?: unknown; status?: unknown; statusCode?: unknown; response?: { status?: unknown } }
+    if (candidate.kind === 'timeout' || candidate.kind === 'network' || candidate.kind === 'abort') return false
+    const status = candidate.response?.status ?? candidate.status ?? candidate.statusCode
+    return status === 404
+  }
+  return false
+}
 
 type RawRecord = Record<string, unknown>
 
@@ -185,20 +202,21 @@ export function formatBlogDateParts(raw: string): { year: string; monthDay: stri
 export async function fetchBlogCategoryTree(
   api: ApiClient,
   options: { signal?: AbortSignal; timeout?: number } = {}
-): Promise<{ status: 'ok' | 'error'; categories: BlogCategoryNode[] }> {
+): Promise<{ status: 'ok' | 'missing' | 'error'; categories: BlogCategoryNode[] }> {
   const timeout = options.timeout ?? BLOG_SSR_TIMEOUT_MS
+  const signal = createApiDeadline(timeout, options.signal)
   try {
     const res = await api.get<unknown>('/shop/pm/articleCategory/listTree', {
       withToken: false,
       timeout,
-      fetchOptions: { signal: options.signal, retry: 0 }
+      fetchOptions: { signal, retry: 0 }
     })
     return {
       status: 'ok',
       categories: normalizeBlogCategoryTree(unwrapData(res))
     }
-  } catch {
-    return { status: 'error', categories: [] }
+  } catch (err: unknown) {
+    return { status: isHttpNotFound(err) ? 'missing' : 'error', categories: [] }
   }
 }
 
@@ -212,10 +230,11 @@ export async function fetchBlogList(
     signal?: AbortSignal
     timeout?: number
   }
-): Promise<{ status: 'ok' | 'error'; items: BlogListItem[]; total: number; page: number; pageSize: number }> {
+): Promise<{ status: 'ok' | 'missing' | 'error'; items: BlogListItem[]; total: number; page: number; pageSize: number }> {
   const page = Math.max(1, Math.floor(options.page || 1))
-  const pageSize = Math.min(50, Math.max(1, Math.floor(options.pageSize || BLOG_PAGE_SIZE)))
+  const pageSize = Math.min(50, Math.max(1, Math.floor(options.pageSize || BLOG_PC_PAGE_SIZE)))
   const timeout = options.timeout ?? BLOG_SSR_TIMEOUT_MS
+  const signal = createApiDeadline(timeout, options.signal)
   try {
     const res = await api.post<unknown>(
       '/shop/pm/article/list',
@@ -228,7 +247,7 @@ export async function fetchBlogList(
       {
         withToken: false,
         timeout,
-        fetchOptions: { signal: options.signal, retry: 0 }
+        fetchOptions: { signal, retry: 0 }
       }
     )
     const rows = isRecord(res) && Array.isArray(res.rows)
@@ -238,8 +257,8 @@ export async function fetchBlogList(
     const rawTotal = isRecord(res) ? Number(res.total) : items.length
     const total = Number.isFinite(rawTotal) && rawTotal >= 0 ? Math.floor(rawTotal) : items.length
     return { status: 'ok', items, total, page, pageSize }
-  } catch {
-    return { status: 'error', items: [], total: 0, page, pageSize }
+  } catch (err: unknown) {
+    return { status: isHttpNotFound(err) ? 'missing' : 'error', items: [], total: 0, page, pageSize }
   }
 }
 
@@ -257,6 +276,7 @@ export async function fetchBlogDetail(
   const budget = options.timeout ?? BLOG_SSR_TIMEOUT_MS
   const deadline = Date.now() + budget
   const remaining = () => Math.max(250, deadline - Date.now())
+  const signal = createApiDeadline(budget, options.signal)
 
   let resolvedId = isValidBlogId(options.id)
     ? options.id
@@ -273,15 +293,15 @@ export async function fetchBlogDetail(
           langCode: slug,
           exNation: String(options.siteId)
         },
-        fetchOptions: { signal: options.signal, retry: 0 }
+        fetchOptions: { signal, retry: 0 }
       })
       const data = unwrapData(lookup)
       if (!isRecord(data)) return { status: 'missing', article: null }
       const foundId = asText(data.articleId ?? data.id)
       if (!isValidBlogId(foundId)) return { status: 'missing', article: null }
       resolvedId = foundId
-    } catch {
-      return { status: 'error', article: null }
+    } catch (err: unknown) {
+      return { status: isHttpNotFound(err) ? 'missing' : 'error', article: null }
     }
   }
 
@@ -289,7 +309,7 @@ export async function fetchBlogDetail(
     const detailRes = await api.get<unknown>(`/shop/pm/article/${encodeURIComponent(resolvedId)}`, {
       withToken: false,
       timeout: remaining(),
-      fetchOptions: { signal: options.signal, retry: 0 }
+      fetchOptions: { signal, retry: 0 }
     })
     const rawDetail = unwrapData(detailRes)
     if (!rawDetail || !isRecord(rawDetail) || Object.keys(rawDetail).length === 0) {
@@ -298,7 +318,7 @@ export async function fetchBlogDetail(
     const article = normalizeBlogDetail(rawDetail, resolvedId)
     if (!article) return { status: 'missing', article: null }
     return { status: 'ok', article }
-  } catch {
-    return { status: 'error', article: null }
+  } catch (err: unknown) {
+    return { status: isHttpNotFound(err) ? 'missing' : 'error', article: null }
   }
 }

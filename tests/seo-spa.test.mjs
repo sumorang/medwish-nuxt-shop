@@ -784,10 +784,13 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
           ?? performance.getEntriesByType('resource').find((r) => /\\/_nuxt\\/[^/]+\\.js$/.test(r.name) && r.initiatorType === 'script')?.name;
         const mod = await import(entryUrl);
         const exportedFns = Object.entries(mod).filter(([, v]) => typeof v === 'function');
+        // Filter by source signature before probing so side-effectful Vue internals
+        // (e.g. queuePostFlushCb) are never invoked with a probe object.
         const createErrorFn = exportedFns.map(([, fn]) => fn).find((fn) => {
+          if (!/statusCode|statusText|statusMessage/.test(Function.prototype.toString.call(fn))) return false;
           try {
             const sample = fn({ statusCode: 418, statusMessage: 'probe' });
-            return sample && sample.statusCode === 418 && sample.fatal === false;
+            return sample && sample.statusCode === 418 && sample.fatal === false && sample.__nuxt_error === true;
           } catch {
             return false;
           }
@@ -876,7 +879,11 @@ test('M3.3 SPA SEO 专项：页面切换、12 类标签唯一性、站点隔离�
         const mod = await import(entryUrl);
         const createErrorFn = Object.values(mod).find((fn) => {
           if (typeof fn !== 'function') return false;
-          try { const s = fn({ statusCode: 418, statusMessage: 'probe' }); return s && s.statusCode === 418; } catch { return false; }
+          if (!/statusCode|statusText|statusMessage/.test(Function.prototype.toString.call(fn))) return false;
+          try {
+            const s = fn({ statusCode: 418, statusMessage: 'probe' });
+            return s && s.statusCode === 418 && s.fatal === false && s.__nuxt_error === true;
+          } catch { return false; }
         });
         if (!createErrorFn) return { ok: false, reason: 'createError export missing' };
 

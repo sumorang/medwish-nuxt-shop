@@ -1,11 +1,19 @@
 import { getQuery, setHeader } from 'h3'
 import { useRuntimeConfig } from 'nitropack/runtime'
-import { isLegacyBlogRequest, isValidBlogSlugPath } from '~/config/blog-routing.mjs'
+import { splitLogical } from '~/config/hybrid-handoff.mjs'
+import {
+  isBlogDetailPath,
+  isBlogListPath,
+  isLegacyBlogRequest,
+  isValidBlogSlugPath
+} from '~/config/blog-routing.mjs'
 import { loadServerBlogSlugMap } from '~/server/utils/blog-slug-inventory'
 
 /**
- * Lightweight O(1) client SPA lookup for /blog/<slug> ownership.
- * Keeps large article/category slug inventories strictly server-side (~45 bytes).
+ * Lightweight O(1) ownership check for fixed blog routes (/blog, /news,
+ * /blog-detail, /news-detail) and approved /blog/<slug> paths.
+ * Used by BOTH Nuxt SPA navigation and legacy CSR -> SSR handoff so the full
+ * slug inventory never enters /__hybrid/manifest or the browser payload.
  */
 export default defineEventHandler((event) => {
   setHeader(event, 'Cache-Control', 'no-store')
@@ -22,9 +30,24 @@ export default defineEventHandler((event) => {
 
   const withoutHash = raw.split('#', 1)[0] || ''
   const logicalFull = withoutHash.startsWith('/mx/') ? withoutHash.slice(3) : withoutHash
-  const logicalPath = logicalFull.split('?', 1)[0] || ''
+  if (!splitLogical(logicalFull)) {
+    return { approved: false }
+  }
 
-  if (!isValidBlogSlugPath(logicalPath) || isLegacyBlogRequest(logicalFull)) {
+  const logicalPath = logicalFull.split('?', 1)[0] || ''
+  if (isLegacyBlogRequest(logicalFull)) {
+    return { approved: false }
+  }
+
+  if (isBlogListPath(logicalPath)) {
+    return { approved: true, kind: 'list' }
+  }
+
+  if (isBlogDetailPath(logicalPath)) {
+    return { approved: true, kind: 'detail' }
+  }
+
+  if (!isValidBlogSlugPath(logicalPath)) {
     return { approved: false }
   }
 

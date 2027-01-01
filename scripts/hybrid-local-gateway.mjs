@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import { realpath, stat, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { classifyHybridRequest, hybridPaths } from '../config/hybrid-routing.mjs'
+import { classifyHybridRequest, hostSite, hybridPaths } from '../config/hybrid-routing.mjs'
 import { createHandoffManifest } from '../config/hybrid-handoff.mjs'
 import { parseBlogSlugInventory } from '../config/blog-routing.mjs'
 import { parseProductDetailSlugInventory } from '../config/product-detail-routing.mjs'
@@ -158,7 +158,11 @@ export async function createHybridGateway(config = {}) {
       }
       if (d.owner === 'hybrid-manifest') {
         res.setHeader('content-type', 'application/json; charset=utf-8')
-        return res.end(JSON.stringify(createHandoffManifest(paths, enabled && config.handoffEnabled === true && d.site !== 'mx')))
+        return res.end(JSON.stringify(createHandoffManifest(paths, enabled && config.handoffEnabled === true && hostSite(req.headers.host, config.testMxHost === true) !== 'mx')))
+      }
+      if (d.owner === 'nuxt-hybrid-check' && (!enabled || config.handoffEnabled !== true || hostSite(req.headers.host, config.testMxHost === true) === 'mx')) {
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        return res.end('{"approved":false}')
       }
       if (d.owner.startsWith('legacy-')) return await serveLegacy(req, res, d, roots[d.site])
       const origin = d.owner.startsWith('nuxt-') || d.owner === 'nitro-health' ? origins.nuxt : origins[d.owner]

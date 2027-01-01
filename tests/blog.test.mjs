@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { classifyHybridRequest } from '../config/hybrid-routing.mjs'
+import { classifyHybridRequest, SSR_LOGICAL_PATHS } from '../config/hybrid-routing.mjs'
+import { createHandoffManifest } from '../config/hybrid-handoff.mjs'
 import {
   blogOwns,
   extractRawBlogId,
@@ -15,6 +17,7 @@ import {
   isValidBlogSlugPath,
   parseBlogSlugInventory
 } from '../config/blog-routing.mjs'
+import { buildBlogSlugInventoryFromLegacy } from '../scripts/build-blog-slug-inventory.mjs'
 import { createHybridGateway } from '../scripts/hybrid-local-gateway.mjs'
 import { renderHybridNginx } from '../scripts/render-hybrid-nginx.mjs'
 import { httpRequest, startNitroServer } from './helpers/http.mjs'
@@ -37,6 +40,9 @@ const blogSlugs = {
   '/blog/medical-news': { kind: 'category', id: '12' },
   '/blog/ultrasound-buying-guide': { kind: 'article', id: '305' },
   '/blog/clinical-report-306': '',
+  '/blog/http-404-slug': '',
+  '/blog/legacy-history-207': { kind: 'article', id: '207' },
+  '/blog/essential-factors-to-choose-the-best-hospital-recliner-chairs': { kind: 'article', id: '101' },
   '/blog/private-inventory-sentinel-999': { kind: 'article', id: '999' }
 }
 
@@ -207,9 +213,15 @@ test('HYBRID-05 scalable slug inventory, reserved hospital-projects exclusion, a
   assert.equal((nginxConf.match(/map_hash_bucket_size 128;/g) || []).length, 1, 'emit map_hash_bucket_size once')
   assert.match(nginxConf, /map \$uri \$hybrid_blog_slug_owner/)
   assert.match(nginxConf, /location = \/__hybrid\/blog-slug/)
+  assert.match(nginxConf, /proxy_pass http:\/\/nuxt\$request_uri;/)
+
+  const rollbackNginxConf = renderHybridNginx({ ...opts, ssrEnabled: false })
+  const blogSlugLoc = rollbackNginxConf.split('location = /__hybrid/blog-slug {')[1]?.split('\n        }')[0] || ''
+  assert.match(blogSlugLoc, /return 200 '\{"approved":false\}';/, 'rollback Nginx must fail closed on /__hybrid/blog-slug')
+  assert.doesNotMatch(blogSlugLoc, /proxy_pass/, 'rollback Nginx must not forward /__hybrid/blog-slug to Nuxt')
 
   const normalMaps = parseNginxMaps(nginxConf)
-  const rollbackMaps = parseNginxMaps(renderHybridNginx({ ...opts, ssrEnabled: false }))
+  const rollbackMaps = parseNginxMaps(rollbackNginxConf)
 
   const cases = [
     // Normal list / detail / approved slug routes -> nuxt-page
@@ -225,6 +237,7 @@ test('HYBRID-05 scalable slug inventory, reserved hospital-projects exclusion, a
     ['/blog/medical-news?page=2&utm_source=google', 'nuxt-page'],
     ['/blog/ultrasound-buying-guide', 'nuxt-page'],
     ['/blog/clinical-report-306', 'nuxt-page'],
+    ['/blog/essential-factors-to-choose-the-best-hospital-recliner-chairs?sl=fr', 'nuxt-page'],
 
     // Duplicate IDs -> legacy
     ['/blog-detail?id=305&id=306', 'legacy'],
@@ -255,10 +268,12 @@ test('HYBRID-05 scalable slug inventory, reserved hospital-projects exclusion, a
     ['/blog?id=12/3', 'legacy'],
     [`/blog?id=${'a'.repeat(81)}`, 'legacy'],
 
-    // Reserved hospital-projects & unlisted slugs -> legacy
+    // Reserved hospital-projects, raw unnormalized special URLs, & unlisted slugs -> legacy
     ['/blog/hospital-projects-register', 'legacy'],
     ['/blog/hospital-projects-register-form', 'legacy'],
     ['/hospital-projects-register', 'legacy'],
+    ['/blog/ct-simulator-vs.-ct-scanner-what-is-the-difference', 'legacy'],
+    ['/blog/230-Units-Electric&Manual-Hospital-Beds-For-Chile', 'legacy'],
     ['/blog/unlisted-article-999', 'legacy']
   ]
 
@@ -276,10 +291,8 @@ test('HYBRID-05 scalable slug inventory, reserved hospital-projects exclusion, a
       assert.equal(nginxActual, nodeActual, `Node vs Nginx parity failure for ${target}`)
 
       if (kind === 'nuxt-page') {
-        // Opt-in disabled falls back to legacy
         const offNode = classifyHybridRequest({ host, target, ...opts, blogEnabled: false })
         assert.equal(offNode.owner, legacyOwner, `blogEnabled=false mismatch for ${target}`)
-        // Global SSR rollback falls back to legacy in BOTH Node and Nginx
         const rbNode = classifyHybridRequest({ host, target, ...opts, ssrEnabled: false })
         const rbNginx = evaluateRenderedNginxRequest(rollbackMaps, target)
         assert.equal(rbNode.owner, legacyOwner, `Rollback Node mismatch for ${target}`)
@@ -296,7 +309,135 @@ test('HYBRID-05 scalable slug inventory, reserved hospital-projects exclusion, a
   assert.equal(extractRawBlogId('/blog-detail?id=305&id=306'), '')
 })
 
-test('HYBRID-05 blog API contract, XSS sanitizer, and real-only JSON-LD (real compiled TS)', async () => {
+test('HYBRID-05-R1 additive legacy patch contract: CSR -> Blog SSR bidirectional handoff without bloating manifest', async () => {
+  const gitattributes = await readFile(new URL('../integrations/legacy/.gitattributes', import.meta.url), 'utf8')
+  assert.match(gitattributes, /hybrid-05-after-hybrid04b\.patch -text -diff/)
+
+  const rawPatch = await readFile(new URL('../integrations/legacy/hybrid-05-after-hybrid04b.patch', import.meta.url), 'utf8')
+  assert.equal(rawPatch.includes('\r\n'), false, 'hybrid-05 patch must remain pure LF')
+  assert.match(rawPatch, /diff --git a\/src\/permission\.ts b\/src\/permission\.ts/)
+  assert.match(rawPatch, /diff --git a\/src\/utils\/hybrid-blog-handoff\.ts b\/src\/utils\/hybrid-blog-handoff\.ts/)
+
+  // Extract and compile src/utils/hybrid-blog-handoff.ts verbatim from the patch
+  const helperSection = rawPatch
+    .split('diff --git a/src/utils/hybrid-blog-handoff.ts b/src/utils/hybrid-blog-handoff.ts\n')[1]
+    ?.split('\ndiff --git ')[0]
+  assert.ok(helperSection)
+  const helperLines = helperSection.split('\n')
+  const hunkStart = helperLines.findIndex(l => l.startsWith('@@ '))
+  const helperSource = helperLines
+    .slice(hunkStart + 1)
+    .filter(l => l.startsWith('+'))
+    .map(l => l.slice(1))
+    .join('\n')
+
+  const { build } = await import('esbuild')
+  const built = await build({
+    stdin: { contents: helperSource, loader: 'ts', resolveDir: join(process.cwd(), 'config') },
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'node'
+  })
+  const mod = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64'))
+
+  for (const ok of [
+    '/blog',
+    '/news',
+    '/blog?id=12&imgSrc=https%3A%2F%2Fcdn.medwish.com%2Fa.jpg',
+    '/blog-detail?id=305',
+    '/news-detail?id=305',
+    '/blog/medical-news',
+    '/blog/ultrasound-buying-guide'
+  ]) {
+    assert.equal(mod.isBlogHandoffCandidate(ok), true, `expected candidate: ${ok}`)
+  }
+
+  for (const reject of [
+    '/cart',
+    '/my',
+    '/blog/hospital-projects-register',
+    '/blog/hospital-projects-register-form',
+    '/blog-detail',
+    '/news-detail',
+    '/blog-detail?id=305&id=306',
+    '/blog-detail?id=%33%30%35',
+    '/blog?id=12&id=13',
+    '/blog?token=secret',
+    '/blog/ct-simulator-vs.-ct-scanner-what-is-the-difference',
+    '/blog/230-Units-Electric&Manual-Hospital-Beds-For-Chile'
+  ]) {
+    assert.equal(mod.isBlogHandoffCandidate(reject), false, `expected rejected: ${reject}`)
+  }
+
+  const enabledManifest = createHandoffManifest(SSR_LOGICAL_PATHS, true)
+  const disabledManifest = createHandoffManifest(SSR_LOGICAL_PATHS, false)
+  assert.equal(enabledManifest.paths.includes('/blog'), false, 'manifest must not be bloated with blog slug inventory')
+
+  const fetched = []
+  const approvedFetcher = async (url, init) => {
+    fetched.push({ url, init })
+    const approved = url.includes('%2Fblog%2Fmedical-news') || url.includes('path=%2Fblog')
+    return new Response(JSON.stringify({ approved }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+
+  // Initial load or disabled manifest must NEVER fetch or redirect (prevents rollback loops)
+  assert.equal(await mod.blogSsrDocumentFor('/blog/medical-news', '', enabledManifest, true, approvedFetcher), null)
+  assert.equal(await mod.blogSsrDocumentFor('/blog/medical-news', '', disabledManifest, false, approvedFetcher), null)
+  assert.equal(await mod.blogSsrDocumentFor('/blog/medical-news', '', null, false, approvedFetcher), null)
+  assert.equal(await mod.blogSsrDocumentFor('/blog/medical-news', 'https://evil.example', enabledManifest, false, approvedFetcher), null)
+  assert.equal(fetched.length, 0)
+
+  // Approved fixed & dynamic routes hand off cleanly on Main & MX
+  assert.equal(await mod.blogSsrDocumentFor('/blog', '', enabledManifest, false, approvedFetcher), '/blog')
+  assert.equal(await mod.blogSsrDocumentFor('/blog/medical-news', '/mx', enabledManifest, false, approvedFetcher), '/mx/blog/medical-news')
+  assert.equal(fetched[0].init.cache, 'no-store')
+  assert.equal(fetched[0].init.credentials, 'same-origin')
+  assert.equal(fetched[0].init.redirect, 'error')
+
+  // Unapproved slug or fetch failure returns null (stays in legacy CSR)
+  assert.equal(
+    await mod.blogSsrDocumentFor('/blog/unmigrated-post', '', enabledManifest, false, async () => new Response(JSON.stringify({ approved: false }))),
+    null
+  )
+  assert.equal(
+    await mod.blogSsrDocumentFor('/blog/medical-news', '', enabledManifest, false, async () => { throw new Error('offline') }),
+    null
+  )
+})
+
+test('HYBRID-05-R1 reusable blog.json migration script handles standard entries and all 3 special legacy URLs', () => {
+  const sampleLegacyBlogJson = {
+    'ultrasound-buying-guide': 305,
+    'hospital-bed-selection-guide': 210,
+    'ct-simulator-vs.-ct-scanner-what-is-the-difference': 207,
+    'essential-factors-to-choose-the-best-hospital-recliner-chairs?sl=fr': 101,
+    '230-Units-Electric&Manual-Hospital-Beds-For-Chile': 161
+  }
+  const { inventory, validatedSize, report } = buildBlogSlugInventoryFromLegacy(sampleLegacyBlogJson, {
+    catalogCategoryPaths: categoryPaths
+  })
+  assert.equal(validatedSize, 5)
+  assert.equal(report.totalLegacyEntries, 5)
+  assert.equal(report.directCount, 2)
+  assert.equal(report.specialCount, 3)
+  assert.equal(report.skippedCount, 0)
+
+  assert.deepEqual(inventory['/blog/ultrasound-buying-guide'], { kind: 'article', id: '305' })
+  assert.deepEqual(inventory['/blog/ct-simulator-vs-ct-scanner-what-is-the-difference'], { kind: 'article', id: '207' })
+  assert.deepEqual(inventory['/blog/essential-factors-to-choose-the-best-hospital-recliner-chairs'], { kind: 'article', id: '101' })
+  assert.deepEqual(inventory['/blog/230-units-electric-and-manual-hospital-beds-for-chile'], { kind: 'article', id: '161' })
+
+  const byId = Object.fromEntries(report.specialEntries.map(e => [e.id, e]))
+  assert.equal(byId['101'].reason, 'embedded-query-in-key')
+  assert.equal(byId['101'].rawPathOwnedBy, 'nuxt-ssr')
+  assert.equal(byId['207'].reason, 'contains-dot-punctuation')
+  assert.equal(byId['207'].rawPathOwnedBy, 'legacy-csr')
+  assert.equal(byId['161'].reason, 'contains-uppercase-or-ampersand')
+  assert.equal(byId['161'].rawPathOwnedBy, 'legacy-csr')
+})
+
+test('HYBRID-05 blog API contract, 404 vs 500/network/timeout error mapping, XSS sanitizer, and real-only JSON-LD (real compiled TS)', async () => {
   const { build } = await import('esbuild')
   const stubPlugin = {
     name: 'nuxt-stub',
@@ -320,6 +461,13 @@ test('HYBRID-05 blog API contract, XSS sanitizer, and real-only JSON-LD (real co
     format: 'esm',
     plugins: [stubPlugin]
   })
+  const typesApiBuilt = await build({
+    entryPoints: ['types/api.ts'],
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'esm'
+  })
   const jsonLdBuilt = await build({
     entryPoints: ['composables/useBlogJsonLd.ts'],
     bundle: true,
@@ -329,7 +477,11 @@ test('HYBRID-05 blog API contract, XSS sanitizer, and real-only JSON-LD (real co
     plugins: [stubPlugin]
   })
   const apiLib = await import('data:text/javascript;base64,' + Buffer.from(apiBuilt.outputFiles[0].text).toString('base64'))
+  const { ApiError } = await import('data:text/javascript;base64,' + Buffer.from(typesApiBuilt.outputFiles[0].text).toString('base64'))
   const jsonLdLib = await import('data:text/javascript;base64,' + Buffer.from(jsonLdBuilt.outputFiles[0].text).toString('base64'))
+
+  assert.equal(apiLib.BLOG_PC_PAGE_SIZE, 10)
+  assert.equal(apiLib.BLOG_H5_PAGE_SIZE, 20)
 
   const calls = []
   const mockApi = {
@@ -361,6 +513,9 @@ test('HYBRID-05 blog API contract, XSS sanitizer, and real-only JSON-LD (real co
         }
       }
       if (url === '/shop/pm/article/getDetailByModel') {
+        if (opts.query.langCode === 'http-404-slug') throw new ApiError({ kind: 'http', status: 404, message: 'Not Found' })
+        if (opts.query.langCode === 'timeout-slug') throw new ApiError({ kind: 'timeout', status: 0, message: 'Timed out' })
+        if (opts.query.langCode === 'network-slug') throw new ApiError({ kind: 'network', status: 0, message: 'ECONNREFUSED' })
         if (opts.query.langCode === 'clinical-report-306') return { code: 200, data: { articleId: '306' } }
         return { code: 200, data: null }
       }
@@ -384,11 +539,18 @@ test('HYBRID-05 blog API contract, XSS sanitizer, and real-only JSON-LD (real co
         }
       }
       if (url === '/shop/pm/article/404') return { code: 200, data: null }
-      if (url === '/shop/pm/article/500') throw new Error('500')
+      if (url === '/shop/pm/article/4040') throw new ApiError({ kind: 'http', status: 404, message: 'HTTP 404' })
+      if (url === '/shop/pm/article/500') throw new ApiError({ kind: 'http', status: 500, message: 'HTTP 500' })
+      if (url === '/shop/pm/article/503net') throw new ApiError({ kind: 'network', status: 0, message: 'Network failed' })
+      if (url === '/shop/pm/article/504to') throw new ApiError({ kind: 'timeout', status: 0, message: 'Timeout' })
       throw new Error('unexpected ' + url)
     },
     post: async (url, body, opts) => {
       calls.push({ url, body, opts })
+      if (body?.articleType === '4040') throw new ApiError({ kind: 'http', status: 404, message: 'HTTP 404' })
+      if (body?.articleType === '500') throw new ApiError({ kind: 'http', status: 500, message: 'HTTP 500' })
+      if (body?.articleType === 'net') throw new ApiError({ kind: 'network', status: 0, message: 'Network failed' })
+      if (body?.articleType === 'to') throw new ApiError({ kind: 'timeout', status: 0, message: 'Timeout' })
       return {
         code: 200,
         total: 2,
@@ -422,6 +584,12 @@ test('HYBRID-05 blog API contract, XSS sanitizer, and real-only JSON-LD (real co
   assert.equal(listRes.total, 2)
   assert.equal(listRes.items[1].webUrl, '', 'javascript: webUrl must be stripped')
 
+  // List negative error status mapping: HTTP 404 -> missing; 500/network/timeout -> error
+  assert.equal((await apiLib.fetchBlogList(mockApi, { categoryId: '4040', timeout: 2000 })).status, 'missing')
+  assert.equal((await apiLib.fetchBlogList(mockApi, { categoryId: '500', timeout: 2000 })).status, 'error')
+  assert.equal((await apiLib.fetchBlogList(mockApi, { categoryId: 'net', timeout: 2000 })).status, 'error')
+  assert.equal((await apiLib.fetchBlogList(mockApi, { categoryId: 'to', timeout: 2000 })).status, 'error')
+
   // idHint skips getDetailByModel
   const beforeDetail = calls.length
   const detailRes = await apiLib.fetchBlogDetail(mockApi, {
@@ -437,10 +605,15 @@ test('HYBRID-05 blog API contract, XSS sanitizer, and real-only JSON-LD (real co
   assert.match(detailRes.article.contentHtml, /<section><p>Real guide text<\/p>/)
   assert.doesNotMatch(detailRes.article.contentHtml, /<h1\b|<script|<iframe|onerror|__blogXss/i)
 
-  const missingRes = await apiLib.fetchBlogDetail(mockApi, { id: '404', siteId: 0, timeout: 2000 })
-  assert.equal(missingRes.status, 'missing')
-  const errorRes = await apiLib.fetchBlogDetail(mockApi, { id: '500', siteId: 0, timeout: 2000 })
-  assert.equal(errorRes.status, 'error')
+  // Detail negative status mapping: null & HTTP 404 -> missing; 500/network/timeout -> error
+  assert.equal((await apiLib.fetchBlogDetail(mockApi, { id: '404', siteId: 0, timeout: 2000 })).status, 'missing')
+  assert.equal((await apiLib.fetchBlogDetail(mockApi, { id: '4040', siteId: 0, timeout: 2000 })).status, 'missing')
+  assert.equal((await apiLib.fetchBlogDetail(mockApi, { langCode: 'http-404-slug', siteId: 0, timeout: 2000 })).status, 'missing')
+  assert.equal((await apiLib.fetchBlogDetail(mockApi, { id: '500', siteId: 0, timeout: 2000 })).status, 'error')
+  assert.equal((await apiLib.fetchBlogDetail(mockApi, { id: '503net', siteId: 0, timeout: 2000 })).status, 'error')
+  assert.equal((await apiLib.fetchBlogDetail(mockApi, { id: '504to', siteId: 0, timeout: 2000 })).status, 'error')
+  assert.equal((await apiLib.fetchBlogDetail(mockApi, { langCode: 'timeout-slug', siteId: 0, timeout: 2000 })).status, 'error')
+  assert.equal((await apiLib.fetchBlogDetail(mockApi, { langCode: 'network-slug', siteId: 0, timeout: 2000 })).status, 'error')
 
   const detailSchema = jsonLdLib.buildBlogDetailJsonLd({
     article: detailRes.article,
@@ -540,8 +713,66 @@ const articleCategories = [
 ]
 const envelope = data => ({ code: 200, data })
 
-async function startBlogMock() {
+function makeMockArticles(prefix, count, articleType = '') {
+  return Array.from({ length: count }, (_, i) => {
+    const idx = i + 1
+    if (idx === 1 && !prefix.startsWith('CAT12')) {
+      return {
+        articleId: '305',
+        title: `${prefix}Ultrasound Buying Guide 2026`,
+        langCode: 'ultrasound-buying-guide',
+        mainImgUrl: 'https://cdn.medwish.com/blog/305.jpg',
+        publicationTime: '2026-11-15 09:30:00',
+        articleType: articleType || '12'
+      }
+    }
+    if (idx === 2 && !prefix.startsWith('CAT12')) {
+      return {
+        articleId: '306',
+        title: `${prefix}Clinical Report 306`,
+        langCode: 'clinical-report-306',
+        mainImgUrl: 'https://cdn.medwish.com/blog/306.jpg',
+        publicationTime: '2026-11-12 10:00:00',
+        articleType: articleType || '12'
+      }
+    }
+    return {
+      articleId: `${prefix}A${idx}`,
+      title: `${prefix}Hospital Equipment Article #${idx}`,
+      langCode: '',
+      mainImgUrl: `https://cdn.medwish.com/blog/item-${idx}.jpg`,
+      publicationTime: '2026-11-01 08:00:00',
+      articleType: articleType || '10'
+    }
+  })
+}
+
+async function startBlogMock(options = {}) {
   const calls = []
+  const state = {
+    failPage3Once: options.failPage3Once === true,
+    delayPage2Ms: options.delayPage2Ms ?? 0,
+    refreshGeneration: 0
+  }
+  const allDataset = makeMockArticles('', 45)
+  const cat12Dataset = makeMockArticles('CAT12 ', 6, '12')
+  cat12Dataset[0] = {
+    articleId: '305',
+    title: 'Ultrasound Buying Guide 2026',
+    langCode: 'ultrasound-buying-guide',
+    mainImgUrl: 'https://cdn.medwish.com/blog/305.jpg',
+    publicationTime: '2026-11-15 09:30:00',
+    articleType: '12'
+  }
+  cat12Dataset[1] = {
+    articleId: '306',
+    title: 'Clinical Report 306',
+    langCode: 'clinical-report-306',
+    mainImgUrl: 'https://cdn.medwish.com/blog/306.jpg',
+    publicationTime: '2026-11-12 10:00:00',
+    articleType: '12'
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://127.0.0.1')
@@ -561,49 +792,75 @@ async function startBlogMock() {
       if (url.pathname.endsWith('/ProductTypeTree')) result = envelope([])
       else if (url.pathname.endsWith('/articleCategory/listTree')) result = envelope(articleCategories)
       else if (url.pathname.endsWith('/rates/getLatest')) result = envelope({ exchangeRate: 18.5 })
+      else if (url.pathname.includes('/banner/list') || url.pathname.includes('/activity/list')) result = envelope([])
       else if (url.pathname === '/shop/pm/article/list') {
-        if (String(body?.articleType) === '500') { res.writeHead(500).end(); return }
-        result = {
-          code: 200,
-          total: 2,
-          rows: [
-            {
-              articleId: '305',
-              title: body?.title ? `Search Hit: ${body.title}` : 'Ultrasound Buying Guide 2026',
-              langCode: 'ultrasound-buying-guide',
-              mainImgUrl: 'https://cdn.medwish.com/blog/305.jpg',
-              publicationTime: '2026-11-15 09:30:00',
-              articleType: '12'
-            },
-            {
-              articleId: '306',
-              title: 'Clinical Report 306',
-              langCode: 'clinical-report-306',
-              mainImgUrl: 'https://cdn.medwish.com/blog/306.jpg',
-              publicationTime: '2026-11-12 10:00:00',
-              articleType: '12'
-            }
-          ]
+        const type = String(body?.articleType || '')
+        if (type === '500') { res.writeHead(500).end(); return }
+        if (type === '4040') { res.writeHead(404).end(); return }
+        if (type === '502net') { req.socket.destroy(); return }
+        const pageNum = Math.max(1, Number(body?.pageNum || 1))
+        const pageSize = Math.max(1, Number(body?.pageSize || 10))
+        if (pageNum === 2 && state.delayPage2Ms > 0) {
+          await new Promise(r => setTimeout(r, state.delayPage2Ms))
+        }
+        if (pageNum === 3 && state.failPage3Once) {
+          state.failPage3Once = false
+          res.writeHead(500).end()
+          return
+        }
+        if (body?.title) {
+          result = {
+            code: 200,
+            total: 1,
+            rows: [
+              {
+                articleId: '305',
+                title: `Search Hit: ${body.title}`,
+                langCode: 'ultrasound-buying-guide',
+                mainImgUrl: 'https://cdn.medwish.com/blog/305.jpg',
+                publicationTime: '2026-11-15 09:30:00',
+                articleType: '12'
+              }
+            ]
+          }
+        } else {
+          const source = type === '12' ? cat12Dataset : allDataset
+          const startIdx = (pageNum - 1) * pageSize
+          const slice = source.slice(startIdx, startIdx + pageSize).map((item, idx) =>
+            pageNum === 1 && idx === 0 && state.refreshGeneration > 0
+              ? { ...item, title: `[Refreshed v${state.refreshGeneration}] ${item.title}` }
+              : item
+          )
+          result = { code: 200, total: source.length, rows: slice }
         }
       } else if (url.pathname === '/shop/pm/article/getDetailByModel') {
         const slug = url.searchParams.get('langCode')
+        if (slug === 'http-404-slug') { res.writeHead(404).end(); return }
         if (slug === 'clinical-report-306') result = envelope({ articleId: '306' })
         else if (slug === 'ultrasound-buying-guide') result = envelope({ articleId: '305' })
         else result = envelope(null)
       } else if (url.pathname.startsWith('/shop/pm/article/')) {
         const id = url.pathname.slice('/shop/pm/article/'.length)
         if (id === '500') { res.writeHead(500).end(); return }
+        if (id === '4040') { res.writeHead(404).end(); return }
+        if (id === '502net') { req.socket.destroy(); return }
         if (id === '404') result = envelope(null)
-        else if (id === '305' || id === '306') {
+        else if (['101', '207', '305', '306'].includes(id)) {
+          const titles = {
+            '101': 'Essential Factors for Hospital Recliner Chairs',
+            '207': 'CT Simulator vs CT Scanner Guide',
+            '305': 'Ultrasound Buying Guide 2026',
+            '306': 'Clinical Report 306'
+          }
           result = envelope({
             articleId: id,
-            title: id === '305' ? 'Ultrasound Buying Guide 2026' : 'Clinical Report 306',
-            langCode: id === '305' ? 'ultrasound-buying-guide' : 'clinical-report-306',
+            title: titles[id],
+            langCode: id === '305' ? 'ultrasound-buying-guide' : (id === '306' ? 'clinical-report-306' : ''),
             articleType: '12',
             mainImgUrl: `https://cdn.medwish.com/blog/${id}.jpg`,
             publicationTime: '2026-11-15 09:30:00',
             content: '<p>Verified hospital procurement analysis.</p><script>window.__blogXssPwn=1</script><iframe src="https://evil.example"></iframe><img src="x" onerror="alert(1)">',
-            pageTitle: id === '305' ? 'Ultrasound Buying Guide 2026' : 'Clinical Report 306',
+            pageTitle: titles[id],
             metaDescription: 'Practical hospital equipment procurement guide.',
             metaKeywords: 'ultrasound, hospital procurement',
             faq: JSON.stringify([{ attrKey: 'Are CE specs covered?', attrValue: 'Yes, CE and FDA specs included.' }])
@@ -612,14 +869,14 @@ async function startBlogMock() {
           result = envelope(null)
         }
       } else {
-        res.writeHead(404).end()
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(envelope([])))
         return
       }
 
       res.setHeader('content-type', 'application/json')
       res.end(JSON.stringify(result))
     } catch {
-      res.writeHead(500).end()
+      if (!res.headersSent) res.writeHead(500).end()
     }
   })
   server.listen(0, '127.0.0.1')
@@ -627,21 +884,24 @@ async function startBlogMock() {
   return {
     port: server.address().port,
     calls,
+    state,
     stop: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections() })
   }
 }
 
 const visible = html => html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
 
-test('HYBRID-05 production Nitro six-cell SSR, file-based slug inventory, XSS, SEO/JSON-LD, 404/503 and concurrency', { timeout: 60000 }, async (t) => {
+test('HYBRID-05 production Nitro six-cell SSR, legacy ID fallback, PC(10)/H5(20) batch sizing, HTTP 404 vs 503 negatives, and concurrency', { timeout: 60000 }, async (t) => {
   const mock = await startBlogMock()
   const tempDir = await mkdtemp(join(tmpdir(), 'medwish-blog-slugs-'))
   const slugFile = join(tempDir, 'blog-slugs.json')
   await writeFile(slugFile, JSON.stringify(blogSlugs), 'utf8')
 
   let server
+  let unreachableServer
   t.after(async () => {
     await server?.stop()
+    await unreachableServer?.stop()
     await mock.stop()
     await rm(tempDir, { recursive: true, force: true })
   })
@@ -662,15 +922,17 @@ test('HYBRID-05 production Nitro six-cell SSR, file-based slug inventory, XSS, S
       Authorization: `secret-auth-${cred}`
     })
 
-  // Six cells (Main, /mx, mx.medwish.test x PC/H5) for list, category slug, detail fixed, and detail slug
+  // Six cells (Main, /mx, mx.medwish.test x PC/H5) for list, category slug, and detail slug
   for (const [hostname, prefix, site] of [[host, '', 'main'], [host, '/mx', 'mx'], ['mx.medwish.test', '', 'mx']]) {
     for (const ua of [pc, h5]) {
+      const isMobile = ua === h5
       const catRes = await get(`${prefix}/blog/medical-news?utm_source=google`, hostname, ua)
       assert.equal(catRes.status, 200, `${hostname}${prefix}/blog/medical-news`)
       assert.equal(catRes.headers['cache-control'], 'private, no-store')
       const catBody = visible(catRes.body)
       assert.match(catBody, /data-testid="blog-list"/)
       assert.match(catBody, new RegExp(`data-site-code="${site}"`))
+      assert.match(catBody, new RegExp(`data-page-size="${isMobile ? 20 : 10}"`))
       assert.match(catBody, /Ultrasound Buying Guide 2026/)
       assert.match(catRes.body, /"@type":"CollectionPage"/)
       assert.match(catRes.body, /"@type":"ItemList"/)
@@ -695,8 +957,40 @@ test('HYBRID-05 production Nitro six-cell SSR, file-based slug inventory, XSS, S
     }
   }
 
-  // Fixed /blog, /news, /blog-detail?id=305, /news-detail?id=305, and auto-resolved slug /blog/clinical-report-306
-  for (const p of ['/blog', '/news', '/blog?id=12&page=2', '/blog-detail?id=305', '/news-detail?id=305', '/blog/clinical-report-306']) {
+  // PC SSR /blog uses pageSize=10 + pagination; H5 SSR /blog uses pageSize=20 + infinite-scroll sentinel
+  const beforeSizeCheck = mock.calls.length
+  const pcListRes = await get('/blog', host, pc)
+  assert.equal(pcListRes.status, 200)
+  assert.equal((visible(pcListRes.body).match(/data-testid="blog-card"/g) || []).length, 10)
+  assert.match(visible(pcListRes.body), /data-testid="blog-pagination"/)
+  assert.doesNotMatch(visible(pcListRes.body), /data-testid="blog-h5-sentinel"/)
+  const pcListCall = mock.calls.slice(beforeSizeCheck).find(c => c.path === '/shop/pm/article/list')
+  assert.equal(pcListCall?.body?.pageSize, 10)
+
+  const beforeH5Check = mock.calls.length
+  const h5ListRes = await get('/blog', host, h5)
+  assert.equal(h5ListRes.status, 200)
+  assert.equal((visible(h5ListRes.body).match(/data-testid="blog-card"/g) || []).length, 20)
+  assert.match(visible(h5ListRes.body), /data-testid="blog-h5-sentinel"/)
+  assert.match(visible(h5ListRes.body), /data-testid="blog-h5-refresh"/)
+  assert.doesNotMatch(visible(h5ListRes.body), /data-testid="blog-pagination"/)
+  const h5ListCall = mock.calls.slice(beforeH5Check).find(c => c.path === '/shop/pm/article/list')
+  assert.equal(h5ListCall?.body?.pageSize, 20)
+
+  // Historical blog.json ID fallback via idHint (even when getDetailByModel returns null) + ?sl=fr clean canonical
+  const beforeHist = mock.calls.length
+  const histRes = await get('/blog/legacy-history-207')
+  assert.equal(histRes.status, 200)
+  assert.match(visible(histRes.body), /CT Simulator vs CT Scanner Guide/)
+  assert.equal(mock.calls.slice(beforeHist).some(c => c.path === '/shop/pm/article/getDetailByModel'), false)
+
+  const slFrRes = await get('/blog/essential-factors-to-choose-the-best-hospital-recliner-chairs?sl=fr')
+  assert.equal(slFrRes.status, 200)
+  assert.match(visible(slFrRes.body), /Essential Factors for Hospital Recliner Chairs/)
+  assert.ok(slFrRes.body.includes('rel="canonical" href="https://www.medwish.com/blog/essential-factors-to-choose-the-best-hospital-recliner-chairs"'))
+
+  // Fixed /news, /blog?id=12&page=2, /blog-detail?id=305, /news-detail?id=305, auto slug /blog/clinical-report-306
+  for (const p of ['/news', '/blog?id=12&page=2', '/blog-detail?id=305', '/news-detail?id=305', '/blog/clinical-report-306']) {
     const r = await get(p)
     assert.equal(r.status, 200, p)
   }
@@ -708,28 +1002,44 @@ test('HYBRID-05 production Nitro six-cell SSR, file-based slug inventory, XSS, S
   assert.doesNotMatch(searchRes.body, /rel="canonical"/)
   assert.match(visible(searchRes.body), /Search Hit: ultrasound/)
 
-  // Missing article (404 + noindex + no canonical + no BlogPosting)
-  const missingRes = await get('/blog-detail?id=404')
-  assert.equal(missingRes.status, 404)
-  assert.match(missingRes.body, /noindex, nofollow/)
-  assert.doesNotMatch(missingRes.body, /rel="canonical"|"@type":"BlogPosting"/)
+  // Negative status checks: null data AND real HTTP 404 => HTTP 404 + noindex + no canonical + no BlogPosting
+  for (const missingPath of ['/blog-detail?id=404', '/blog-detail?id=4040', '/blog/http-404-slug', '/blog?id=4040']) {
+    const r = await get(missingPath)
+    assert.equal(r.status, 404, `expected 404 for ${missingPath}`)
+    assert.match(r.body, /noindex, nofollow/, missingPath)
+    assert.doesNotMatch(r.body, /rel="canonical"|"@type":"BlogPosting"/, missingPath)
+  }
 
-  // Backend 500 (503 + Retry-After + noindex + no canonical)
-  const errDetailRes = await get('/blog-detail?id=500')
-  assert.equal(errDetailRes.status, 503)
-  assert.equal(errDetailRes.headers['retry-after'], '30')
-  assert.match(errDetailRes.body, /noindex, nofollow/)
-  assert.doesNotMatch(errDetailRes.body, /rel="canonical"/)
+  // Negative status checks: HTTP 500 AND network socket drop => HTTP 503 + Retry-After + noindex + no canonical
+  for (const errPath of ['/blog-detail?id=500', '/blog-detail?id=502net', '/blog?id=500', '/blog?id=502net']) {
+    const r = await get(errPath)
+    assert.equal(r.status, 503, `expected 503 for ${errPath}`)
+    assert.equal(r.headers['retry-after'], '30', errPath)
+    assert.match(r.body, /noindex, nofollow/, errPath)
+    assert.doesNotMatch(r.body, /rel="canonical"/, errPath)
+  }
 
-  const errListRes = await get('/blog?id=500')
-  assert.equal(errListRes.status, 503)
-  assert.equal(errListRes.headers['retry-after'], '30')
+  // Unreachable backend network error => HTTP 503 + Retry-After
+  unreachableServer = await startNitroServer({
+    NUXT_API_INTERNAL_BASE: 'http://127.0.0.1:1',
+    NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED: 'true',
+    NUXT_PUBLIC_BLOG_ENABLED: 'true',
+    NUXT_BLOG_SLUG_FILE: slugFile
+  })
+  const netErrDetail = await httpRequest(unreachableServer.port, '/blog-detail?id=305', { Host: host })
+  assert.equal(netErrDetail.status, 503)
+  assert.equal(netErrDetail.headers['retry-after'], '30')
+  const netErrList = await httpRequest(unreachableServer.port, '/blog', { Host: host })
+  assert.equal(netErrList.status, 503)
+  assert.equal(netErrList.headers['retry-after'], '30')
 
-  // Reserved hospital-projects, unlisted slugs, duplicate/encoded/missing IDs => 404 with ZERO article API calls
+  // Reserved hospital-projects, unlisted slugs, raw special URLs, duplicate/encoded/missing IDs => 404 with ZERO article API calls
   const beforeRejected = mock.calls.filter(c => c.path.startsWith('/shop/pm/article/')).length
   for (const p of [
     '/blog/hospital-projects-register',
     '/blog/hospital-projects-register-form',
+    '/blog/ct-simulator-vs.-ct-scanner-what-is-the-difference',
+    '/blog/230-Units-Electric&Manual-Hospital-Beds-For-Chile',
     '/blog/unlisted-article-999',
     '/blog-detail',
     '/news-detail',
@@ -743,10 +1053,14 @@ test('HYBRID-05 production Nitro six-cell SSR, file-based slug inventory, XSS, S
   }
   assert.equal(mock.calls.filter(c => c.path.startsWith('/shop/pm/article/')).length, beforeRejected, 'rejected blog URLs must not query article APIs')
 
-  // O(1) client slug check endpoint
+  // O(1) ownership check endpoint supports fixed routes AND dynamic slugs while rejecting reserved/abnormal/unlisted
+  assert.deepEqual(JSON.parse((await get('/__hybrid/blog-slug?path=/blog')).body), { approved: true, kind: 'list' })
+  assert.deepEqual(JSON.parse((await get('/__hybrid/blog-slug?path=/news')).body), { approved: true, kind: 'list' })
+  assert.deepEqual(JSON.parse((await get('/__hybrid/blog-slug?path=/blog-detail?id=305')).body), { approved: true, kind: 'detail' })
   assert.deepEqual(JSON.parse((await get('/__hybrid/blog-slug?path=/blog/medical-news')).body), { approved: true, kind: 'category', idHint: '12' })
   assert.deepEqual(JSON.parse((await get('/__hybrid/blog-slug?path=/blog/ultrasound-buying-guide')).body), { approved: true, kind: 'article', idHint: '305' })
   assert.deepEqual(JSON.parse((await get('/__hybrid/blog-slug?path=/blog/hospital-projects-register')).body), { approved: false })
+  assert.deepEqual(JSON.parse((await get('/__hybrid/blog-slug?path=/blog-detail?id=305%26id=306')).body), { approved: false })
   assert.deepEqual(JSON.parse((await get('/__hybrid/blog-slug?path=/blog/unlisted-article')).body), { approved: false })
 
   // 8 concurrent interleaved Main/MX requests
@@ -777,25 +1091,36 @@ test('HYBRID-05 production defaults keep /blog, /news, /blog-detail and /blog sl
   }
 })
 
-test('HYBRID-05 live gateway handoff + real Chrome hydration, list->detail SPA & SPA 404 Head cleanup', { timeout: 90000 }, async (t) => {
+test('HYBRID-05-R1 live gateway + Chrome PC SPA, H5 20-item scroll append/pull-refresh/dedupe/failure recovery, and real legacy dual-dist bidirectional handoff & rollback', { timeout: 150000 }, async (t) => {
   const chrome = findChrome()
   assert.ok(chrome, 'real Chrome/Edge required')
-  const mock = await startBlogMock()
+  const mock = await startBlogMock({ failPage3Once: true, delayPage2Ms: 180 })
   const baseDir = await mkdtemp(join(tmpdir(), 'medwish-blog-gw-'))
   const slugFile = join(baseDir, 'blog-slugs.json')
   await writeFile(slugFile, JSON.stringify(blogSlugs), 'utf8')
+
+  const envMainDist = process.env.HYBRID_LEGACY_MAIN_DIST || ''
+  const envMxDist = process.env.HYBRID_LEGACY_MX_DIST || ''
+  const usingRealLegacy = Boolean(envMainDist && envMxDist && existsSync(join(envMainDist, 'index.html')) && existsSync(join(envMxDist, 'index.html')))
   const distDirs = {}
-  for (const site of ['main', 'mx']) {
-    const d = join(baseDir, site)
-    await mkdir(join(d, 'assets'), { recursive: true })
-    await writeFile(join(d, 'index.html'), `<html><body>LEGACY_CSR_${site.toUpperCase()}</body></html>`)
-    distDirs[`${site}Dist`] = d
+  if (usingRealLegacy) {
+    distDirs.mainDist = envMainDist
+    distDirs.mxDist = envMxDist
+  } else {
+    for (const site of ['main', 'mx']) {
+      const d = join(baseDir, site)
+      await mkdir(join(d, 'assets'), { recursive: true })
+      await writeFile(join(d, 'index.html'), `<html><body>LEGACY_CSR_${site.toUpperCase()}</body></html>`)
+      distDirs[`${site}Dist`] = d
+    }
   }
 
   let nitro
   let gateway
+  let rollbackGateway
   t.after(async () => {
     if (gateway?.listening) await new Promise(r => { gateway.close(r); gateway.closeAllConnections() })
+    if (rollbackGateway?.listening) await new Promise(r => { rollbackGateway.close(r); rollbackGateway.closeAllConnections() })
     await nitro?.stop()
     await mock.stop()
     await rm(baseDir, { recursive: true, force: true })
@@ -820,10 +1145,22 @@ test('HYBRID-05 live gateway handoff + real Chrome hydration, list->detail SPA &
   await once(gateway, 'listening')
   const gwPort = gateway.address().port
 
+  rollbackGateway = await createHybridGateway({
+    ...distDirs,
+    nuxtOrigin: `http://127.0.0.1:${nitro.port}`,
+    devApiOrigin: `http://127.0.0.1:${mock.port}`,
+    ssrEnabled: false,
+    handoffEnabled: true,
+    blogEnabled: true,
+    blogSlugFile: slugFile
+  })
+  rollbackGateway.listen(0, '127.0.0.1')
+  await once(rollbackGateway, 'listening')
+  const rbPort = rollbackGateway.address().port
+
   // Gateway routes approved blog URLs to Nuxt and reserved/unlisted/malformed URLs to legacy CSR
   for (const prefix of ['', '/mx']) {
     const legacyOwner = prefix ? 'legacy-mx-page' : 'legacy-main-page'
-    const legacyMarker = prefix ? /LEGACY_CSR_MX/ : /LEGACY_CSR_MAIN/
 
     for (const ssrUrl of ['/blog', '/news', '/blog-detail?id=305', '/blog/medical-news', '/blog/ultrasound-buying-guide']) {
       const r = await httpRequest(gwPort, prefix + ssrUrl, { Host: host, 'User-Agent': pc })
@@ -843,21 +1180,26 @@ test('HYBRID-05 live gateway handoff + real Chrome hydration, list->detail SPA &
       const r = await httpRequest(gwPort, prefix + legacyUrl, { Host: host })
       assert.equal(r.status, 200, prefix + legacyUrl)
       assert.equal(r.headers['x-hybrid-owner'], legacyOwner, prefix + legacyUrl)
-      assert.match(r.body, legacyMarker)
     }
   }
 
-  // Real Chrome browser checks through live gateway: list hydration -> SPA detail -> SPA 404 Head cleanup
+  // Rollback gateway fails closed on /__hybrid/manifest and /__hybrid/blog-slug
+  assert.equal(JSON.parse((await httpRequest(rbPort, '/__hybrid/manifest', { Host: host })).body).enabled, false)
+  assert.deepEqual(JSON.parse((await httpRequest(rbPort, '/__hybrid/blog-slug?path=/blog', { Host: host })).body), { approved: false })
+  assert.deepEqual(JSON.parse((await httpRequest(rbPort, '/__hybrid/blog-slug?path=/blog/medical-news', { Host: host })).body), { approved: false })
+  assert.equal((await httpRequest(rbPort, '/blog', { Host: host })).headers['x-hybrid-owner'], 'legacy-main-page')
+  assert.equal((await httpRequest(rbPort, '/mx/blog', { Host: host })).headers['x-hybrid-owner'], 'legacy-mx-page')
+
+  // Real Chrome: PC SPA + 404 Head cleanup, AND H5 20-item scroll append / dedupe / retry / refresh / category switch
   await withHostProxy(gwPort, async (proxy) => {
     const browser = await launchBrowserSession(chrome)
     try {
+      // 1) PC: /blog/medical-news -> SPA /blog/ultrasound-buying-guide -> SPA 404 Head cleanup
       await browser.navigate(`http://${host}/blog/medical-news`)
       await browser.waitOrThrow(
         () => browser.evalInPage(`document.querySelector('#__nuxt')?.__vue_app__?.$nuxt?.isHydrating === false && !!document.querySelector('[data-testid="blog-list"]')`),
         'blog list hydration'
       )
-
-      // Click first article card -> same-document SPA transition to /blog/ultrasound-buying-guide
       const baseline1 = await captureSpaBaseline(browser, proxy)
       await browser.evalInPage(`(() => { const a = document.querySelector('[data-testid="blog-card"] a'); a?.click(); return Boolean(a) })()`)
       await browser.waitOrThrow(
@@ -868,7 +1210,6 @@ test('HYBRID-05 live gateway handoff + real Chrome hydration, list->detail SPA &
       const hasBlogPosting = await browser.evalInPage(`[...document.querySelectorAll('script[type="application/ld+json"]')].some(s => s.textContent.includes('"BlogPosting"'))`)
       assert.equal(hasBlogPosting, true, 'detail SPA view must emit BlogPosting JSON-LD')
 
-      // SPA transition to unmatched 404 must restore exact original 404 Head contract with zero stale Blog JSON-LD
       const baseline2 = await captureSpaBaseline(browser, proxy)
       await browser.evalInPage(`(() => { void document.querySelector('#__nuxt').__vue_app__.$nuxt.$router.push('/non-exist-page-test'); return true })()`)
       await browser.waitOrThrow(
@@ -880,8 +1221,150 @@ test('HYBRID-05 live gateway handoff + real Chrome hydration, list->detail SPA &
       assertHeadContract(headSnap, buildExpectedHead({ host, path: '/non-exist-page-test', siteCode: 'main', routeKind: '404', statusCode: 404 }), 'blog-detail -> 404')
       const hasStaleBlogSchema = await browser.evalInPage(`[...document.querySelectorAll('script[type="application/ld+json"]')].some(s => s.textContent.includes('"BlogPosting"') || s.textContent.includes('"CollectionPage"'))`)
       assert.equal(hasStaleBlogSchema, false, '404 must not retain stale Blog JSON-LD')
+
+      // 2) H5 mobile (375x812 + mobile UA): 20/batch, duplicate-load guard, failure recovery, pull-to-refresh, category switch
+      await browser.send('Emulation.setUserAgentOverride', { userAgent: h5 })
+      await browser.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 2, mobile: true })
+
+      await browser.navigate(`http://${host}/blog`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`document.querySelector('#__nuxt')?.__vue_app__?.$nuxt?.isHydrating === false && document.querySelectorAll('[data-testid="blog-card"]').length === 20`),
+        'H5 initial 20 articles'
+      )
+
+      // Rapid double click Load More while page 2 is delayed 180ms -> must issue ONLY ONE page 2 request
+      const beforePage2 = mock.calls.length
+      await browser.evalInPage(`(() => { const b = document.querySelector('[data-testid="blog-h5-load-more"]'); b?.click(); b?.click(); return Boolean(b) })()`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`document.querySelectorAll('[data-testid="blog-card"]').length === 40`),
+        'H5 batch 2 appended to 40 articles'
+      )
+      const page2Calls = mock.calls.slice(beforePage2).filter(c => c.path === '/shop/pm/article/list' && c.body?.pageNum === 2)
+      assert.equal(page2Calls.length, 1, 'duplicate-load guard must allow only 1 page 2 request')
+      assert.equal(page2Calls[0].body.pageSize, 20)
+
+      // Page 3 fails once (500): must keep all 40 existing articles intact and offer retry button
+      await browser.evalInPage(`(() => { document.querySelector('[data-testid="blog-h5-load-more"]')?.click(); return true })()`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`!!document.querySelector('[data-testid="blog-h5-retry-more"]') && document.querySelectorAll('[data-testid="blog-card"]').length === 40`),
+        'H5 batch 3 failure preserves 40 articles and shows retry'
+      )
+
+      // Click Retry -> batch 3 succeeds (5 remaining items -> 45 total + finished)
+      await browser.evalInPage(`(() => { document.querySelector('[data-testid="blog-h5-retry-more"]')?.click(); return true })()`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`document.querySelectorAll('[data-testid="blog-card"]').length === 45 && !!document.querySelector('[data-testid="blog-h5-finished"]')`),
+        'H5 batch 3 retry recovers to 45 articles and finished state'
+      )
+
+      // Pull-to-refresh resets cleanly back to 20 refreshed articles
+      mock.state.refreshGeneration = 1
+      await browser.evalInPage(`(() => { document.querySelector('[data-testid="blog-h5-refresh"]')?.click(); return true })()`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`document.querySelectorAll('[data-testid="blog-card"]').length === 20 && (document.querySelector('[data-testid="blog-card"]')?.textContent || '').includes('[Refreshed v1]')`),
+        'H5 refresh resets cleanly to 20 refreshed articles'
+      )
+
+      // Category switch on H5 resets accumulated state cleanly to Medical News (6 articles)
+      await browser.evalInPage(`(() => { document.querySelector('.h5-cat-toggle')?.click(); return true })()`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`[...document.querySelectorAll('.h5-cat-list a')].some(a => a.textContent.includes('Medical News'))`),
+        'H5 category menu opens'
+      )
+      await browser.evalInPage(`(() => { const a = [...document.querySelectorAll('.h5-cat-list a')].find(x => x.textContent.includes('Medical News')); a?.click(); return Boolean(a) })()`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`location.pathname === '/blog/medical-news' && document.querySelectorAll('[data-testid="blog-card"]').length === 6 && !!document.querySelector('[data-testid="blog-h5-finished"]')`),
+        'H5 category switch resets to 6 Medical News articles'
+      )
+
+      // 3) Real legacy dual-dist browser verification when HYBRID_LEGACY_MAIN_DIST & HYBRID_LEGACY_MX_DIST are supplied
+      if (usingRealLegacy) {
+        const legacyReadyExpr = `(() => {
+          const r = document.querySelector('#app')?.__vue_app__?.config?.globalProperties?.$router;
+          return !!document.querySelector('#app') && !document.querySelector('#__nuxt') && Boolean(r?.currentRoute?.value?.matched?.length);
+        })()`
+
+        await browser.send('Emulation.setUserAgentOverride', { userAgent: pc })
+        await browser.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+
+        for (const prefix of ['', '/mx']) {
+          // Load real legacy CSR directly on an unlisted blog slug -> must stay in legacy SPA (#app, NOT #__nuxt)
+          await browser.send('Page.navigate', { url: `http://${host}${prefix}/blog/unlisted-article-999` })
+          await browser.waitOrThrow(
+            () => browser.evalInPage(legacyReadyExpr),
+            `real legacy SPA boot at ${prefix}/blog/unlisted-article-999`
+          )
+
+          // Unapproved / reserved / abnormal routes stay inside legacy SPA (zero SSR redirect)
+          for (const stayLegacy of ['/blog/hospital-projects-register', '/blog-detail?id=305&id=306']) {
+            await browser.evalInPage(`(() => { void document.querySelector('#app').__vue_app__.config.globalProperties.$router.push(${JSON.stringify(stayLegacy)}); return true })()`)
+            await browser.waitOrThrow(
+              () => browser.evalInPage(`!document.querySelector('#__nuxt') && (location.pathname + location.search) === ${JSON.stringify(prefix + stayLegacy)}`),
+              `stay in real legacy SPA for ${prefix}${stayLegacy}`
+            )
+          }
+
+          // Approved dynamic article slug from real legacy SPA -> hands off via permission.ts to Nuxt Blog SSR!
+          await browser.evalInPage(`(() => { void document.querySelector('#app').__vue_app__.config.globalProperties.$router.push('/blog/ultrasound-buying-guide'); return true })()`)
+          await browser.waitOrThrow(
+            () => browser.evalInPage(`!!document.querySelector('#__nuxt') && !!document.querySelector('[data-testid="blog-detail"]') && location.pathname === ${JSON.stringify(prefix + '/blog/ultrasound-buying-guide')}`),
+            `real legacy CSR -> Nuxt SSR handoff for ${prefix}/blog/ultrasound-buying-guide`
+          )
+
+          // Fixed /blog from real legacy SPA -> hands off cleanly to Nuxt Blog SSR!
+          await browser.send('Page.navigate', { url: `http://${host}${prefix}/blog/hospital-projects-register` })
+          await browser.waitOrThrow(
+            () => browser.evalInPage(legacyReadyExpr),
+            `real legacy SPA boot at ${prefix}/blog/hospital-projects-register`
+          )
+          await browser.evalInPage(`(() => { void document.querySelector('#app').__vue_app__.config.globalProperties.$router.push('/blog'); return true })()`)
+          await browser.waitOrThrow(
+            () => browser.evalInPage(`!!document.querySelector('#__nuxt') && !!document.querySelector('[data-testid="blog-list"]') && location.pathname === ${JSON.stringify(prefix + '/blog')}`),
+            `real legacy CSR -> Nuxt SSR handoff for ${prefix}/blog`
+          )
+
+          // Fixed /blog-detail?id=305 from real legacy SPA -> hands off cleanly to Nuxt Blog SSR!
+          await browser.send('Page.navigate', { url: `http://${host}${prefix}/blog/hospital-projects-register` })
+          await browser.waitOrThrow(
+            () => browser.evalInPage(legacyReadyExpr),
+            `real legacy SPA boot for detail handoff at ${prefix}/blog/hospital-projects-register`
+          )
+          await browser.evalInPage(`(() => { void document.querySelector('#app').__vue_app__.config.globalProperties.$router.push('/blog-detail?id=305'); return true })()`)
+          await browser.waitOrThrow(
+            () => browser.evalInPage(`!!document.querySelector('#__nuxt') && !!document.querySelector('[data-testid="blog-detail"]') && (location.pathname + location.search) === ${JSON.stringify(prefix + '/blog-detail?id=305')}`),
+            `real legacy CSR -> Nuxt SSR handoff for ${prefix}/blog-detail?id=305`
+          )
+        }
+      }
     } finally {
       await browser.close()
     }
   })
+
+  // Rollback zero-loop verification with real legacy dual builds in Chrome
+  if (usingRealLegacy) {
+    const legacyReadyExpr = `(() => {
+      const r = document.querySelector('#app')?.__vue_app__?.config?.globalProperties?.$router;
+      return !!document.querySelector('#app') && !document.querySelector('#__nuxt') && Boolean(r?.currentRoute?.value?.matched?.length);
+    })()`
+    await withHostProxy(rbPort, async () => {
+      const browser = await launchBrowserSession(chrome)
+      try {
+        for (const prefix of ['', '/mx']) {
+          await browser.send('Page.navigate', { url: `http://${host}${prefix}/blog` })
+          await browser.waitOrThrow(
+            () => browser.evalInPage(legacyReadyExpr),
+            `rollback real legacy SPA at ${prefix}/blog`
+          )
+          await browser.evalInPage(`(() => { void document.querySelector('#app').__vue_app__.config.globalProperties.$router.push('/blog/ultrasound-buying-guide'); return true })()`)
+          await browser.waitOrThrow(
+            () => browser.evalInPage(`!document.querySelector('#__nuxt') && location.pathname === ${JSON.stringify(prefix + '/blog/ultrasound-buying-guide')}`),
+            `rollback stays in real legacy SPA without redirect loop at ${prefix}/blog/ultrasound-buying-guide`
+          )
+        }
+      } finally {
+        await browser.close()
+      }
+    })
+  }
 })
