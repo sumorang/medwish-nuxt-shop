@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { classifyHybridRequest, hybridPaths } from '../config/hybrid-routing.mjs'
 import { parseCatalogCategoryPaths } from '../config/catalog-routing.mjs'
@@ -17,6 +18,35 @@ import { buildExpectedHead } from './helpers/head-fixtures.mjs'
 const categoryPaths = ['/medical-imaging','/medical-imaging/ultrasound-system','/absent-category']
 const options = {catalogEnabled:true,catalogCategoryPaths:categoryPaths}
 const host = 'www.medwish.com'
+test('HYBRID-04A local nuxt dev enables catalogue without dotenv while production remains opt-in', async () => {
+  // Load the actual Nuxt config in each environment without starting a server
+  // or reading the developer's .env file.
+  const require = createRequire(import.meta.url)
+  const nuxtRequire = createRequire(require.resolve('nuxt/package.json'))
+  const {loadNuxtConfig} = await import(pathToFileURL(nuxtRequire.resolve('@nuxt/kit')).href)
+  const keys = ['NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED','NUXT_PUBLIC_CATALOG_ENABLED']
+  const previous = keys.map(key => process.env[key])
+  const cases = [
+    {mode:'development', flags:[undefined,undefined], expected:[true,true]},
+    {mode:'production', flags:[undefined,undefined], expected:[false,false]},
+    {mode:'development', flags:['false',undefined], expected:[false,true]},
+    {mode:'development', flags:[undefined,'false'], expected:[true,false]},
+    {mode:'development', flags:['','invalid'], expected:[false,false]},
+    {mode:'production', flags:['true','true'], expected:[true,true]},
+  ]
+  function setFlags(flags){ for(const [i,key] of keys.entries()) {
+    if(flags[i]===undefined)delete process.env[key];else process.env[key]=flags[i]
+  } }
+  try {
+    for(const {mode,flags,expected} of cases){
+      setFlags(flags)
+      const config = await loadNuxtConfig({cwd:process.cwd(),envName:mode,dotenv:false,globalRc:false,overrides:{dev:mode==='development'}})
+      assert.deepEqual([config.runtimeConfig.public.hybridHandoffEnabled,config.runtimeConfig.public.catalogEnabled],expected, `${mode}: ${flags}`)
+      // Never silently approve any category URL inventory, even for local preview.
+      assert.deepEqual(parseCatalogCategoryPaths(config.runtimeConfig.public.catalogCategoryPaths),[])
+    }
+  } finally {setFlags(previous)}
+})
 test('HYBRID-04A exact opt-in ownership, image search continuity and rollback', () => {
   const classify=(target,opts={})=>classifyHybridRequest({host,target,...options,...opts})
   const manifest=createHandoffManifest(hybridPaths(options),true)

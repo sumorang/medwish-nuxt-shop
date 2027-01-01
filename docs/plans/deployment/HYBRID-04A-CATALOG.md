@@ -8,6 +8,8 @@ This batch adds publicly readable keyword search results, catalogue lists, CE/FD
 
 Both sides are **opt-in**. With defaults off, HYBRID-03 ownership is unchanged. For an isolated lab:
 
+Local development convenience: `pnpm dev` enables both Nuxt catalogue/handoff flags by default, unless explicitly overridden. This applies only to the development configuration; it does not enable the production build, the hybrid gateway or any unreviewed slug inventory. Direct local Nitro has no legacy CSR upstream; full handoff verification still requires the hybrid gateway.
+
 - set Nitro runtime `NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED=true`, `NUXT_PUBLIC_CATALOG_ENABLED=true`, `NUXT_PUBLIC_CATALOG_CATEGORY_PATHS` to the reviewed JSON array;
 - Node gateway config: `handoffEnabled: true, catalogEnabled: true, catalogCategoryPaths: [...] `;
 - Nginx lab renderer: `HYBRID_CATALOG_CATEGORY_PATHS` same JSON array and `node scripts/render-hybrid-nginx.mjs --handoff --catalog`. Never deploy this lab config directly; real Nginx is still unverified.

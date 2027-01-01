@@ -43,6 +43,17 @@ if (!/^https?:\/\//.test(javaApiOrigin)) {
 export default defineNuxtConfig({
   compatibilityDate: '2025-01-01',
 
+  // `nuxt dev` is a local preview of the migrated catalogue. Keep the base
+  // production defaults opt-in; explicit environment overrides still win.
+  $development: {
+    runtimeConfig: {
+      public: {
+        hybridHandoffEnabled: (process.env.NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED ?? 'true') === 'true',
+        catalogEnabled: (process.env.NUXT_PUBLIC_CATALOG_ENABLED ?? 'true') === 'true',
+      }
+    }
+  },
+
   // 真正的 SSR
   ssr: true,
 

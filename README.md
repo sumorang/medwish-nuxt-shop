@@ -123,6 +123,8 @@ pnpm typecheck
 pnpm start          # 默认端口 3000，可用 PORT=3200 pnpm start 指定
 ```
 
+`pnpm dev` 默认开启商品列表 SSR，本地直接访问 `/product`、`/ce-product`、`/fda-product` 及对应 `/mx/` 路径即可查看，无需额外配置 `.env`。需要核对未启用状态时，可以显式设置 `NUXT_PUBLIC_CATALOG_ENABLED=false` 或 `NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED=false` 并重启。生产构建和启动的默认开关仍关闭，商品分类 slug 清单仍须显式审核配置；完整新旧站交接须使用混合网关，非单独 Nuxt 开发服务。
+
 ---
 
 ## Linux 生产部署
