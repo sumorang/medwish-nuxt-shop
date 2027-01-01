@@ -19,6 +19,7 @@
 | HYBRID-02 SSR/CSR 混合路由与本地网关 | [HYBRID-02-LOCAL-GATEWAY.md](./docs/plans/deployment/HYBRID-02-LOCAL-GATEWAY.md) |
 | HYBRID-03 双向交接 | [HYBRID-03-HANDOFF.md](./docs/plans/deployment/HYBRID-03-HANDOFF.md) |
 | HYBRID-04A 商品列表 SSR | [HYBRID-04A-CATALOG.md](./docs/plans/deployment/HYBRID-04A-CATALOG.md) |
+| HYBRID-04B 商品详情 SSR | [HYBRID-04B-PRODUCT-DETAIL.md](./docs/plans/deployment/HYBRID-04B-PRODUCT-DETAIL.md) |
 | M3.4 后续批次准入 / 风险 / TBD-01~11 | [M3.4-BUSINESS-MIGRATION-PLAN.md](./docs/plans/business-migration/M3.4-BUSINESS-MIGRATION-PLAN.md) §1.5 §6 §7.2 §7.3 §8 |
 
 ---
@@ -48,7 +49,8 @@
 | 7 | [M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md](./docs/plans/deployment/M3.3.2-DEPLOYMENT-RUNTIME-ACCEPTANCE-PLAN.md) | Linux `.output` 自包含部署、systemd、Nginx 与 Stage A/B/C 总体验收方案 | **执行计划 / 部署边界依据**（按阶段核对部署要求） | M3.3.2 | **必须引用**：部署、Nginx 与 Stage C 边界依据（仓库无独立 Stage C Cutover 文件） |
 | 38 | [HYBRID-02-LOCAL-GATEWAY.md](./docs/plans/deployment/HYBRID-02-LOCAL-GATEWAY.md) | 混合路由归属、本地网关、Nginx 样板、回滚、独立测试和真实部署边界 | **当前技术合同**（本地已签收，真实 Nginx 待验证，非生产配置） | HYBRID-02 | **必须引用**：混合分流与后续交接前核对 |
 | 39 | [HYBRID-03-HANDOFF.md](./docs/plans/deployment/HYBRID-03-HANDOFF.md) | 双向交接、旧站隔离补丁、登录态、Service Worker 与回滚 | **已签收合同**（预发布门禁仍在） | HYBRID-03 | **必须引用**：交接验收与预发布 |
-| 40 | [HYBRID-04A-CATALOG.md](./docs/plans/deployment/HYBRID-04A-CATALOG.md) | 商品列表、文字搜索、分类归属、开关与验收边界 | 当前开发合同、待独立验收 | HYBRID-04A | 本地实验，未启用生产 |
+| 40 | [HYBRID-04A-CATALOG.md](./docs/plans/deployment/HYBRID-04A-CATALOG.md) | 商品列表、文字搜索、分类归属、开关与验收边界 | 本地验收已签收、预发布待验证 | HYBRID-04A | 必须引用；默认仍关闭 |
+| 41 | [HYBRID-04B-PRODUCT-DETAIL.md](./docs/plans/deployment/HYBRID-04B-PRODUCT-DETAIL.md) | 商品详情公开读取、SEO、精准路由归属及保留交易交接 | 当前开发边界；尚无实现候选 | HYBRID-04B | 必须引用，未启用生产 |
 
 ### 1.4 `docs/plans/` · B1 公开布局与 11 页计划
 
