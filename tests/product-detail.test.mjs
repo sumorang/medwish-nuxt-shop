@@ -31,6 +31,7 @@ import { assertHeadContract, normalizeBrowserSnapshot } from './helpers/head-con
 import { buildExpectedHead } from './helpers/head-fixtures.mjs'
 
 const host = 'www.medwish.com'
+const mxHost = 'mx.medwish.test'
 const pc = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36'
 const h5 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
 const categoryPaths = ['/medical-imaging', '/medical-imaging/ultrasound-system']
@@ -199,13 +200,14 @@ function evalNginxMap(maps, varName, vars) {
   return expand(def.defaultVal)
 }
 
-function evaluateRenderedNginxRequest(maps, target) {
+function evaluateRenderedNginxRequest(maps, target, { httpHost = host, method = 'GET' } = {}) {
   const qIndex = target.indexOf('?')
   const rawPath = qIndex < 0 ? target : target.slice(0, qIndex)
   const args = qIndex < 0 ? '' : target.slice(qIndex + 1)
   let uri
   try { uri = decodeURIComponent(rawPath) } catch { return { status: 400 } }
-  const vars = { request_uri: target, uri, args }
+  const vars = { http_host: httpHost, request_method: method, request_uri: target, uri, args }
+  vars.hybrid_host_site = evalNginxMap(maps, 'hybrid_host_site', vars)
   vars.hybrid_raw_owner = evalNginxMap(maps, 'hybrid_raw_owner', vars)
   vars.hybrid_normal_owner = evalNginxMap(maps, 'hybrid_normal_owner', vars)
   vars.hybrid_unsafe = evalNginxMap(maps, 'hybrid_unsafe', vars)
@@ -221,17 +223,26 @@ function evaluateRenderedNginxRequest(maps, target) {
     vars.hybrid_product_owner = evalNginxMap(maps, 'hybrid_product_owner', vars)
   }
   vars.hybrid_owner = evalNginxMap(maps, 'hybrid_owner', vars)
+  vars.hybrid_preserved = evalNginxMap(maps, 'hybrid_preserved', vars)
+  vars.hybrid_read_method = evalNginxMap(maps, 'hybrid_read_method', vars)
+  vars.hybrid_forbidden_method = evalNginxMap(maps, 'hybrid_forbidden_method', vars)
+  vars.hybrid_mx_unsupported = evalNginxMap(maps, 'hybrid_mx_unsupported', vars)
+  if (vars.hybrid_host_site === 'reject') return { status: 421 }
   if (vars.hybrid_unsafe === '1') return { status: 400 }
   if (vars.hybrid_raw_owner !== vars.hybrid_normal_owner) return { status: 400 }
   if (vars.hybrid_product_encoded_path === '1') return { status: 400 }
+  if (vars.hybrid_forbidden_method === '1') return { status: 405 }
+  if (vars.hybrid_mx_unsupported === '1') return { status: 503 }
   if (vars.hybrid_owner === 'missing') return { status: 404 }
   if (vars.hybrid_owner === 'reserved') return { status: 503 }
+  if (vars.hybrid_owner === 'redirect-mx') return { status: 308 }
   return { owner: vars.hybrid_owner }
 }
 
 test('HYBRID-04B-R1 Node gateway and rendered Nginx maps enforce identical query and path ownership', () => {
   const slugMap = parseProductDetailSlugInventory(productSlugs, { catalogCategoryPaths: categoryPaths })
   const opts = {
+    testMxHost: true,
     handoffEnabled: true,
     catalogEnabled: true,
     catalogCategoryPaths: categoryPaths,
@@ -239,8 +250,23 @@ test('HYBRID-04B-R1 Node gateway and rendered Nginx maps enforce identical query
     productDetailSlugPaths: productSlugs,
     productDetailSlugMap: slugMap
   }
-  const normalMaps = parseNginxMaps(renderHybridNginx(opts))
-  const rollbackMaps = parseNginxMaps(renderHybridNginx({ ...opts, ssrEnabled: false }))
+  const normalConf = renderHybridNginx(opts)
+  const rollbackConf = renderHybridNginx({ ...opts, ssrEnabled: false })
+  const disabledConf = renderHybridNginx({ ...opts, productDetailEnabled: false })
+
+  const manifestLoc = normalConf.split('location = /__hybrid/manifest {')[1]?.split('\n        }')[0] || ''
+  assert.match(manifestLoc, /if \(\$hybrid_host_site = mx\)/, 'manifest must keep MX independent host disabled')
+  const activeProductSlugLoc = normalConf.split('location = /__hybrid/product-slug {')[1]?.split('\n        }')[0] || ''
+  assert.doesNotMatch(activeProductSlugLoc, /\$hybrid_host_site = mx/, 'active /__hybrid/product-slug must allow MX independent host')
+  assert.match(activeProductSlugLoc, /proxy_pass http:\/\/nuxt\$request_uri;/, 'active /__hybrid/product-slug must proxy to Nuxt')
+  const rollbackProductSlugLoc = rollbackConf.split('location = /__hybrid/product-slug {')[1]?.split('\n        }')[0] || ''
+  assert.match(rollbackProductSlugLoc, /return 200 '\{"approved":false\}';/, 'rollback Nginx must fail closed on /__hybrid/product-slug')
+  assert.doesNotMatch(rollbackProductSlugLoc, /proxy_pass/, 'rollback Nginx must not proxy /__hybrid/product-slug')
+  assert.doesNotMatch(disabledConf, /location = \/__hybrid\/product-slug/, 'disabled product detail must not emit /__hybrid/product-slug location')
+
+  const normalMaps = parseNginxMaps(normalConf)
+  const rollbackMaps = parseNginxMaps(rollbackConf)
+  const disabledMaps = parseNginxMaps(disabledConf)
 
   const cases = [
     // Normal params -> nuxt-page
@@ -323,6 +349,42 @@ test('HYBRID-04B-R1 Node gateway and rendered Nginx maps enforce identical query
         assert.equal(rbNginx.owner, legacyOwner, `Rollback Nginx mismatch for ${target}`)
       }
     }
+  }
+
+  // HYBRID-05-R2: /__hybrid/product-slug parity across Main, MX subpath query, MX independent host,
+  // illegal URLs, rollback, and productDetailEnabled=false negative cases in both Node and Nginx.
+  for (const [reqHost, target] of [
+    [host, '/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71'],
+    [host, '/__hybrid/product-slug?path=/mx/medical-imaging/ultrasound-system/probe-71'],
+    [mxHost, '/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71'],
+    [mxHost, '/__hybrid/product-slug?path=/mx/medical-imaging/ultrasound-system/probe-71']
+  ]) {
+    const nodeOn = classifyHybridRequest({ host: reqHost, target, ...opts })
+    const nginxOn = evaluateRenderedNginxRequest(normalMaps, target, { httpHost: reqHost })
+    assert.equal(nodeOn.owner, 'nuxt-hybrid-check', `Node enabled ${reqHost}${target}`)
+    assert.equal(nginxOn.owner, 'nuxt-hybrid-check', `Nginx enabled ${reqHost}${target}`)
+
+    const nodeOff = classifyHybridRequest({ host: reqHost, target, ...opts, productDetailEnabled: false })
+    const nginxOff = evaluateRenderedNginxRequest(disabledMaps, target, { httpHost: reqHost })
+    const expectedOff = reqHost === mxHost ? '503' : 'legacy-main-page'
+    assert.equal(nodeOff.status ? String(nodeOff.status) : nodeOff.owner, expectedOff, `Node disabled ${reqHost}${target}`)
+    assert.equal(nginxOff.status ? String(nginxOff.status) : nginxOff.owner, expectedOff, `Nginx disabled ${reqHost}${target}`)
+
+    const nodePost = classifyHybridRequest({ host: reqHost, target, method: 'POST', ...opts })
+    const nginxPost = evaluateRenderedNginxRequest(normalMaps, target, { httpHost: reqHost, method: 'POST' })
+    assert.equal(nodePost.status, 405, `Node POST ${reqHost}${target}`)
+    assert.equal(nginxPost.status, 405, `Nginx POST ${reqHost}${target}`)
+  }
+  for (const reqHost of [host, mxHost]) {
+    const encodedCheck = '/__hybrid/%70roduct-slug?path=/medical-imaging/ultrasound-system/probe-71'
+    assert.equal(classifyHybridRequest({ host: reqHost, target: encodedCheck, ...opts }).status, 400)
+    assert.equal(evaluateRenderedNginxRequest(normalMaps, encodedCheck, { httpHost: reqHost }).status, 400)
+  }
+  assert.equal(classifyHybridRequest({ host: 'evil.example', target: '/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71', ...opts }).status, 421)
+  assert.equal(evaluateRenderedNginxRequest(normalMaps, '/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71', { httpHost: 'evil.example' }).status, 421)
+  for (const mxLegacy of ['/cart', '/mx', '/product-detail?id=71&legacyAction=quote', '/medical-imaging/ultrasound-system/unlisted-999']) {
+    assert.equal(classifyHybridRequest({ host: mxHost, target: mxLegacy, ...opts }).status, 503, `Node MX legacy ${mxLegacy}`)
+    assert.equal(evaluateRenderedNginxRequest(normalMaps, mxLegacy, { httpHost: mxHost }).status, 503, `Nginx MX legacy ${mxLegacy}`)
   }
 
   assert.equal(extractRawProductId('/product-detail?id=71&utm_campaign=spring%20sale'), '71')
@@ -961,11 +1023,18 @@ test('HYBRID-04B production Nitro six-cell SSR, file-based slug inventory, XSS, 
 })
 
 test('HYBRID-04B production defaults keep /product-detail and product slugs returning 404 on direct Nitro', async (t) => {
-  const server = await startNitroServer()
+  const server = await startNitroServer({ NUXT_MX_HOSTS: 'mx.medwish.test' })
   t.after(() => server.stop())
   for (const p of ['/product-detail?id=71', '/mx/product-detail?id=71', '/medical-imaging/ultrasound-system/probe-71']) {
     const r = await httpRequest(server.port, p, { Host: host })
     assert.equal(r.status, 404, p)
+  }
+  for (const reqHost of [host, mxHost]) {
+    for (const checkPath of ['/__hybrid/product-slug?path=/product-detail?id=71', '/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71']) {
+      const r = await httpRequest(server.port, checkPath, { Host: reqHost })
+      assert.equal(r.status, 200, `${reqHost}${checkPath}`)
+      assert.deepEqual(JSON.parse(r.body), { approved: false }, `${reqHost}${checkPath} must fail closed when product detail SSR is off`)
+    }
   }
 })
 
@@ -986,8 +1055,12 @@ test('HYBRID-04B live gateway handoff (zero loop) + real Chrome hydration, tabs,
 
   let nitro
   let gateway
+  let rollbackGateway
+  let disabledPdpGateway
   t.after(async () => {
     if (gateway?.listening) await new Promise(r => { gateway.close(r); gateway.closeAllConnections() })
+    if (rollbackGateway?.listening) await new Promise(r => { rollbackGateway.close(r); rollbackGateway.closeAllConnections() })
+    if (disabledPdpGateway?.listening) await new Promise(r => { disabledPdpGateway.close(r); disabledPdpGateway.closeAllConnections() })
     await nitro?.stop()
     await mock.stop()
     await rm(baseDir, { recursive: true, force: true })
@@ -1006,6 +1079,7 @@ test('HYBRID-04B live gateway handoff (zero loop) + real Chrome hydration, tabs,
     ...distDirs,
     nuxtOrigin: `http://127.0.0.1:${nitro.port}`,
     devApiOrigin: `http://127.0.0.1:${mock.port}`,
+    testMxHost: true,
     handoffEnabled: true,
     catalogEnabled: true,
     catalogCategoryPaths: categoryPaths,
@@ -1015,6 +1089,36 @@ test('HYBRID-04B live gateway handoff (zero loop) + real Chrome hydration, tabs,
   gateway.listen(0, '127.0.0.1')
   await once(gateway, 'listening')
   const gwPort = gateway.address().port
+
+  rollbackGateway = await createHybridGateway({
+    ...distDirs,
+    nuxtOrigin: `http://127.0.0.1:${nitro.port}`,
+    devApiOrigin: `http://127.0.0.1:${mock.port}`,
+    testMxHost: true,
+    ssrEnabled: false,
+    handoffEnabled: true,
+    catalogEnabled: true,
+    catalogCategoryPaths: categoryPaths,
+    productDetailEnabled: true,
+    productDetailSlugFile: slugFile
+  })
+  rollbackGateway.listen(0, '127.0.0.1')
+  await once(rollbackGateway, 'listening')
+  const rbPort = rollbackGateway.address().port
+
+  disabledPdpGateway = await createHybridGateway({
+    ...distDirs,
+    nuxtOrigin: `http://127.0.0.1:${nitro.port}`,
+    devApiOrigin: `http://127.0.0.1:${mock.port}`,
+    testMxHost: true,
+    handoffEnabled: true,
+    catalogEnabled: true,
+    catalogCategoryPaths: categoryPaths,
+    productDetailEnabled: false
+  })
+  disabledPdpGateway.listen(0, '127.0.0.1')
+  await once(disabledPdpGateway, 'listening')
+  const offPort = disabledPdpGateway.address().port
 
   // Gateway routes public product detail to Nuxt and transaction markers straight to legacy CSR
   const ssrDoc = await httpRequest(gwPort, '/medical-imaging/ultrasound-system/probe-71', { Host: host, 'User-Agent': pc })
@@ -1045,6 +1149,43 @@ test('HYBRID-04B live gateway handoff (zero loop) + real Chrome hydration, tabs,
       assert.match(r.body, expectedMarker)
     }
   }
+
+  // HYBRID-05-R2: /__hybrid/product-slug works on Main, MX subpath query, AND MX independent host,
+  // while MX independent host keeps manifest disabled (no legacy CSR handoff), rejects illegal/legacy routes,
+  // and fails closed on rollback or feature-off.
+  for (const [reqHost, checkTarget, expectedJson] of [
+    [host, '/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71', { approved: true, idHint: '71' }],
+    [host, '/__hybrid/product-slug?path=/mx/medical-imaging/ultrasound-system/probe-71', { approved: true, idHint: '71' }],
+    [mxHost, '/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71', { approved: true, idHint: '71' }],
+    [mxHost, '/__hybrid/product-slug?path=/mx/medical-imaging/ultrasound-system/probe-71', { approved: true, idHint: '71' }],
+    [mxHost, '/__hybrid/product-slug?path=/product-detail?id=71', { approved: true }],
+    [mxHost, '/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/unlisted-sku', { approved: false }],
+    [mxHost, '/__hybrid/product-slug?path=/product-detail?id=71%26legacyAction=quote', { approved: false }],
+    [mxHost, '/__hybrid/product-slug?path=/product-detail?id=71%26id=72', { approved: false }]
+  ]) {
+    const r = await httpRequest(gwPort, checkTarget, { Host: reqHost })
+    assert.equal(r.status, 200, `${reqHost}${checkTarget}`)
+    assert.equal(r.headers['x-hybrid-owner'], 'nuxt-hybrid-check', `${reqHost}${checkTarget}`)
+    assert.deepEqual(JSON.parse(r.body), expectedJson, `${reqHost}${checkTarget}`)
+  }
+  assert.equal(JSON.parse((await httpRequest(gwPort, '/__hybrid/manifest', { Host: host })).body).enabled, true)
+  assert.equal(JSON.parse((await httpRequest(gwPort, '/__hybrid/manifest', { Host: mxHost })).body).enabled, false)
+  assert.equal((await httpRequest(gwPort, '/__hybrid/%70roduct-slug?path=/medical-imaging/ultrasound-system/probe-71', { Host: mxHost })).status, 400)
+  assert.equal((await httpRequest(gwPort, '/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71', { Host: mxHost }, 'POST')).status, 405)
+  assert.equal((await httpRequest(gwPort, '/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71', { Host: 'evil.example' })).status, 421)
+  for (const mxBlocked of ['/cart', '/mx', '/product-detail?id=71&legacyAction=quote', '/medical-imaging/ultrasound-system/unlisted-sku']) {
+    assert.equal((await httpRequest(gwPort, mxBlocked, { Host: mxHost })).status, 503, `MX independent host blocks ${mxBlocked}`)
+  }
+
+  for (const reqHost of [host, mxHost]) {
+    assert.equal(JSON.parse((await httpRequest(rbPort, '/__hybrid/manifest', { Host: reqHost })).body).enabled, false)
+    assert.deepEqual(JSON.parse((await httpRequest(rbPort, '/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71', { Host: reqHost })).body), { approved: false })
+  }
+  assert.equal((await httpRequest(rbPort, '/medical-imaging/ultrasound-system/probe-71', { Host: mxHost })).status, 503)
+
+  const offMainCheck = await httpRequest(offPort, '/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71', { Host: host })
+  assert.equal(offMainCheck.headers['x-hybrid-owner'], 'legacy-main-page')
+  assert.equal((await httpRequest(offPort, '/__hybrid/product-slug?path=/medical-imaging/ultrasound-system/probe-71', { Host: mxHost })).status, 503)
 
   // Real Chrome browser checks through the live hybrid gateway: hydration, recommendations,
   // tab switching, SPA 404 Head cleanup, and MX client exchange-rate JSON-LD Offer sync
@@ -1094,6 +1235,19 @@ test('HYBRID-04B live gateway handoff (zero loop) + real Chrome hydration, tabs,
         })()`),
         'MX client exchange-rate JSON-LD Offer synchronization'
       )
+      // MX independent host SPA transition to dynamic product slug via /__hybrid/product-slug
+      await browser.navigate(`http://${mxHost}/product-detail?id=71`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`document.querySelector('#__nuxt')?.__vue_app__?.$nuxt?.isHydrating === false && !!document.querySelector('[data-testid="product-detail"]')`),
+        'MX independent host product detail hydration'
+      )
+      const mxPdpBaseline = await captureSpaBaseline(browser, proxy)
+      await browser.evalInPage(`(() => { void document.querySelector('#__nuxt').__vue_app__.$nuxt.$router.push('/medical-imaging/ultrasound-system/probe-71'); return true })()`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`location.host === ${JSON.stringify(mxHost)} && location.pathname === '/medical-imaging/ultrasound-system/probe-71' && !!document.querySelector('[data-testid="product-detail"]') && !document.querySelector('[data-testid="error-site-context"]')`),
+        'MX independent host SPA transition to dynamic product slug'
+      )
+      await assertSameDocumentSpa(browser, proxy, mxPdpBaseline, 'mx-host:/medical-imaging/ultrasound-system/probe-71')
     } finally {
       await browser.close()
     }

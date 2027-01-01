@@ -33,6 +33,7 @@ import { assertHeadContract, normalizeBrowserSnapshot } from './helpers/head-con
 import { buildExpectedHead } from './helpers/head-fixtures.mjs'
 
 const host = 'www.medwish.com'
+const mxHost = 'mx.medwish.test'
 const pc = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36'
 const h5 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
 const categoryPaths = ['/medical-imaging', '/medical-imaging/ultrasound-system']
@@ -129,13 +130,14 @@ function evalNginxMap(maps, varName, vars) {
   return expand(def.defaultVal)
 }
 
-function evaluateRenderedNginxRequest(maps, target) {
+function evaluateRenderedNginxRequest(maps, target, { httpHost = host, method = 'GET' } = {}) {
   const qIndex = target.indexOf('?')
   const rawPath = qIndex < 0 ? target : target.slice(0, qIndex)
   const args = qIndex < 0 ? '' : target.slice(qIndex + 1)
   let uri
   try { uri = decodeURIComponent(rawPath) } catch { return { status: 400 } }
-  const vars = { request_uri: target, uri, args }
+  const vars = { http_host: httpHost, request_method: method, request_uri: target, uri, args }
+  vars.hybrid_host_site = evalNginxMap(maps, 'hybrid_host_site', vars)
   vars.hybrid_raw_owner = evalNginxMap(maps, 'hybrid_raw_owner', vars)
   vars.hybrid_normal_owner = evalNginxMap(maps, 'hybrid_normal_owner', vars)
   vars.hybrid_unsafe = evalNginxMap(maps, 'hybrid_unsafe', vars)
@@ -159,11 +161,19 @@ function evaluateRenderedNginxRequest(maps, target) {
     vars.hybrid_blog_owner = evalNginxMap(maps, 'hybrid_blog_owner', vars)
   }
   vars.hybrid_owner = evalNginxMap(maps, 'hybrid_owner', vars)
+  vars.hybrid_preserved = evalNginxMap(maps, 'hybrid_preserved', vars)
+  vars.hybrid_read_method = evalNginxMap(maps, 'hybrid_read_method', vars)
+  vars.hybrid_forbidden_method = evalNginxMap(maps, 'hybrid_forbidden_method', vars)
+  vars.hybrid_mx_unsupported = evalNginxMap(maps, 'hybrid_mx_unsupported', vars)
+  if (vars.hybrid_host_site === 'reject') return { status: 421 }
   if (vars.hybrid_unsafe === '1') return { status: 400 }
   if (vars.hybrid_raw_owner !== vars.hybrid_normal_owner) return { status: 400 }
   if (vars.hybrid_product_encoded_path === '1' || vars.hybrid_blog_encoded_path === '1') return { status: 400 }
+  if (vars.hybrid_forbidden_method === '1') return { status: 405 }
+  if (vars.hybrid_mx_unsupported === '1') return { status: 503 }
   if (vars.hybrid_owner === 'missing') return { status: 404 }
   if (vars.hybrid_owner === 'reserved') return { status: 503 }
+  if (vars.hybrid_owner === 'redirect-mx') return { status: 308 }
   return { owner: vars.hybrid_owner }
 }
 
@@ -200,6 +210,7 @@ test('HYBRID-05 scalable slug inventory, reserved hospital-projects exclusion, a
   assert.throws(() => renderHybridNginx({ blogEnabled: true }), /requires handoff/)
 
   const opts = {
+    testMxHost: true,
     handoffEnabled: true,
     catalogEnabled: true,
     catalogCategoryPaths: categoryPaths,
@@ -215,13 +226,23 @@ test('HYBRID-05 scalable slug inventory, reserved hospital-projects exclusion, a
   assert.match(nginxConf, /location = \/__hybrid\/blog-slug/)
   assert.match(nginxConf, /proxy_pass http:\/\/nuxt\$request_uri;/)
 
+  const manifestLoc = nginxConf.split('location = /__hybrid/manifest {')[1]?.split('\n        }')[0] || ''
+  assert.match(manifestLoc, /if \(\$hybrid_host_site = mx\)/, 'manifest must still disable legacy CSR handoff on MX independent host')
+  const activeBlogSlugLoc = nginxConf.split('location = /__hybrid/blog-slug {')[1]?.split('\n        }')[0] || ''
+  assert.doesNotMatch(activeBlogSlugLoc, /\$hybrid_host_site = mx/, 'active /__hybrid/blog-slug must allow MX independent host')
+  assert.match(activeBlogSlugLoc, /proxy_pass http:\/\/nuxt\$request_uri;/, 'active /__hybrid/blog-slug must proxy to Nuxt')
+
   const rollbackNginxConf = renderHybridNginx({ ...opts, ssrEnabled: false })
   const blogSlugLoc = rollbackNginxConf.split('location = /__hybrid/blog-slug {')[1]?.split('\n        }')[0] || ''
   assert.match(blogSlugLoc, /return 200 '\{"approved":false\}';/, 'rollback Nginx must fail closed on /__hybrid/blog-slug')
   assert.doesNotMatch(blogSlugLoc, /proxy_pass/, 'rollback Nginx must not forward /__hybrid/blog-slug to Nuxt')
 
+  const disabledBlogNginxConf = renderHybridNginx({ ...opts, blogEnabled: false })
+  assert.doesNotMatch(disabledBlogNginxConf, /location = \/__hybrid\/blog-slug/, 'disabled blog must not expose /__hybrid/blog-slug location')
+
   const normalMaps = parseNginxMaps(nginxConf)
   const rollbackMaps = parseNginxMaps(rollbackNginxConf)
+  const disabledBlogMaps = parseNginxMaps(disabledBlogNginxConf)
 
   const cases = [
     // Normal list / detail / approved slug routes -> nuxt-page
@@ -301,7 +322,46 @@ test('HYBRID-05 scalable slug inventory, reserved hospital-projects exclusion, a
     }
   }
 
-  assert.equal(classifyHybridRequest({ host, target: '/__hybrid/blog-slug?path=/blog/medical-news', ...opts }).owner, 'nuxt-hybrid-check')
+  // HYBRID-05-R2: /__hybrid/blog-slug parity across Main, MX subpath query, MX independent host,
+  // illegal URLs, rollback, and blogEnabled=false negative cases in both Node and rendered Nginx.
+  for (const [reqHost, target] of [
+    [host, '/__hybrid/blog-slug?path=/blog/medical-news'],
+    [host, '/__hybrid/blog-slug?path=/mx/blog/medical-news'],
+    [mxHost, '/__hybrid/blog-slug?path=/blog/medical-news'],
+    [mxHost, '/__hybrid/blog-slug?path=/mx/blog/medical-news']
+  ]) {
+    const nodeOn = classifyHybridRequest({ host: reqHost, target, ...opts })
+    const nginxOn = evaluateRenderedNginxRequest(normalMaps, target, { httpHost: reqHost })
+    assert.equal(nodeOn.owner, 'nuxt-hybrid-check', `Node enabled ${reqHost}${target}`)
+    assert.equal(nginxOn.owner, 'nuxt-hybrid-check', `Nginx enabled ${reqHost}${target}`)
+
+    const nodeOff = classifyHybridRequest({ host: reqHost, target, ...opts, blogEnabled: false })
+    const nginxOff = evaluateRenderedNginxRequest(disabledBlogMaps, target, { httpHost: reqHost })
+    const expectedOff = reqHost === mxHost ? '503' : 'legacy-main-page'
+    assert.equal(nodeOff.status ? String(nodeOff.status) : nodeOff.owner, expectedOff, `Node disabled ${reqHost}${target}`)
+    assert.equal(nginxOff.status ? String(nginxOff.status) : nginxOff.owner, expectedOff, `Nginx disabled ${reqHost}${target}`)
+
+    const nodePost = classifyHybridRequest({ host: reqHost, target, method: 'POST', ...opts })
+    const nginxPost = evaluateRenderedNginxRequest(normalMaps, target, { httpHost: reqHost, method: 'POST' })
+    assert.equal(nodePost.status, 405, `Node POST ${reqHost}${target}`)
+    assert.equal(nginxPost.status, 405, `Nginx POST ${reqHost}${target}`)
+  }
+
+  for (const reqHost of [host, mxHost]) {
+    const encodedCheck = '/__hybrid/%62log-slug?path=/blog/medical-news'
+    assert.equal(classifyHybridRequest({ host: reqHost, target: encodedCheck, ...opts }).status, 400)
+    assert.equal(evaluateRenderedNginxRequest(normalMaps, encodedCheck, { httpHost: reqHost }).status, 400)
+  }
+  assert.equal(classifyHybridRequest({ host: 'evil.example', target: '/__hybrid/blog-slug?path=/blog/medical-news', ...opts }).status, 421)
+  assert.equal(evaluateRenderedNginxRequest(normalMaps, '/__hybrid/blog-slug?path=/blog/medical-news', { httpHost: 'evil.example' }).status, 421)
+
+  // MX independent host still keeps legacy / reserved / unapproved blog routes blocked (503) and manifest allowed as hybrid-manifest
+  assert.equal(classifyHybridRequest({ host: mxHost, target: '/__hybrid/manifest', ...opts }).owner, 'hybrid-manifest')
+  assert.equal(evaluateRenderedNginxRequest(normalMaps, '/__hybrid/manifest', { httpHost: mxHost }).owner, 'hybrid-manifest')
+  for (const mxLegacy of ['/cart', '/mx', '/blog/hospital-projects-register', '/blog/unlisted-article-999', '/blog-detail?id=305&id=306']) {
+    assert.equal(classifyHybridRequest({ host: mxHost, target: mxLegacy, ...opts }).status, 503, `Node MX legacy ${mxLegacy}`)
+    assert.equal(evaluateRenderedNginxRequest(normalMaps, mxLegacy, { httpHost: mxHost }).status, 503, `Nginx MX legacy ${mxLegacy}`)
+  }
   assert.equal(blogOwns('/blog/medical-news', { blogEnabled: true, slugMap }), true)
   assert.equal(blogOwns('/blog/hospital-projects-register', { blogEnabled: true, slugMap }), false)
   assert.equal(extractRawBlogId('/blog-detail?id=305&utm_source=x'), '305')
@@ -1083,11 +1143,18 @@ test('HYBRID-05 production Nitro six-cell SSR, legacy ID fallback, PC(10)/H5(20)
 })
 
 test('HYBRID-05 production defaults keep /blog, /news, /blog-detail and /blog slugs returning 404 on direct Nitro', async (t) => {
-  const server = await startNitroServer()
+  const server = await startNitroServer({ NUXT_MX_HOSTS: 'mx.medwish.test' })
   t.after(() => server.stop())
   for (const p of ['/blog', '/news', '/blog-detail?id=305', '/news-detail?id=305', '/mx/blog', '/blog/medical-news']) {
     const r = await httpRequest(server.port, p, { Host: host })
     assert.equal(r.status, 404, p)
+  }
+  for (const reqHost of [host, mxHost]) {
+    for (const checkPath of ['/__hybrid/blog-slug?path=/blog', '/__hybrid/blog-slug?path=/blog/medical-news', '/__hybrid/blog-slug?path=/mx/blog/ultrasound-buying-guide']) {
+      const r = await httpRequest(server.port, checkPath, { Host: reqHost })
+      assert.equal(r.status, 200, `${reqHost}${checkPath}`)
+      assert.deepEqual(JSON.parse(r.body), { approved: false }, `${reqHost}${checkPath} must fail closed when blog SSR is off`)
+    }
   }
 })
 
@@ -1118,9 +1185,11 @@ test('HYBRID-05-R1 live gateway + Chrome PC SPA, H5 20-item scroll append/pull-r
   let nitro
   let gateway
   let rollbackGateway
+  let disabledBlogGateway
   t.after(async () => {
     if (gateway?.listening) await new Promise(r => { gateway.close(r); gateway.closeAllConnections() })
     if (rollbackGateway?.listening) await new Promise(r => { rollbackGateway.close(r); rollbackGateway.closeAllConnections() })
+    if (disabledBlogGateway?.listening) await new Promise(r => { disabledBlogGateway.close(r); disabledBlogGateway.closeAllConnections() })
     await nitro?.stop()
     await mock.stop()
     await rm(baseDir, { recursive: true, force: true })
@@ -1137,6 +1206,7 @@ test('HYBRID-05-R1 live gateway + Chrome PC SPA, H5 20-item scroll append/pull-r
     ...distDirs,
     nuxtOrigin: `http://127.0.0.1:${nitro.port}`,
     devApiOrigin: `http://127.0.0.1:${mock.port}`,
+    testMxHost: true,
     handoffEnabled: true,
     blogEnabled: true,
     blogSlugFile: slugFile
@@ -1149,6 +1219,7 @@ test('HYBRID-05-R1 live gateway + Chrome PC SPA, H5 20-item scroll append/pull-r
     ...distDirs,
     nuxtOrigin: `http://127.0.0.1:${nitro.port}`,
     devApiOrigin: `http://127.0.0.1:${mock.port}`,
+    testMxHost: true,
     ssrEnabled: false,
     handoffEnabled: true,
     blogEnabled: true,
@@ -1157,6 +1228,18 @@ test('HYBRID-05-R1 live gateway + Chrome PC SPA, H5 20-item scroll append/pull-r
   rollbackGateway.listen(0, '127.0.0.1')
   await once(rollbackGateway, 'listening')
   const rbPort = rollbackGateway.address().port
+
+  disabledBlogGateway = await createHybridGateway({
+    ...distDirs,
+    nuxtOrigin: `http://127.0.0.1:${nitro.port}`,
+    devApiOrigin: `http://127.0.0.1:${mock.port}`,
+    testMxHost: true,
+    handoffEnabled: true,
+    blogEnabled: false
+  })
+  disabledBlogGateway.listen(0, '127.0.0.1')
+  await once(disabledBlogGateway, 'listening')
+  const offPort = disabledBlogGateway.address().port
 
   // Gateway routes approved blog URLs to Nuxt and reserved/unlisted/malformed URLs to legacy CSR
   for (const prefix of ['', '/mx']) {
@@ -1183,12 +1266,48 @@ test('HYBRID-05-R1 live gateway + Chrome PC SPA, H5 20-item scroll append/pull-r
     }
   }
 
-  // Rollback gateway fails closed on /__hybrid/manifest and /__hybrid/blog-slug
-  assert.equal(JSON.parse((await httpRequest(rbPort, '/__hybrid/manifest', { Host: host })).body).enabled, false)
-  assert.deepEqual(JSON.parse((await httpRequest(rbPort, '/__hybrid/blog-slug?path=/blog', { Host: host })).body), { approved: false })
-  assert.deepEqual(JSON.parse((await httpRequest(rbPort, '/__hybrid/blog-slug?path=/blog/medical-news', { Host: host })).body), { approved: false })
+  // HYBRID-05-R2: /__hybrid/blog-slug works on Main, MX subpath query, AND MX independent host when blog SSR is enabled,
+  // while MX independent host keeps manifest disabled (no legacy CSR handoff) and rejects legacy/illegal routes.
+  for (const [reqHost, checkTarget, expectedJson] of [
+    [host, '/__hybrid/blog-slug?path=/blog', { approved: true, kind: 'list' }],
+    [host, '/__hybrid/blog-slug?path=/blog/medical-news', { approved: true, kind: 'category', idHint: '12' }],
+    [host, '/__hybrid/blog-slug?path=/mx/blog/ultrasound-buying-guide', { approved: true, kind: 'article', idHint: '305' }],
+    [mxHost, '/__hybrid/blog-slug?path=/blog', { approved: true, kind: 'list' }],
+    [mxHost, '/__hybrid/blog-slug?path=/blog/medical-news', { approved: true, kind: 'category', idHint: '12' }],
+    [mxHost, '/__hybrid/blog-slug?path=/blog/ultrasound-buying-guide', { approved: true, kind: 'article', idHint: '305' }],
+    [mxHost, '/__hybrid/blog-slug?path=/mx/blog/ultrasound-buying-guide', { approved: true, kind: 'article', idHint: '305' }],
+    [mxHost, '/__hybrid/blog-slug?path=/blog/hospital-projects-register', { approved: false }],
+    [mxHost, '/__hybrid/blog-slug?path=/blog/unlisted-article-999', { approved: false }],
+    [mxHost, '/__hybrid/blog-slug?path=/blog-detail?id=305%26id=306', { approved: false }]
+  ]) {
+    const r = await httpRequest(gwPort, checkTarget, { Host: reqHost })
+    assert.equal(r.status, 200, `${reqHost}${checkTarget}`)
+    assert.equal(r.headers['x-hybrid-owner'], 'nuxt-hybrid-check', `${reqHost}${checkTarget}`)
+    assert.deepEqual(JSON.parse(r.body), expectedJson, `${reqHost}${checkTarget}`)
+  }
+  assert.equal(JSON.parse((await httpRequest(gwPort, '/__hybrid/manifest', { Host: host })).body).enabled, true)
+  assert.equal(JSON.parse((await httpRequest(gwPort, '/__hybrid/manifest', { Host: mxHost })).body).enabled, false)
+  assert.equal((await httpRequest(gwPort, '/__hybrid/%62log-slug?path=/blog/medical-news', { Host: mxHost })).status, 400)
+  assert.equal((await httpRequest(gwPort, '/__hybrid/blog-slug?path=/blog/medical-news', { Host: mxHost }, 'POST')).status, 405)
+  assert.equal((await httpRequest(gwPort, '/__hybrid/blog-slug?path=/blog/medical-news', { Host: 'evil.example' })).status, 421)
+  for (const mxBlocked of ['/cart', '/mx', '/blog/hospital-projects-register', '/blog/unlisted-article-999']) {
+    assert.equal((await httpRequest(gwPort, mxBlocked, { Host: mxHost })).status, 503, `MX independent host blocks ${mxBlocked}`)
+  }
+
+  // Rollback gateway fails closed on /__hybrid/manifest and /__hybrid/blog-slug across Main AND MX independent host
+  for (const reqHost of [host, mxHost]) {
+    assert.equal(JSON.parse((await httpRequest(rbPort, '/__hybrid/manifest', { Host: reqHost })).body).enabled, false)
+    assert.deepEqual(JSON.parse((await httpRequest(rbPort, '/__hybrid/blog-slug?path=/blog', { Host: reqHost })).body), { approved: false })
+    assert.deepEqual(JSON.parse((await httpRequest(rbPort, '/__hybrid/blog-slug?path=/blog/medical-news', { Host: reqHost })).body), { approved: false })
+  }
   assert.equal((await httpRequest(rbPort, '/blog', { Host: host })).headers['x-hybrid-owner'], 'legacy-main-page')
   assert.equal((await httpRequest(rbPort, '/mx/blog', { Host: host })).headers['x-hybrid-owner'], 'legacy-mx-page')
+  assert.equal((await httpRequest(rbPort, '/blog', { Host: mxHost })).status, 503)
+
+  // Feature-off gateway (blogEnabled=false) must not forward /__hybrid/blog-slug to Nuxt
+  const offMainCheck = await httpRequest(offPort, '/__hybrid/blog-slug?path=/blog/medical-news', { Host: host })
+  assert.equal(offMainCheck.headers['x-hybrid-owner'], 'legacy-main-page')
+  assert.equal((await httpRequest(offPort, '/__hybrid/blog-slug?path=/blog/medical-news', { Host: mxHost })).status, 503)
 
   // Real Chrome: PC SPA + 404 Head cleanup, AND H5 20-item scroll append / dedupe / retry / refresh / category switch
   await withHostProxy(gwPort, async (proxy) => {
@@ -1221,6 +1340,20 @@ test('HYBRID-05-R1 live gateway + Chrome PC SPA, H5 20-item scroll append/pull-r
       assertHeadContract(headSnap, buildExpectedHead({ host, path: '/non-exist-page-test', siteCode: 'main', routeKind: '404', statusCode: 404 }), 'blog-detail -> 404')
       const hasStaleBlogSchema = await browser.evalInPage(`[...document.querySelectorAll('script[type="application/ld+json"]')].some(s => s.textContent.includes('"BlogPosting"') || s.textContent.includes('"CollectionPage"'))`)
       assert.equal(hasStaleBlogSchema, false, '404 must not retain stale Blog JSON-LD')
+
+      // 1b) MX independent host SPA transition via /__hybrid/blog-slug must succeed in-app
+      await browser.navigate(`http://${mxHost}/blog/medical-news`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`document.querySelector('#__nuxt')?.__vue_app__?.$nuxt?.isHydrating === false && !!document.querySelector('[data-testid="blog-list"]')`),
+        'MX independent host blog list hydration'
+      )
+      const mxBaseline = await captureSpaBaseline(browser, proxy)
+      await browser.evalInPage(`(() => { const a = document.querySelector('[data-testid="blog-card"] a'); a?.click(); return Boolean(a) })()`)
+      await browser.waitOrThrow(
+        () => browser.evalInPage(`location.host === ${JSON.stringify(mxHost)} && location.pathname === '/mx/blog/ultrasound-buying-guide' && !!document.querySelector('[data-testid="blog-detail"]')`),
+        'MX independent host SPA transition from blog list to dynamic article slug'
+      )
+      await assertSameDocumentSpa(browser, proxy, mxBaseline, 'mx-host:/blog/ultrasound-buying-guide')
 
       // 2) H5 mobile (375x812 + mobile UA): 20/batch, duplicate-load guard, failure recovery, pull-to-refresh, category switch
       await browser.send('Emulation.setUserAgentOverride', { userAgent: h5 })

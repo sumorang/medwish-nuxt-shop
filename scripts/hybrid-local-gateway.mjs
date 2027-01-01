@@ -160,7 +160,7 @@ export async function createHybridGateway(config = {}) {
         res.setHeader('content-type', 'application/json; charset=utf-8')
         return res.end(JSON.stringify(createHandoffManifest(paths, enabled && config.handoffEnabled === true && hostSite(req.headers.host, config.testMxHost === true) !== 'mx')))
       }
-      if (d.owner === 'nuxt-hybrid-check' && (!enabled || config.handoffEnabled !== true || hostSite(req.headers.host, config.testMxHost === true) === 'mx')) {
+      if (d.owner === 'nuxt-hybrid-check' && (!enabled || config.handoffEnabled !== true)) {
         res.setHeader('content-type', 'application/json; charset=utf-8')
         return res.end('{"approved":false}')
       }

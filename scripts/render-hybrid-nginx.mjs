@@ -41,7 +41,11 @@ export function renderHybridNginx({ ports = DEFAULT_PORTS, ssrEnabled = true, te
   if (productDetailEnabled && !handoffEnabled) throw new Error('Product detail requires handoffEnabled')
   if (blogEnabled && !handoffEnabled) throw new Error('Blog requires handoffEnabled')
   const paths = hybridPaths(catalog)
-  const mapRules = hybridRules(catalog).map(r => regexLine(r.pattern, r.owner, r.ignoreCase))
+  const hybridCheckRules = [
+    ...(productDetailEnabled === true ? [{ pattern: '^/__hybrid/product-slug(?:[?]|$)', owner: 'nuxt-hybrid-check', ignoreCase: false }] : []),
+    ...(blogEnabled === true ? [{ pattern: '^/__hybrid/blog-slug(?:[?]|$)', owner: 'nuxt-hybrid-check', ignoreCase: false }] : []),
+  ]
+  const mapRules = [...hybridCheckRules, ...hybridRules(catalog)].map(r => regexLine(r.pattern, r.owner, r.ignoreCase))
   const productSlugMap = productDetailEnabled === true
     ? parseProductDetailSlugInventory(
         productDetailSlugFile ? readFileSync(productDetailSlugFile, 'utf8') : (productDetailSlugPaths ?? []),
@@ -181,7 +185,6 @@ export function renderHybridNginx({ ports = DEFAULT_PORTS, ssrEnabled = true, te
     ...(productDetailEnabled === true ? [
       '        location = /__hybrid/product-slug {',
       '            default_type application/json;',
-      '            if ($hybrid_host_site = mx) { return 200 \'{"approved":false}\'; }',
       ...(ssrEnabled && handoffEnabled
         ? ['            proxy_pass http://nuxt$request_uri;']
         : ['            return 200 \'{"approved":false}\';']),
@@ -190,7 +193,6 @@ export function renderHybridNginx({ ports = DEFAULT_PORTS, ssrEnabled = true, te
     ...(blogEnabled === true ? [
       '        location = /__hybrid/blog-slug {',
       '            default_type application/json;',
-      '            if ($hybrid_host_site = mx) { return 200 \'{"approved":false}\'; }',
       ...(ssrEnabled && handoffEnabled
         ? ['            proxy_pass http://nuxt$request_uri;']
         : ['            return 200 \'{"approved":false}\';']),
