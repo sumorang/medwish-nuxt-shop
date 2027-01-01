@@ -1,3 +1,4 @@
+import { isBlogDetailPath, isBlogListPath, isLegacyBlogRequest } from '~/config/blog-routing.mjs'
 import { catalogOwns, type CatalogRoutingOptions } from '~/config/catalog-routing.mjs'
 import { isLegacyProductDetailRequest, PRODUCT_DETAIL_FIXED_PATH } from '~/config/product-detail-routing.mjs'
 import { normalizeLogicalPath } from '~/utils/site'
@@ -137,7 +138,8 @@ export function createMigratedRouteMatcher(
   basePath: string,
   siteCode?: SiteCode,
   catalog: CatalogRoutingOptions = {},
-  productDetailEnabled = false
+  productDetailEnabled = false,
+  blogEnabled = false
 ) {
   const isMx = siteCode === 'mx' || basePath === '/mx'
   return (fullPath: string): boolean => {
@@ -159,6 +161,13 @@ export function createMigratedRouteMatcher(
       productDetailEnabled === true
       && logical === PRODUCT_DETAIL_FIXED_PATH
       && !isLegacyProductDetailRequest(logicalWithSuffix)
+    ) {
+      return true
+    }
+    if (
+      blogEnabled === true
+      && (isBlogListPath(logical) || isBlogDetailPath(logical))
+      && !isLegacyBlogRequest(logicalWithSuffix)
     ) {
       return true
     }

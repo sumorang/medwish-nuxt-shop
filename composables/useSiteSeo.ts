@@ -1,7 +1,9 @@
 import { computed } from 'vue'
 import { useHead, useRoute, useRuntimeConfig, useSeoMeta, useState } from '#app'
+import type { BlogPageSeo } from '~/types/blog'
 import type { CatalogPageSeo } from '~/types/catalog'
 import type { ProductDetailPageSeo } from '~/types/product-detail'
+import { isBlogDetailPath, isBlogListPath } from '~/config/blog-routing.mjs'
 import { catalogOwns } from '~/config/catalog-routing.mjs'
 import { PRODUCT_DETAIL_FIXED_PATH } from '~/config/product-detail-routing.mjs'
 import type { RouteMeta } from 'vue-router'
@@ -55,7 +57,16 @@ export const useSiteSeo = () => {
       ? productDetailState.value
       : null
   })
-  const activeDynamicSeo = computed(() => productDetailSeo.value ?? catalogSeo.value)
+  const blogState = useState<BlogPageSeo | null>('blog-page-seo', () => null)
+  const blogSeo = computed(() => {
+    const logical = route.path.startsWith('/mx/') ? route.path.slice(3) : route.path
+    if (config.public.blogEnabled !== true || config.public.hybridHandoffEnabled !== true) return null
+    if (!isBlogListPath(logical) && !isBlogDetailPath(logical) && pageMeta.value.blogSlugRoute !== true) return null
+    return blogState.value?.scope === currentSiteCode.value + ':' + route.fullPath.split('#', 1)[0]
+      ? blogState.value
+      : null
+  })
+  const activeDynamicSeo = computed(() => blogSeo.value ?? productDetailSeo.value ?? catalogSeo.value)
   const canonical = computed(() => {
     const value = requestContext.value?.canonicalUrl
     return value && activeDynamicSeo.value ? value.split('?')[0] + activeDynamicSeo.value.search : value
@@ -76,7 +87,8 @@ export const useSiteSeo = () => {
   const globalRobots = computed(() => requestContext.value?.robotsDirective)
   const pageNoindex = computed(() => activeDynamicSeo.value?.noindex === true || pageMeta.value.seo?.noindex === true || isPrivatePath(logicalPath.value))
   const resolvedRobots = computed(() => globalRobots.value || (pageNoindex.value ? 'noindex, nofollow' : undefined))
-  const resolvedOgImage = computed(() => productDetailSeo.value?.ogImage || pageMeta.value.seo?.ogImage || undefined)
+  const resolvedOgImage = computed(() => blogSeo.value?.ogImage || productDetailSeo.value?.ogImage || pageMeta.value.seo?.ogImage || undefined)
+  const resolvedOgType = computed(() => blogSeo.value?.ogType || pageMeta.value.seo?.ogType || 'website')
 
   const canOutputCanonical = computed(() => {
     const ctx = requestContext.value
@@ -112,7 +124,7 @@ export const useSiteSeo = () => {
     ogTitle: resolvedTitle,
     ogDescription: resolvedDescription,
     ogUrl: computed(() => canOutputCanonical.value ? canonical.value : undefined),
-    ogType: computed(() => pageMeta.value.seo?.ogType || 'website'),
+    ogType: resolvedOgType,
     ogSiteName: computed(() => siteSeo.value.ogSiteName),
     ogLocale: computed(() => siteSeo.value.ogLocale),
     ogImage: resolvedOgImage,

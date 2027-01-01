@@ -3,10 +3,10 @@ import { decodeHTML } from 'entities'
 const MAX_RAW_HTML_LENGTH = 200_000
 
 const ALLOWED_TAGS = new Set([
-  'p', 'br', 'div', 'span',
+  'p', 'br', 'div', 'span', 'section', 'article',
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'strong', 'b', 'em', 'i', 'u', 's', 'sub', 'sup',
-  'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'hr',
+  'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'blockquote', 'pre', 'code', 'hr',
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'colgroup', 'col', 'caption',
   'a', 'img', 'figure', 'figcaption'
 ])
@@ -255,6 +255,8 @@ export function sanitizeProductHtml(raw: unknown): string {
 
   return out.join('').trim()
 }
+
+export const sanitizeRichHtml = sanitizeProductHtml
 
 export function extractPlainTextExcerpt(htmlOrText: unknown, limit = 280): string {
   if (typeof htmlOrText !== 'string') return ''

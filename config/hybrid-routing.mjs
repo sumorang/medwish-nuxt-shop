@@ -1,5 +1,11 @@
 import { catalogPaths, isLegacyImageSearch } from './catalog-routing.mjs'
 import {
+  isBlogDetailPath,
+  isBlogListPath,
+  isLegacyBlogRequest,
+  parseBlogSlugInventory
+} from './blog-routing.mjs'
+import {
   isLegacyProductDetailRequest,
   parseProductDetailSlugInventory,
   PRODUCT_DETAIL_FIXED_PATH
@@ -75,8 +81,22 @@ function resolveProductDetailSlugMap(options = {}) {
   return new Map()
 }
 
+function resolveBlogSlugMap(options = {}) {
+  if (options.blogEnabled !== true) return null
+  if (options.blogSlugMap instanceof Map) return options.blogSlugMap
+  if (options.blogSlugPaths) {
+    return parseBlogSlugInventory(options.blogSlugPaths, {
+      catalogCategoryPaths: options.catalogCategoryPaths ?? []
+    })
+  }
+  return new Map()
+}
+
 export function rawRouteOwner(target, options = {}) {
   if (options.productDetailEnabled === true && /^\/__hybrid\/product-slug(?:[?]|$)/.test(target)) {
+    return 'nuxt-hybrid-check'
+  }
+  if (options.blogEnabled === true && /^\/__hybrid\/blog-slug(?:[?]|$)/.test(target)) {
     return 'nuxt-hybrid-check'
   }
   const owner = compiled.find(([re]) => re.test(target))?.[1] ?? DEFAULT_OWNER
@@ -84,6 +104,11 @@ export function rawRouteOwner(target, options = {}) {
   const path = target.split('?', 1)[0]
   const logical = path.startsWith('/mx/') ? path.slice(3) : path
   if (catalogPaths(options).includes(logical)) return 'nuxt-page'
+  if (options.blogEnabled === true) {
+    if (isBlogListPath(logical) || isBlogDetailPath(logical)) return 'nuxt-page'
+    const blogSlugMap = resolveBlogSlugMap(options)
+    if (blogSlugMap?.has(logical)) return 'nuxt-page'
+  }
   if (options.productDetailEnabled === true) {
     if (logical === PRODUCT_DETAIL_FIXED_PATH) return 'nuxt-page'
     const slugMap = resolveProductDetailSlugMap(options)
@@ -127,6 +152,14 @@ export function classifyHybridRequest({ host, target, method = 'GET', ssrEnabled
   if (owner === 'reserved') return local(503, 'existing contract not yet configured')
   if (owner === 'redirect-mx') return siteByHost === 'mx' ? local(503, 'independent MX CSR base not confirmed') : local(308, 'MX root', { location: `/mx/${query}` })
   if (owner === 'nuxt-page' && isLegacyImageSearch((target.startsWith('/mx/') ? target.slice(3) : target))) owner = `legacy-${site}-page`
+  if (owner === 'nuxt-page' && catalog.blogEnabled === true) {
+    const logicalTarget = target.startsWith('/mx/') ? target.slice(3) : target
+    const logicalPath = path.startsWith('/mx/') ? path.slice(3) : path
+    const blogSlugMap = resolveBlogSlugMap(catalog)
+    if ((isBlogListPath(logicalPath) || isBlogDetailPath(logicalPath) || blogSlugMap?.has(logicalPath)) && isLegacyBlogRequest(logicalTarget)) {
+      owner = `legacy-${site}-page`
+    }
+  }
   if (owner === 'nuxt-page' && catalog.productDetailEnabled === true) {
     const logicalTarget = target.startsWith('/mx/') ? target.slice(3) : target
     const logicalPath = path.startsWith('/mx/') ? path.slice(3) : path

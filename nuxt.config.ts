@@ -43,15 +43,17 @@ if (!/^https?:\/\//.test(javaApiOrigin)) {
 export default defineNuxtConfig({
   compatibilityDate: '2025-01-01',
 
-  // `nuxt dev` is a local preview of the migrated catalogue & product detail.
+  // `nuxt dev` is a local preview of the migrated catalogue, product detail & blog.
   // Keep the base production defaults opt-in; explicit environment overrides still win.
   $development: {
     runtimeConfig: {
       productDetailAllowDynamicLookup: (process.env.NUXT_PRODUCT_DETAIL_ALLOW_DYNAMIC_LOOKUP ?? 'true') === 'true',
+      blogAllowDynamicLookup: (process.env.NUXT_BLOG_ALLOW_DYNAMIC_LOOKUP ?? 'true') === 'true',
       public: {
         hybridHandoffEnabled: (process.env.NUXT_PUBLIC_HYBRID_HANDOFF_ENABLED ?? 'true') === 'true',
         catalogEnabled: (process.env.NUXT_PUBLIC_CATALOG_ENABLED ?? 'true') === 'true',
         productDetailEnabled: (process.env.NUXT_PUBLIC_PRODUCT_DETAIL_ENABLED ?? 'true') === 'true',
+        blogEnabled: (process.env.NUXT_PUBLIC_BLOG_ENABLED ?? 'true') === 'true',
       }
     }
   },
@@ -79,6 +81,10 @@ export default defineNuxtConfig({
     productDetailSlugFile: process.env.NUXT_PRODUCT_DETAIL_SLUG_FILE || '',
     // 服务端私有：仅本地开发默认允许在未配清单文件时按 model 动态预览商品 slug；生产默认关闭
     productDetailAllowDynamicLookup: process.env.NUXT_PRODUCT_DETAIL_ALLOW_DYNAMIC_LOOKUP === 'true',
+    // 服务端私有：HYBRID-05 资讯/博客 slug 清单 JSON 文件路径（不放入 public/HTML payload）
+    blogSlugFile: process.env.NUXT_BLOG_SLUG_FILE || '',
+    // 服务端私有：仅本地开发默认允许在未配清单文件时动态预览 /blog/<slug>；生产默认关闭
+    blogAllowDynamicLookup: process.env.NUXT_BLOG_ALLOW_DYNAMIC_LOOKUP === 'true',
     public: {
       // 客户端公开：API 代理前缀（固定 /dev-api，开发由 devProxy、测试/生产由 Nginx 转发并剥离前缀）
       apiBase: publicApiBase,
@@ -88,6 +94,7 @@ export default defineNuxtConfig({
       catalogEnabled: process.env.NUXT_PUBLIC_CATALOG_ENABLED === 'true',
       catalogCategoryPaths: '[]',
       productDetailEnabled: process.env.NUXT_PUBLIC_PRODUCT_DETAIL_ENABLED === 'true',
+      blogEnabled: process.env.NUXT_PUBLIC_BLOG_ENABLED === 'true',
       // 站点正式域名（Canonical 唯一 Origin 来源，不信任请求 Host）
       siteOrigin,
       // Host 白名单环境（prod / staging / dev，SSR 与客户端 SPA 路由切换共用同一来源）

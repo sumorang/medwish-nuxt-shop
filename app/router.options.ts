@@ -1,5 +1,6 @@
 import type { RouterConfig } from 'nuxt/schema'
 import { useRuntimeConfig } from '#app'
+import { resolveBlogRouteRecords } from '~/config/blog-router'
 import { resolveCatalogRouteRecords } from '~/config/catalog-router'
 import { resolveProductDetailRouteRecords } from '~/config/product-detail-router'
 
@@ -13,7 +14,10 @@ export default {
       catalogEnabled: config.catalogEnabled === true && hybrid,
       catalogCategoryPaths: config.catalogCategoryPaths
     })
-    return resolveProductDetailRouteRecords(withCatalog, {
+    const withBlog = resolveBlogRouteRecords(withCatalog, {
+      blogEnabled: config.blogEnabled === true && hybrid
+    })
+    return resolveProductDetailRouteRecords(withBlog, {
       productDetailEnabled: config.productDetailEnabled === true && hybrid
     })
   }

@@ -15,6 +15,7 @@ import {
 import type { SiteCode } from '~/types'
 import type { ArticleCategory, DeferredFeatureKey, NavTreeNode, ShopRouteTarget } from '~/types/shop'
 import { splitLogical } from '~/config/hybrid-handoff.mjs'
+import { isLegacyBlogRequest, isValidBlogSlugPath } from '~/config/blog-routing.mjs'
 import { isLegacyProductDetailRequest, isValidProductSlugPath } from '~/config/product-detail-routing.mjs'
 
 export function useShopNavigation() {
@@ -32,8 +33,9 @@ export function useShopNavigation() {
 
   const catalogRouting = computed(() => ({ catalogEnabled: config.public.catalogEnabled === true && config.public.hybridHandoffEnabled === true, catalogCategoryPaths: config.public.catalogCategoryPaths }))
   const productDetailEnabled = computed(() => config.public.productDetailEnabled === true && config.public.hybridHandoffEnabled === true)
+  const blogEnabled = computed(() => config.public.blogEnabled === true && config.public.hybridHandoffEnabled === true)
   const isMigratedPath = (path: string): boolean =>
-    createMigratedRouteMatcher(currentBasePath.value, currentSiteCode.value, catalogRouting.value, productDetailEnabled.value)(path)
+    createMigratedRouteMatcher(currentBasePath.value, currentSiteCode.value, catalogRouting.value, productDetailEnabled.value, blogEnabled.value)(path)
 
   /**
    * 统一将目标转换为当前站点物理路径（供 navigateTo 使用），并推导逻辑路径（供 Hook payload 使用）。
@@ -72,6 +74,35 @@ export function useShopNavigation() {
     if (!splitLogical(target.path)) {
       await notifyDeferred(feature, { path: target.path })
       return false
+    }
+    // HYBRID-05: when blog SSR is enabled, verify /blog/<slug> via the lightweight
+    // O(1) server endpoint before falling back to legacy CSR.
+    if (
+      import.meta.client
+      && allowDynamic
+      && blogEnabled.value
+      && isValidBlogSlugPath(resolved.logicalTarget.path)
+    ) {
+      const suffix = target.rawSuffix ?? (resolved.logicalTarget.query ? `?${new URLSearchParams(resolved.logicalTarget.query).toString()}` : '')
+      const candidate = resolved.logicalTarget.path + suffix
+      if (!isLegacyBlogRequest(candidate)) {
+        try {
+          const check = await $fetch<{ approved?: boolean; kind?: 'category' | 'article' | 'auto'; idHint?: string }>('/__hybrid/blog-slug', {
+            query: { path: candidate }
+          })
+          if (check?.approved) {
+            const hintState = useState<Record<string, { kind: 'category' | 'article' | 'auto'; idHint: string }>>('blog-slug-hints', () => ({}))
+            hintState.value[resolved.logicalTarget.path] = {
+              kind: check.kind ?? 'auto',
+              idHint: check.idHint ?? ''
+            }
+            await navigateTo(target.rawSuffix ? resolved.fullTarget.path + target.rawSuffix : resolved.fullTarget)
+            return true
+          }
+        } catch {
+          // Fall through to legacy handoff / deferred toast on check failure.
+        }
+      }
     }
     // HYBRID-04B: when product detail SSR is enabled, verify multi-segment
     // product slugs via the lightweight O(1) server endpoint before falling back.
